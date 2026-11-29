@@ -1,4 +1,14 @@
 version: v3.0
+# Windows RunScript note (BK-CI + Windows PowerShell 5.1):
+# The generated devops_script*.ps1 wrapper is UTF-8 without BOM but gets decoded as
+# GBK. BK_CI_GIT_REPO_HEAD_COMMIT_COMMENT is injected as a single-quoted literal, so
+# a Chinese / multiline commit message breaks the script and prints confusing errors:
+#   startup/codebase : The term 'startup/codebase' is not recognized ...
+# The error is non-terminating, but the variable can be truncated or corrupted, so
+# .ci/scripts/sanitize-commit-comment.ps1 cleans it in the first step.
+# Keep the commit message that triggers this pipeline ASCII-only and single-line
+# (no quotes, parentheses or shell metacharacters) until the runner writes the
+# wrapper as UTF-8 with BOM / GBK / base64.
 name: VsSaros-Win-EXE-Package
 on:
   push:
@@ -122,6 +132,7 @@ stages:
           charsetType: UTF_8
         continue-on-error: false
         run: |
+          powershell -ExecutionPolicy Bypass -File .ci/scripts/sanitize-commit-comment.ps1
           powershell -ExecutionPolicy Bypass -File .ci/scripts/align-workspace.ps1
           exit $LASTEXITCODE
         shell: powershell
