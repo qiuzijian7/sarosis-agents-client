@@ -20,7 +20,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { modelRouteOf, presetIdOf } from './core/agents.js';
+import { modelRouteOf } from './core/agents.js';
+import { botSessionCreator } from './botSession.js';
 import { applyModelSelection } from './modelSelection.js';
 
 /**
@@ -167,8 +168,16 @@ export async function createAssignment(config, state, input, options = {}) {
 	if (grantRefusal) {
 		throw httpError(403, grantRefusal);
 	}
-	const wantPreset = presetIdOf(agent.id);
-	const created = await sc.create({ ...(cwd ? { cwd } : {}), agentPreset: wantPreset });
+	// ★ 2026-11-28：走 Bot 会话单入口（preset 解析 + 身份记录 v2 + 合组后仍带对 botId）。
+	let created;
+	try {
+		created = await botSessionCreator(state)(agent, { place: cwd ? { cwd } : {} });
+	} catch (error) {
+		if (error?.name === 'BotSessionError') {
+			throw httpError(Number.isInteger(error.httpStatus) ? error.httpStatus : 500, `开会话失败：${String(error.message)}`);
+		}
+		throw error;
+	}
 	const sessionId = String(created?.sessionId ?? '').trim();
 	if (!sessionId) {
 		throw httpError(500, '会话创建成功但没回 sessionId（dsh 版本不匹配？）。');
@@ -208,8 +217,8 @@ export async function createAssignment(config, state, input, options = {}) {
 		messageIds: [message.id],
 		status: 'running',
 		report: null,
-		error: created?.agentPreset && created.agentPreset !== wantPreset
-			? `实际跑的是 preset ${created.agentPreset} 而不是 ${wantPreset}（该 agent 的 preset 可能没注册成功）`
+		error: created.mismatch
+			? `实际跑的是 preset ${created.agentPreset} 而不是 ${created.requestedPreset}（该 agent 的 preset 可能没注册成功）`
 			: (modelResult && !modelResult.ok
 				? `委派模型 ${route.provider}/${route.model} 没选上（${modelResult.reason}）⇒ 跟随默认模型`
 				: null),

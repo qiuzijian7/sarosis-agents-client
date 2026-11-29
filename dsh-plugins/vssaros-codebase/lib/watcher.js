@@ -72,6 +72,10 @@ export function createShadowWatcher(config, {
 	ignored = shouldIgnoreRelPath,
 	now = () => Date.now(),
 	onLog = () => { },
+	// ★ 2026-11-29（懒加载）：启动后 `holdMs` 内**照常监听、只记事件、不跑索引**（索引一轮 8–12s CPU，
+	//   与 Host 启动 / 桌面首屏抢资源）。到期或 `release()`（首次用到 codebase）后，期间有变更就补一轮 ✓。
+	//   缺省 0 ⇒ 与从前逐字相同。事件一个不丢：hold 只推迟"跑"，不推迟"听" ✓。
+	holdMs = 0,
 } = {}) {
 	const state = {
 		active: false,
@@ -92,11 +96,14 @@ export function createShadowWatcher(config, {
 		firstEventAt: undefined,
 		startedAt: undefined,
 		error: undefined,
+		heldUntil: undefined,
 	};
 	let handles = [];
 	let timer;
 	let running = false;
 	let stopped = false;
+	const pendingPaths = new Set();
+	let pendingFullScan = false;
 
 	const clearTimer = () => {
 		if (timer !== undefined) {
@@ -105,11 +112,23 @@ export function createShadowWatcher(config, {
 		}
 	};
 
+	const holdLeft = () => (state.heldUntil === undefined ? 0 : Math.max(0, state.heldUntil - now()));
+
 	async function fire() {
 		clearTimer();
 		if (stopped) {
 			return;
 		}
+		const held = holdLeft();
+		if (held > 0) {
+			// 保持期内：事件已记下（pendingSince），到期再跑 ✓
+			timer = setTimeout(() => { void fire(); }, held);
+			if (typeof timer.unref === 'function') {
+				timer.unref();
+			}
+			return;
+		}
+		state.heldUntil = undefined;
 		if (running) {
 			// ⚠⚠ 这里**不能直接 return**（第一版就是直接返回，p3-42 当场抓到 ✗）：那会把"这次变更"**丢掉** ——
 			// 要等下一个事件才会再被看见，而下一个事件可能很久以后才有（用户改完就切走了 ✓）⇒ 影子一直旧 ✗。
@@ -124,8 +143,11 @@ export function createShadowWatcher(config, {
 		const startedAt = now();
 		state.pendingSince = undefined;
 		state.firstEventAt = undefined;
+		const changedFiles = pendingFullScan || pendingPaths.size === 0 ? undefined : [...pendingPaths];
+		pendingPaths.clear();
+		pendingFullScan = false;
 		try {
-			const got = await run();
+			const got = await run({ changedFiles });
 			state.lastRunOk = got?.ok !== false;
 			state.lastRunKind = got?.kind;
 			state.lastRunError = got?.ok === false ? String(got.why ?? '').slice(0, 200) : undefined;
@@ -154,7 +176,7 @@ export function createShadowWatcher(config, {
 		}
 		const waited = at - state.firstEventAt;
 		// 已经在编辑很久了（超过上限）⇒ 别等了，这一轮先跑 ✓
-		const delay = waited >= maxDebounceMs ? 0 : debounceMs;
+		const delay = Math.max(holdLeft(), waited >= maxDebounceMs ? 0 : debounceMs);
 		clearTimer();
 		timer = setTimeout(() => { void fire(); }, delay);
 		if (typeof timer.unref === 'function') {
@@ -164,11 +186,16 @@ export function createShadowWatcher(config, {
 
 	function onEvent(eventType, filename) {
 		state.events += 1;
-		const rel = filename ? String(filename).split(sep).join('/') : '';
+		const rel = filename ? String(filename).split(sep).join('/').replace(/^\/+/, '') : '';
 		// `filename` 可能为 null（某些平台/某些事件 ✓）⇒ 那种情况下**不能**当成"忽略"（宁可多跑一轮 ✓）
 		if (rel && ignored(rel)) {
 			state.ignored += 1;
 			return;
+		}
+		if (!rel || pendingPaths.size >= 64) {
+			pendingFullScan = true;
+		} else {
+			pendingPaths.add(rel);
 		}
 		schedule();
 	}
@@ -204,7 +231,25 @@ export function createShadowWatcher(config, {
 			state.active = handles.length > 0;
 			state.watchers = handles.length;
 			state.startedAt = now();
-			onLog(`影子保鲜开始监听 ${root}（mode=${state.mode}，去抖 ${debounceMs}ms）`);
+			if (holdMs > 0) {
+				state.heldUntil = state.startedAt + holdMs;
+			}
+			onLog(`影子保鲜开始监听 ${root}（mode=${state.mode}，去抖 ${debounceMs}ms${holdMs > 0 ? `，启动后 ${Math.round(holdMs / 1000)}s 内只记变更不重算` : ''}）`);
+			return state;
+		},
+		/** 解除启动保持（首次用到 codebase 时调用）：保持期内攒下的变更立刻按去抖排一轮 ✓；幂等。 */
+		release() {
+			if (state.heldUntil === undefined || stopped) {
+				return state;
+			}
+			state.heldUntil = undefined;
+			if (state.pendingSince !== undefined) {
+				clearTimer();
+				timer = setTimeout(() => { void fire(); }, debounceMs);
+				if (typeof timer.unref === 'function') {
+					timer.unref();
+				}
+			}
 			return state;
 		},
 		stop() {
@@ -243,6 +288,7 @@ export function watchSummaryOf(watcher) {
 		ignored: state.ignored,
 		runs: state.runs,
 		...(state.pendingSince !== undefined ? { pendingSince: state.pendingSince } : {}),
+		...(state.heldUntil !== undefined ? { heldUntil: state.heldUntil } : {}),
 		...(state.lastRunAt !== undefined ? { lastRunAt: state.lastRunAt, lastRunMs: state.lastRunMs, lastRunOk: state.lastRunOk, lastRunKind: state.lastRunKind } : {}),
 		...(state.lastRunError ? { lastRunError: state.lastRunError } : {}),
 		...(state.error ? { error: state.error } : {}),

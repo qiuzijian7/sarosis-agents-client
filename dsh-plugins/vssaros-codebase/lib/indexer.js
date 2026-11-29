@@ -33,9 +33,10 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, posix, sep } from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { constants as zlibConstants, crc32, deflateRawSync, gunzipSync } from 'node:zlib';
 
 import { GRAPH_FILE, MANIFEST_FILE, SKIP_DIRS, loadGraph, readOverview } from './store.js';
+import { parseGraphBufferSync } from './core/codebase.js';
 // P2：真解析的边解析要用真源那两条 **label 限制**（USAGE 只连 class|interface|variable；INHERITS 只连 class|interface ✓）
 import { INHERIT_TARGET_LABELS, USAGE_TARGET_LABELS } from './parser/extract.js';
 
@@ -106,6 +107,124 @@ export async function collectSourceFiles(root, { maxFiles = DEFAULT_MAX_FILES, e
 	await walk(root, '');
 	files.sort((a, b) => a.relPath.localeCompare(b.relPath));
 	return { files, truncated, skippedDirs: [...SKIP_DIRS] };
+}
+
+/**
+ * **磁盘指纹**（2026-11-29）：扫描集里每个文件的 `(相对路径, size, mtimeNs)` 聚合成 sha256。
+ *
+ * 用途：判断"自上次成功建图以来，扫描集有没有**任何**变化"（增删改、改名都会改变它）。
+ * 与 `buildImportGraph` 的复用判据**同一口径**（它也只看 size + mtime ⇒ 两者相同 ⇒ 构图必然全部复用，
+ * 图必然与上次相同 ✓）。成本：2 万文件并发 stat ≈ 0.2s（逐个 await 要 1.5s，所以必须并发）。
+ *
+ * @returns `{ stamp, files, truncated }`
+ */
+export async function diskStampOf(root, { maxFiles = DEFAULT_MAX_FILES, extensions = SOURCE_EXT, concurrency = 64 } = {}) {
+	const { files, truncated } = await collectSourceFiles(root, { maxFiles, extensions });
+	const rows = new Array(files.length);
+	const fileStats = new Array(files.length);
+	const indexByRel = new Map();
+	for (let i = 0; i < files.length; i++) {
+		indexByRel.set(files[i].relPath, i);
+	}
+	let next = 0;
+	const worker = async () => {
+		while (next < files.length) {
+			const index = next++;
+			const rel = files[index].relPath;
+			const abs = join(root, ...rel.split('/'));
+			try {
+				const info = await stat(abs);
+				const size = info.size;
+				const mtimeNs = Math.round(info.mtimeMs * 1e6);
+				rows[index] = `${rel}\t${size}\t${mtimeNs}`;
+				fileStats[index] = { abs, size, mtimeNs };
+			} catch {
+				rows[index] = `${rel}\t-`;
+				fileStats[index] = null;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, files.length)) }, worker));
+	const stamp = createHash('sha256')
+		.update(`truncated=${truncated === true}\n`)
+		.update(rows.join('\n'))
+		.digest('hex');
+	return {
+		stamp,
+		files: files.length,
+		truncated: truncated === true,
+		_scan: { files, truncated: truncated === true, fileStats, rows, indexByRel, stamp },
+	};
+}
+
+/**
+ * 已知变更文件集合的 **O(k) 增量磁盘指纹**（2026-11-29）：
+ *   当 `fs.watch` 给出明确变更路径列表 `changedFiles`（1~64 个）且上一轮已有完整扫描快照 `prevScan` 时：
+ *   · 若任一路径是**新出现的源码后缀文件**、或原已知文件被**删除/变成非普通文件** ⇒ 返回 `null`（自动回退全盘 `diskStampOf` ✓）；
+ *   · 否则所有变更都只是修改了已知源文件（或无关的非源码文件）⇒ 仅对这 k 个文件做 `stat` 更新快照并重算 sha256，
+ *     省掉全盘 `readdir` 几千个目录 + 20,000 次 `stat` 的 ~748ms ✓。
+ */
+export async function incrementalDiskStampOf(root, prevScan, changedFiles, { extensions = SOURCE_EXT } = {}) {
+	if (!prevScan || !Array.isArray(prevScan.files) || !Array.isArray(prevScan.rows) || !Array.isArray(prevScan.fileStats) || !(prevScan.indexByRel instanceof Map)) {
+		return null;
+	}
+	if (!Array.isArray(changedFiles) || changedFiles.length === 0 || changedFiles.length > 64) {
+		return null;
+	}
+	const wanted = extensions instanceof Set ? extensions : new Set(extensions ?? []);
+	const rows = prevScan.rows.slice();
+	const fileStats = prevScan.fileStats.slice();
+	for (const raw of changedFiles) {
+		const rel = String(raw ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+		if (!rel) { return null; }
+		let idx = prevScan.indexByRel.get(rel);
+		if (idx === undefined && process.platform === 'win32') {
+			// Windows 下 fs.watch 偶发大小写与 readdir 不一致：按小写兜底查找一次
+			const lower = rel.toLowerCase();
+			for (const [k, v] of prevScan.indexByRel.entries()) {
+				if (k.toLowerCase() === lower) { idx = v; break; }
+			}
+		}
+		if (idx === undefined) {
+			// 不在已知扫描集里：若它是源码后缀（或可能是新建子目录，无后缀）⇒ 立即回退全盘扫描，绝不漏新文件 ✓
+			const ext = extname(rel).toLowerCase();
+			if (!ext || wanted.has(ext)) {
+				return null;
+			}
+			continue;
+		}
+		const canonicalRel = prevScan.files[idx].relPath;
+		const abs = join(root, ...canonicalRel.split('/'));
+		try {
+			const info = await stat(abs);
+			if (!info.isFile()) { return null; }
+			const size = info.size;
+			const mtimeNs = Math.round(info.mtimeMs * 1e6);
+			rows[idx] = `${canonicalRel}\t${size}\t${mtimeNs}`;
+			fileStats[idx] = { abs, size, mtimeNs };
+		} catch {
+			// 已知源文件 stat 失败（被删或改名）⇒ 回退全盘扫描 ✓
+			return null;
+		}
+	}
+	const truncated = prevScan.truncated === true;
+	const stamp = createHash('sha256')
+		.update(`truncated=${truncated}\n`)
+		.update(rows.join('\n'))
+		.digest('hex');
+	return {
+		stamp,
+		files: prevScan.files.length,
+		truncated,
+		_scan: {
+			files: prevScan.files,
+			truncated,
+			fileStats,
+			rows,
+			indexByRel: prevScan.indexByRel,
+			stamp,
+		},
+	};
 }
 
 /** 抓一段源码里的 import / require 目标（正则，够用即止 —— 见文件头边界）。 */
@@ -215,40 +334,57 @@ export async function buildImportGraph({
 	parser = extract ? 'treesitter' : 'regex',
 	// 扫描面（后缀集合）：**缺省 = 正则路径那份白名单**（零行为改变 ✓）；真解析模式由 indexService 传**语言表** ✓。
 	extensions,
+	// ★ 2026-11-29：快路径已跑过 `diskStampOf` 时把 `probe._scan` 传进来复用，省掉第 2 遍遍历 + stat（~600ms）✓
+	preScanned,
 } = {}) {
 	const started = Date.now();
-	const { files, truncated } = await collectSourceFiles(root, { maxFiles, ...(extensions ? { extensions } : {}) });
-	const knownPaths = new Set(files.map(file => file.relPath));
-	const nodes = [];
-	const edges = [];
-	const fileHashes = [];
-	let imports = 0;
-	let external = 0;
-	let unresolved = 0;
-	// P2：真解析的额外统计（**不改图，只让"为什么边少了"可查** ✓）
-	let extractErrors = 0;
-	let skippedUnsupported = 0;
-	let unmatchedCalls = 0;
-	let unmatchedUsages = 0;
-	let unmatchedInherits = 0;
-	const byPath = new Map();
-	for (const file of files) {
-		const node = {
-			project,
-			id: nodes.length + 1,
-			label: 'file',
-			name: posix.basename(file.relPath),
-			qualifiedName: file.relPath,
-			filePath: file.relPath,
-			startLine: 1,
-			endLine: 1,
-			inDegree: 0,
-			outDegree: 0,
-			community: 0,
+	let files;
+	let truncated;
+	let fileStats;
+	let diskStamp;
+	let activeScan;
+	if (preScanned && Array.isArray(preScanned.files) && Array.isArray(preScanned.fileStats)) {
+		files = preScanned.files;
+		truncated = preScanned.truncated === true;
+		fileStats = preScanned.fileStats;
+		diskStamp = preScanned.stamp;
+		activeScan = preScanned;
+	} else {
+		const collected = await collectSourceFiles(root, { maxFiles, ...(extensions ? { extensions } : {}) });
+		files = collected.files;
+		truncated = collected.truncated;
+		fileStats = new Array(files.length);
+		const stampRows = new Array(files.length);
+		const indexByRel = new Map();
+		for (let i = 0; i < files.length; i++) {
+			indexByRel.set(files[i].relPath, i);
+		}
+		let nextStat = 0;
+		const statWorker = async () => {
+			while (nextStat < files.length) {
+				const idx = nextStat++;
+				const rel = files[idx].relPath;
+				const abs = join(root, ...rel.split('/'));
+				try {
+					const info = await stat(abs);
+					const size = info.size;
+					const mtimeNs = Math.round(info.mtimeMs * 1e6);
+					stampRows[idx] = `${rel}\t${size}\t${mtimeNs}`;
+					fileStats[idx] = { abs, size, mtimeNs };
+				} catch {
+					stampRows[idx] = `${rel}\t-`;
+					fileStats[idx] = null;
+				}
+			}
 		};
-		nodes.push(node);
-		byPath.set(file.relPath, node);
+		await Promise.all(Array.from({ length: Math.max(1, Math.min(64, files.length)) }, statWorker));
+		diskStamp = createHash('sha256')
+			.update(`truncated=${truncated === true}\n`)
+			.update(stampRows.join('\n'))
+			.digest('hex');
+		activeScan = { files, truncated: truncated === true, fileStats, rows: stampRows, indexByRel, stamp: diskStamp };
 	}
+	const knownPaths = new Set(files.map(file => file.relPath));
 	// `fullRescan: true` ⇒ **忽略缓存、全部重解析**。真索引器周期性这么做，用来兜"复用判定漏掉的那次改动"
 	// （(size, mtimeNs) 都相同但内容变了 —— 见上面的已知代价 ✓）。产出与"干净重建"逐字节相同 ✓。
 	const previousHashes = fullRescan ? {} : (previous?.hashes ?? {});
@@ -269,19 +405,20 @@ export async function buildImportGraph({
 	const calls = {};
 	const usages = {};
 	const inherits = {};
+	const perFileExtractCounts = {}; // relPath → { extractErrors, skippedUnsupported }
 	let reused = 0;
 	let parsed = 0;
-	for (const file of files) {
-		const abs = join(root, ...file.relPath.split('/'));
-		let size = 0;
-		let mtimeNs = 0;
-		try {
-			const info = await stat(abs);
-			size = info.size;
-			mtimeNs = Math.round(info.mtimeMs * 1e6);
-		} catch {
+
+	const dirtyRelPaths = [];
+	let statFailedCount = 0;
+	for (let i = 0; i < files.length; i++) {
+		const file = files[i];
+		const st = fileStats[i];
+		if (!st) {
+			statFailedCount += 1;
 			continue; // 连 stat 都失败 ⇒ 这个文件不参与（也就不产生任何节点之外的边）
 		}
+		const { abs, size, mtimeNs } = st;
 		const before = previousHashes[file.relPath];
 		const cached = previousSpecifiers[file.relPath];
 		const cachedSymbols = previousSymbols[file.relPath];
@@ -304,6 +441,7 @@ export async function buildImportGraph({
 				inherits[file.relPath] = cachedInherits;
 			}
 			hashes[file.relPath] = { size, mtimeNs, sha256: before.sha256 };
+			perFileExtractCounts[file.relPath] = previous?._internal?.perFileExtractCounts?.[file.relPath] ?? { extractErrors: 0, skippedUnsupported: 0 };
 			reused += 1;
 			continue;
 		}
@@ -311,12 +449,16 @@ export async function buildImportGraph({
 		try {
 			buffer = await readFile(abs);
 		} catch {
+			statFailedCount += 1;
 			continue; // 读不了就跳过这个文件的出边（如实：不产生不存在的边）
 		}
+		dirtyRelPaths.push(file.relPath);
 		const text = buffer.subarray(0, MAX_BYTES_PER_FILE).toString('utf8');
 		// 说明符 / 具名导入**两模式共用正则**（那是**我们自己的**边，真源没有 ✗ —— 见文件头边界 ✓）
 		specifiers[file.relPath] = extractSpecifiers(text);
 		namedImports[file.relPath] = extractNamedImports(text);
+		let fileExtractErrors = 0;
+		let fileSkippedUnsupported = 0;
 		if (extract) {
 			// ★ P2：真解析（tree-sitter）。三种结果都要**如实**处理 ✓：
 			//   · `unsupported`（扩展名/语言不在覆盖范围）⇒ 该文件**不产符号**，计进 `skippedUnsupported` ✓
@@ -324,13 +466,13 @@ export async function buildImportGraph({
 			//   · `error`（解析/worker 失败）⇒ 计进 `extractErrors` 并把原因留在 stats 里 ✓（不静默 ✗）
 			const got = await extract({ relPath: file.relPath, text, absPath: abs });
 			if (got?.unsupported) {
-				skippedUnsupported += 1;
+				fileSkippedUnsupported = 1;
 				symbols[file.relPath] = [];
 				calls[file.relPath] = [];
 				usages[file.relPath] = [];
 				inherits[file.relPath] = [];
 			} else if (got?.error) {
-				extractErrors += 1;
+				fileExtractErrors = 1;
 				symbols[file.relPath] = [];
 				calls[file.relPath] = [];
 				usages[file.relPath] = [];
@@ -346,12 +488,506 @@ export async function buildImportGraph({
 		} else {
 			symbols[file.relPath] = extractSymbols(text);
 		}
+		perFileExtractCounts[file.relPath] = { extractErrors: fileExtractErrors, skippedUnsupported: fileSkippedUnsupported };
 		hashes[file.relPath] = { size: buffer.length, mtimeNs, sha256: createHash('sha256').update(buffer).digest('hex') };
 		parsed += 1;
 	}
+
+	// ── 单文件的边构建器（全量与局部构图共用同一套函数 ⇒ 语义不可能分叉 ✓）────────────────────
+	const buildFileImportBucket = (relPath, byPath, symbolNodes) => {
+		const importEdges = [];
+		let fileImports = 0;
+		let fileExternal = 0;
+		let fileUnresolved = 0;
+		let fileImportSymbols = 0;
+		let fileImportSymbolsMissing = 0;
+		const list = specifiers[relPath];
+		if (list) {
+			const source = byPath.get(relPath);
+			for (const specifier of list) {
+				fileImports += 1;
+				const target = resolveSpecifier(relPath, specifier, knownPaths);
+				if (!target) {
+					if (specifier.startsWith('.')) { fileUnresolved += 1; } else { fileExternal += 1; }
+					continue;
+				}
+				const targetNode = byPath.get(target);
+				source.outDegree += 1;
+				targetNode.inDegree += 1;
+				importEdges.push({
+					project,
+					id: 0,
+					sourceId: source.id,
+					targetId: targetNode.id,
+					type: 'IMPORTS',
+					properties: { specifier },
+				});
+				for (const entry of namedImports[relPath] ?? []) {
+					if (entry.specifier !== specifier) { continue; }
+					for (const name of entry.names) {
+						const symbolNode = symbolNodes.get(`${target}::${name}`);
+						if (!symbolNode) {
+							fileImportSymbolsMissing += 1;
+							continue;
+						}
+						source.outDegree += 1;
+						symbolNode.inDegree += 1;
+						fileImportSymbols += 1;
+						importEdges.push({
+							project,
+							id: 0,
+							sourceId: source.id,
+							targetId: symbolNode.id,
+							type: 'IMPORTS_SYMBOL',
+							properties: { specifier, name },
+						});
+					}
+				}
+			}
+		}
+		return {
+			importEdges,
+			imports: fileImports,
+			external: fileExternal,
+			unresolved: fileUnresolved,
+			importSymbols: fileImportSymbols,
+			importSymbolsMissing: fileImportSymbolsMissing,
+		};
+	};
+
+	const buildFileResolvedBucket = (relPath, symbolNodes, resolveTarget) => {
+		const resolvedEdges = [];
+		let fileCallEdges = 0;
+		let fileUsageEdges = 0;
+		let fileInheritEdges = 0;
+		let fileUnmatchedCalls = 0;
+		let fileUnmatchedUsages = 0;
+		let fileUnmatchedInherits = 0;
+		if (extract) {
+			// ⚠ 每个文件的 CALLS/USAGE/INHERITS 的 `sourceNode` 都是本文件自己的符号节点，
+			//   不同文件的符号节点 id 互不相交、且与文件节点 id 也互不相交 ⇒ 去重集合按文件独立与全局共享**逐一等价** ✓。
+			const localEdgeKeys = new Set();
+			const pushResolvedEdge = (sourceNode, targetNode, type, properties) => {
+				const key = `${sourceNode.id}|${targetNode.id}|${type}`;
+				if (localEdgeKeys.has(key)) {
+					return false;
+				}
+				localEdgeKeys.add(key);
+				sourceNode.outDegree += 1;
+				targetNode.inDegree += 1;
+				resolvedEdges.push({ project, id: 0, sourceId: sourceNode.id, targetId: targetNode.id, type, properties: properties ?? {} });
+				return true;
+			};
+			const ownerOf = name => symbolNodes.get(`${relPath}::${name}`);
+			for (const call of calls[relPath] ?? []) {
+				const ownerNode = ownerOf(call.owner);
+				if (!ownerNode) {
+					fileUnmatchedCalls += 1;
+					continue;
+				}
+				const targetNode = resolveTarget(ownerNode, call.name, undefined);
+				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, 'CALLS', { loopDepth: call.loopDepth ?? 0 }) === false) {
+					if (!targetNode) { fileUnmatchedCalls += 1; }
+					continue;
+				}
+				fileCallEdges += 1;
+			}
+			for (const usage of usages[relPath] ?? []) {
+				const ownerNode = ownerOf(usage.owner);
+				if (!ownerNode) {
+					fileUnmatchedUsages += 1;
+					continue;
+				}
+				const targetNode = resolveTarget(ownerNode, usage.name, USAGE_TARGET_LABELS);
+				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, 'USAGE', { access: usage.access }) === false) {
+					if (!targetNode) { fileUnmatchedUsages += 1; }
+					continue;
+				}
+				fileUsageEdges += 1;
+			}
+			for (const inherit of inherits[relPath] ?? []) {
+				const ownerNode = ownerOf(inherit.owner);
+				if (!ownerNode) {
+					fileUnmatchedInherits += 1;
+					continue;
+				}
+				const targetNode = resolveTarget(ownerNode, inherit.name, INHERIT_TARGET_LABELS);
+				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, inherit.type, {}) === false) {
+					if (!targetNode) { fileUnmatchedInherits += 1; }
+					continue;
+				}
+				fileInheritEdges += 1;
+			}
+		}
+		return {
+			resolvedEdges,
+			callEdges: fileCallEdges,
+			usageEdges: fileUsageEdges,
+			inheritEdges: fileInheritEdges,
+			unmatchedCalls: fileUnmatchedCalls,
+			unmatchedUsages: fileUnmatchedUsages,
+			unmatchedInherits: fileUnmatchedInherits,
+		};
+	};
+
+	// ── ★ 2026-11-29（方案 1 核心）："符号签名未变"时的局部构图（O(变动文件)）────────────────────
+	// 条件（全部满足才走局部构图，任一不满足自动回退全量构图）：
+	//   ① 上一轮带有内存态分桶 `previous._internal`，且 `project` / `parser` / `hasExtract` / `statFailedCount===0` 一致；
+	//   ② 扫描出的文件列表 `files` 与上一轮逐一相同（无增删改名）；
+	//   ③ 每个变动文件的顶层符号 `(name, label)` 序列与上一轮一致（行号可改）。
+	// 满足时：`byPath` / `symbolNodes` / `nameIndex` / `resolveTables` 与所有未变动文件的边桶**完全不变**，
+	// 只需更新变动文件的符号行号并重算这几个文件自己的边桶，产物与全量构图**逐字节 100% 相同** ✓。
+	const prevInternal = !fullRescan ? previous?._internal : undefined;
+	const sameSymbolSig = (a, b) => {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) { return false; }
+		const seen = new Set();
+		for (let i = 0; i < a.length; i++) {
+			if (a[i].name !== b[i].name || a[i].label !== b[i].label || seen.has(a[i].name)) { return false; }
+			seen.add(a[i].name);
+		}
+		return true;
+	};
+	const canPartialRebuild = Boolean(
+		prevInternal
+		&& prevInternal.project === project
+		&& prevInternal.parser === parser
+		&& prevInternal.hasExtract === Boolean(extract)
+		&& statFailedCount === 0
+		&& prevInternal.statFailedCount === 0
+		&& prevInternal.fileList.length === files.length
+		&& dirtyRelPaths.length <= 128
+		&& prevInternal.fileList.every((rel, idx) => rel === files[idx].relPath)
+		&& dirtyRelPaths.every(rel => sameSymbolSig(symbols[rel], previousSymbols[rel]))
+	);
+
+	if (canPartialRebuild) {
+		const {
+			nodes,
+			nodeById,
+			byPath,
+			symbolNodes,
+			fileSymbolNodes,
+			resolveTarget,
+			importBuckets,
+			containsBuckets,
+			resolvedBuckets,
+			totals,
+		} = prevInternal;
+		const encodeState = prevInternal.encodeState ?? {
+			nodeChunks: null,
+			edgeChunks: null,
+			dirtyNodeChunks: new Set(),
+			dirtyEdgeChunks: new Set(),
+		};
+		prevInternal.encodeState = encodeState;
+		const markNodeDirty = nodeId => {
+			if (nodeId > 0) {
+				encodeState.dirtyNodeChunks.add((nodeId - 1) >> 14);
+			}
+		};
+		const dirtyContainsEdges = new Set();
+
+		let sameBucketLengths = Boolean(
+			prevInternal.lastEdges
+			&& prevInternal.importEdgeOffsets instanceof Map
+			&& prevInternal.resolvedEdgeOffsets instanceof Map
+		);
+		for (const relPath of dirtyRelPaths) {
+			// ① 更新本文件符号节点的起止行号 & CONTAINS 边的行号（节点 id 与连接关系不变）
+			const symList = symbols[relPath] ?? [];
+			const symNodeList = fileSymbolNodes.get(relPath) ?? [];
+			const containsEdges = containsBuckets.get(relPath) ?? [];
+			for (let i = 0; i < symList.length; i++) {
+				const sym = symList[i];
+				const symNode = symNodeList[i];
+				const newEndLine = sym.endLine ?? sym.line;
+				if (symNode && (symNode.startLine !== sym.line || symNode.endLine !== newEndLine)) {
+					symNode.startLine = sym.line;
+					symNode.endLine = newEndLine;
+					markNodeDirty(symNode.id);
+				}
+				const cEdge = containsEdges[i];
+				if (cEdge && (cEdge.properties?.line !== sym.line || cEdge.properties?.label !== sym.label)) {
+					cEdge.properties = { label: sym.label, line: sym.line };
+					dirtyContainsEdges.add(cEdge);
+				}
+			}
+			// ② 撤销旧桶对节点度数的贡献与全局统计计数
+			const oldImp = importBuckets.get(relPath);
+			if (oldImp) {
+				for (const edge of oldImp.importEdges) {
+					nodeById.get(edge.sourceId).outDegree -= 1;
+					nodeById.get(edge.targetId).inDegree -= 1;
+					markNodeDirty(edge.sourceId);
+					markNodeDirty(edge.targetId);
+				}
+				totals.imports -= oldImp.imports;
+				totals.external -= oldImp.external;
+				totals.unresolved -= oldImp.unresolved;
+				totals.importSymbols -= oldImp.importSymbols;
+				totals.importSymbolsMissing -= oldImp.importSymbolsMissing;
+			}
+			const oldRes = resolvedBuckets.get(relPath);
+			if (oldRes) {
+				for (const edge of oldRes.resolvedEdges) {
+					nodeById.get(edge.sourceId).outDegree -= 1;
+					nodeById.get(edge.targetId).inDegree -= 1;
+					markNodeDirty(edge.sourceId);
+					markNodeDirty(edge.targetId);
+				}
+				totals.callEdges -= oldRes.callEdges;
+				totals.usageEdges -= oldRes.usageEdges;
+				totals.inheritEdges -= oldRes.inheritEdges;
+				totals.unmatchedCalls -= oldRes.unmatchedCalls;
+				totals.unmatchedUsages -= oldRes.unmatchedUsages;
+				totals.unmatchedInherits -= oldRes.unmatchedInherits;
+			}
+			const oldExt = prevInternal.perFileExtractCounts?.[relPath];
+			if (oldExt) {
+				totals.extractErrors -= oldExt.extractErrors ?? 0;
+				totals.skippedUnsupported -= oldExt.skippedUnsupported ?? 0;
+			}
+			// ③ 重算本文件的新桶并累加度数与计数
+			const newImp = buildFileImportBucket(relPath, byPath, symbolNodes);
+			for (const edge of newImp.importEdges) {
+				markNodeDirty(edge.sourceId);
+				markNodeDirty(edge.targetId);
+			}
+			if (!oldImp || oldImp.importEdges.length !== newImp.importEdges.length) {
+				sameBucketLengths = false;
+			}
+			importBuckets.set(relPath, newImp);
+			totals.imports += newImp.imports;
+			totals.external += newImp.external;
+			totals.unresolved += newImp.unresolved;
+			totals.importSymbols += newImp.importSymbols;
+			totals.importSymbolsMissing += newImp.importSymbolsMissing;
+
+			const newRes = buildFileResolvedBucket(relPath, symbolNodes, resolveTarget);
+			for (const edge of newRes.resolvedEdges) {
+				markNodeDirty(edge.sourceId);
+				markNodeDirty(edge.targetId);
+			}
+			if (!oldRes || oldRes.resolvedEdges.length !== newRes.resolvedEdges.length) {
+				sameBucketLengths = false;
+			}
+			resolvedBuckets.set(relPath, newRes);
+			totals.callEdges += newRes.callEdges;
+			totals.usageEdges += newRes.usageEdges;
+			totals.inheritEdges += newRes.inheritEdges;
+			totals.unmatchedCalls += newRes.unmatchedCalls;
+			totals.unmatchedUsages += newRes.unmatchedUsages;
+			totals.unmatchedInherits += newRes.unmatchedInherits;
+
+			const newExt = perFileExtractCounts[relPath];
+			if (newExt) {
+				totals.extractErrors += newExt.extractErrors ?? 0;
+				totals.skippedUnsupported += newExt.skippedUnsupported ?? 0;
+			}
+		}
+
+		// ④ 拼回 edges：若所有变动文件的边桶条数均未变，直接按偏移量原地写回 `lastEdges`（205 万边 239ms → 0.01ms ✓）；
+		//    否则按固定的三段顺序重排并刷新偏移量表。
+		let edges;
+		if (sameBucketLengths) {
+			edges = prevInternal.lastEdges;
+			for (const cEdge of dirtyContainsEdges) {
+				if (cEdge.id > 0) {
+					encodeState.dirtyEdgeChunks.add((cEdge.id - 1) >> 14);
+				}
+			}
+			for (const relPath of dirtyRelPaths) {
+				const impStart = prevInternal.importEdgeOffsets.get(relPath);
+				const impList = importBuckets.get(relPath)?.importEdges ?? [];
+				if (impStart !== undefined) {
+					for (let k = 0; k < impList.length; k++) {
+						const idx = impStart + k;
+						const edge = impList[k];
+						edge.id = idx + 1;
+						edges[idx] = edge;
+						encodeState.dirtyEdgeChunks.add(idx >> 14);
+					}
+				}
+				if (extract) {
+					const resStart = prevInternal.resolvedEdgeOffsets.get(relPath);
+					const resList = resolvedBuckets.get(relPath)?.resolvedEdges ?? [];
+					if (resStart !== undefined) {
+						for (let k = 0; k < resList.length; k++) {
+							const idx = resStart + k;
+							const edge = resList[k];
+							edge.id = idx + 1;
+							edges[idx] = edge;
+							encodeState.dirtyEdgeChunks.add(idx >> 14);
+						}
+					}
+				}
+			}
+		} else {
+			const lastEdges = prevInternal.lastEdges;
+			edges = [];
+			const importEdgeOffsets = new Map();
+			const resolvedEdgeOffsets = new Map();
+			const pushEdge = (edge, isDirtyContains) => {
+				const idx = edges.length;
+				const newId = idx + 1;
+				if (!lastEdges || lastEdges[idx] !== edge || edge.id !== newId || isDirtyContains) {
+					encodeState.dirtyEdgeChunks.add(idx >> 14);
+				}
+				edge.id = newId;
+				edges.push(edge);
+			};
+			for (const file of files) {
+				importEdgeOffsets.set(file.relPath, edges.length);
+				const b = importBuckets.get(file.relPath);
+				if (!b) { continue; }
+				for (const edge of b.importEdges) {
+					pushEdge(edge, false);
+				}
+			}
+			for (const file of files) {
+				const list = containsBuckets.get(file.relPath);
+				if (!list) { continue; }
+				for (const edge of list) {
+					pushEdge(edge, dirtyContainsEdges.has(edge));
+				}
+			}
+			if (extract) {
+				for (const file of files) {
+					resolvedEdgeOffsets.set(file.relPath, edges.length);
+					const b = resolvedBuckets.get(file.relPath);
+					if (!b) { continue; }
+					for (const edge of b.resolvedEdges) {
+						pushEdge(edge, false);
+					}
+				}
+			}
+			if (lastEdges && edges.length < lastEdges.length && edges.length > 0) {
+				encodeState.dirtyEdgeChunks.add((edges.length - 1) >> 14);
+			}
+			prevInternal.lastEdges = edges;
+			prevInternal.importEdgeOffsets = importEdgeOffsets;
+			prevInternal.resolvedEdgeOffsets = resolvedEdgeOffsets;
+		}
+
+		let fileHashes;
+		if (Array.isArray(prevInternal.lastFileHashes) && prevInternal.fileIndexByRel instanceof Map && prevInternal.lastFileHashes.length === files.length) {
+			fileHashes = prevInternal.lastFileHashes;
+			for (const relPath of dirtyRelPaths) {
+				const fIdx = prevInternal.fileIndexByRel.get(relPath);
+				const entry = hashes[relPath];
+				if (fIdx !== undefined && entry) {
+					fileHashes[fIdx] = { project, relPath, sha256: entry.sha256, mtimeNs: entry.mtimeNs, size: entry.size };
+				}
+			}
+		} else {
+			fileHashes = [];
+			for (const file of files) {
+				const entry = hashes[file.relPath];
+				if (!entry) { continue; }
+				fileHashes.push({ project, relPath: file.relPath, sha256: entry.sha256, mtimeNs: entry.mtimeNs, size: entry.size });
+			}
+			prevInternal.lastFileHashes = fileHashes;
+		}
+		const graph = {
+			nodes,
+			edges,
+			fileHashes,
+			bm25: null,
+			layout: [],
+			nextNodeId: nodes.length + 1,
+			nextEdgeId: edges.length + 1,
+		};
+		graphEncodeStates.set(graph, encodeState);
+		prevInternal.perFileExtractCounts = perFileExtractCounts;
+		return {
+			project,
+			graph,
+			diskStamp,
+			_scan: activeScan,
+			hashes,
+			specifiers,
+			symbols,
+			namedImports,
+			calls,
+			usages,
+			inherits,
+			_internal: prevInternal,
+			stats: {
+				root,
+				parser,
+				files: files.length,
+				imports: totals.imports,
+				external: totals.external,
+				unresolved: totals.unresolved,
+				symbolNodes: nodes.length - files.length,
+				containsEdges: totals.contains,
+				importSymbolEdges: totals.importSymbols,
+				importSymbolsMissing: totals.importSymbolsMissing,
+				callEdges: totals.callEdges,
+				usageEdges: totals.usageEdges,
+				inheritEdges: totals.inheritEdges,
+				unmatchedCalls: totals.unmatchedCalls,
+				unmatchedUsages: totals.unmatchedUsages,
+				unmatchedInherits: totals.unmatchedInherits,
+				extractErrors: totals.extractErrors,
+				skippedUnsupported: totals.skippedUnsupported,
+				reused,
+				parsed,
+				partialRebuild: true,
+				dirtyFiles: dirtyRelPaths.length,
+				incrementalRuns: runs,
+				fullRescan: fullRescan === true,
+				truncated,
+				ms: Date.now() - started,
+				now,
+			},
+		};
+	}
+
+	// ── 全量构图路径（首轮 / 文件集合或顶层符号签名变化 / 兜底重扫）────────────────────────────
+	const nodes = [];
+	const edges = [];
+	const fileHashes = [];
+	let imports = 0;
+	let external = 0;
+	let unresolved = 0;
+	let extractErrors = 0;
+	let skippedUnsupported = 0;
+	let unmatchedCalls = 0;
+	let unmatchedUsages = 0;
+	let unmatchedInherits = 0;
+	for (const file of files) {
+		const ext = perFileExtractCounts[file.relPath];
+		if (ext) {
+			extractErrors += ext.extractErrors ?? 0;
+			skippedUnsupported += ext.skippedUnsupported ?? 0;
+		}
+	}
+	const byPath = new Map();
+	const nodeById = new Map();
+	for (const file of files) {
+		const node = {
+			project,
+			id: nodes.length + 1,
+			label: 'file',
+			name: posix.basename(file.relPath),
+			qualifiedName: file.relPath,
+			filePath: file.relPath,
+			startLine: 1,
+			endLine: 1,
+			inDegree: 0,
+			outDegree: 0,
+			community: 0,
+		};
+		nodes.push(node);
+		byPath.set(file.relPath, node);
+		nodeById.set(node.id, node);
+	}
 	// ── 符号节点（在所有**文件**节点之后追加，id 与顺序都确定 ✓）────────────────────────────
 	const symbolNodes = new Map(); // `${relPath}::${name}` → node（`CONTAINS` 边按它连 ✓）
+	const fileSymbolNodes = new Map(); // relPath → node[]（局部构图更新行号用）
 	for (const file of files) {
+		const symNodeList = [];
 		for (const symbol of symbols[file.relPath] ?? []) {
 			const node = {
 				project,
@@ -368,88 +1004,54 @@ export async function buildImportGraph({
 				community: 0,
 			};
 			nodes.push(node);
+			nodeById.set(node.id, node);
+			symNodeList.push(node);
 			symbolNodes.set(`${file.relPath}::${symbol.name}`, node);
 		}
+		fileSymbolNodes.set(file.relPath, symNodeList);
 	}
 	// ── 边：**先 IMPORTS**（文件→文件），**再 CONTAINS**（文件→符号）—— 顺序固定 ⇒ 产物可比对 ✓ ──
-	// 两类边与计数都只从 `specifiers` / `symbols` 推（无论那份是新解析的还是复用的）⇒ 增量与全量走
-	// **同一条**计算路径 ⇒ 结果不可能因为"复用"而漂 ✓（这正是 `selfCheck` 要证的事实）。
 	let importSymbols = 0;
 	let importSymbolsMissing = 0;
+	const importBuckets = new Map();
+	const importEdgeOffsets = new Map();
 	for (const file of files) {
-		const list = specifiers[file.relPath];
-		if (!list) { continue; }
-		const source = byPath.get(file.relPath);
-		for (const specifier of list) {
-			imports += 1;
-			const target = resolveSpecifier(file.relPath, specifier, knownPaths);
-			if (!target) {
-				if (specifier.startsWith('.')) { unresolved += 1; } else { external += 1; }
-				continue;
-			}
-			const targetNode = byPath.get(target);
-			source.outDegree += 1;
-			targetNode.inDegree += 1;
-			edges.push({
-				project,
-				id: edges.length + 1,
-				sourceId: source.id,
-				targetId: targetNode.id,
-				type: 'IMPORTS',
-				properties: { specifier },
-			});
-			// ── 再往下一层（README 5.66）：这个 specifier 上的**具名导入**若在目标文件里确实是顶层声明 ⇒
-			// 连到**那个符号节点**（`IMPORTS_SYMBOL`）—— 从"文件认识文件"升到"文件认识具体的定义" ✓。
-			// ⚠ 目标里没有那个名字（别名 / 再导出 / 默认导出 / `export *`）⇒ 计入 `importSymbolsMissing` ✓
-			// 如实少连、**不猜** ✗。
-			for (const entry of namedImports[file.relPath] ?? []) {
-				if (entry.specifier !== specifier) { continue; }
-				for (const name of entry.names) {
-					const symbolNode = symbolNodes.get(`${target}::${name}`);
-					if (!symbolNode) {
-						importSymbolsMissing += 1;
-						continue;
-					}
-					source.outDegree += 1;
-					symbolNode.inDegree += 1;
-					importSymbols += 1;
-					edges.push({
-						project,
-						id: edges.length + 1,
-						sourceId: source.id,
-						targetId: symbolNode.id,
-						type: 'IMPORTS_SYMBOL',
-						properties: { specifier, name },
-					});
-				}
-			}
+		importEdgeOffsets.set(file.relPath, edges.length);
+		const bucket = buildFileImportBucket(file.relPath, byPath, symbolNodes);
+		importBuckets.set(file.relPath, bucket);
+		imports += bucket.imports;
+		external += bucket.external;
+		unresolved += bucket.unresolved;
+		importSymbols += bucket.importSymbols;
+		importSymbolsMissing += bucket.importSymbolsMissing;
+		for (const edge of bucket.importEdges) {
+			edge.id = edges.length + 1;
+			edges.push(edge);
 		}
 	}
 	let contains = 0;
+	const containsBuckets = new Map();
 	for (const file of files) {
+		const fileContains = [];
 		for (const symbol of symbols[file.relPath] ?? []) {
 			const fileNode = byPath.get(file.relPath);
 			const symbolNode = symbolNodes.get(`${file.relPath}::${symbol.name}`);
 			fileNode.outDegree += 1;
 			contains += 1;
-			edges.push({
+			const edge = {
 				project,
 				id: edges.length + 1,
 				sourceId: fileNode.id,
 				targetId: symbolNode.id,
 				type: 'CONTAINS',
 				properties: { label: symbol.label, line: symbol.line },
-			});
+			};
+			fileContains.push(edge);
+			edges.push(edge);
 		}
+		containsBuckets.set(file.relPath, fileContains);
 	}
 	// ── P2：真解析的**符号间边**（CALLS / USAGE / INHERITS / IMPLEMENTS）────────────────────────────
-	// 与真源同法：**先收虚拟边、再按名字解析**（真源 `_matchCallsToDefinitions` / `_matchUsageEdgesToDefinitions` /
-	// `_matchInheritsToDefinitions` ✓）。解析规则也照真源：
-	//   · 目标候选按**名字**全局索引 ✓；
-	//   · **同文件优先**，其次取第一个候选 ✓（真源 `service:4131-4137`）；
-	//   · 目标 label 有限制（USAGE: class|interface|variable；INHERITS/IMPLEMENTS: class|interface ✓）；
-	//   · **匹配不上就丢边** ✓（真源三处 `continue`；我们额外**如实计数** ⇒ 见文件头有意差异 ②）；
-	//   · **按 (source,target,type) 去重** ✓（真源 `service:830` 插入前去重 ⇒ 同一条边只算一次、度数只 +1 ✓）。
 	const nameIndex = new Map(); // name → node[]（顺序 = 节点创建顺序 ⇒ 确定性 ✓）
 	for (const file of files) {
 		for (const symbol of symbols[file.relPath] ?? []) {
@@ -459,81 +1061,68 @@ export async function buildImportGraph({
 			if (list) { list.push(node); } else { nameIndex.set(symbol.name, [node]); }
 		}
 	}
-	const edgeKeys = new Set(edges.map(edge => `${edge.sourceId}|${edge.targetId}|${edge.type}`));
+	const resolveTables = new Map(); // allowedLabels(Set | undefined) → Map<name, { first, byFile } | null>
 	/** 解析一条虚拟边：同文件优先 → 第一个候选；label 不合或找不到 ⇒ 丢边（返回 undefined ✓）。 */
 	const resolveTarget = (ownerNode, name, allowedLabels) => {
-		const candidates = nameIndex.get(name);
-		if (!candidates || candidates.length === 0) {
+		let table = resolveTables.get(allowedLabels);
+		if (!table) {
+			table = new Map();
+			resolveTables.set(allowedLabels, table);
+		}
+		let entry = table.get(name);
+		if (entry === undefined) {
+			const candidates = nameIndex.get(name);
+			const allowed = !candidates ? [] : (allowedLabels ? candidates.filter(node => allowedLabels.has(node.label)) : candidates);
+			if (allowed.length === 0) {
+				entry = null;
+			} else {
+				const byFile = new Map();
+				for (const node of allowed) {
+					if (!byFile.has(node.filePath)) { byFile.set(node.filePath, node); }
+				}
+				entry = { first: allowed[0], byFile };
+			}
+			table.set(name, entry);
+		}
+		if (!entry) {
 			return undefined;
 		}
-		const allowed = allowedLabels ? candidates.filter(node => allowedLabels.has(node.label)) : candidates;
-		if (allowed.length === 0) {
-			return undefined;
-		}
-		return allowed.find(node => node.filePath === ownerNode.filePath) ?? allowed[0];
-	};
-	const pushResolvedEdge = (sourceNode, targetNode, type, properties) => {
-		const key = `${sourceNode.id}|${targetNode.id}|${type}`;
-		if (edgeKeys.has(key)) {
-			return false; // 去重（真源同款 ✓）
-		}
-		edgeKeys.add(key);
-		sourceNode.outDegree += 1;
-		targetNode.inDegree += 1;
-		edges.push({ project, id: edges.length + 1, sourceId: sourceNode.id, targetId: targetNode.id, type, properties: properties ?? {} });
-		return true;
+		return entry.byFile.get(ownerNode.filePath) ?? entry.first;
 	};
 	let callEdges = 0;
 	let usageEdges = 0;
 	let inheritEdges = 0;
+	const resolvedBuckets = new Map();
+	const resolvedEdgeOffsets = new Map();
 	if (extract) {
+		let sinceYield = 0;
 		for (const file of files) {
-			const ownerOf = name => symbolNodes.get(`${file.relPath}::${name}`);
-			for (const call of calls[file.relPath] ?? []) {
-				const ownerNode = ownerOf(call.owner);
-				if (!ownerNode) {
-					unmatchedCalls += 1;
-					continue;
-				}
-				const targetNode = resolveTarget(ownerNode, call.name, undefined);
-				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, 'CALLS', { loopDepth: call.loopDepth ?? 0 }) === false) {
-					if (!targetNode) { unmatchedCalls += 1; }
-					continue;
-				}
-				callEdges += 1;
+			if (++sinceYield >= 200) {
+				sinceYield = 0;
+				await new Promise(resolve => setImmediate(resolve));
 			}
-			for (const usage of usages[file.relPath] ?? []) {
-				const ownerNode = ownerOf(usage.owner);
-				if (!ownerNode) {
-					unmatchedUsages += 1;
-					continue;
-				}
-				const targetNode = resolveTarget(ownerNode, usage.name, USAGE_TARGET_LABELS);
-				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, 'USAGE', { access: usage.access }) === false) {
-					if (!targetNode) { unmatchedUsages += 1; }
-					continue;
-				}
-				usageEdges += 1;
-			}
-			for (const inherit of inherits[file.relPath] ?? []) {
-				const ownerNode = ownerOf(inherit.owner);
-				if (!ownerNode) {
-					unmatchedInherits += 1;
-					continue;
-				}
-				const targetNode = resolveTarget(ownerNode, inherit.name, INHERIT_TARGET_LABELS);
-				if (!targetNode || pushResolvedEdge(ownerNode, targetNode, inherit.type, {}) === false) {
-					if (!targetNode) { unmatchedInherits += 1; }
-					continue;
-				}
-				inheritEdges += 1;
+			resolvedEdgeOffsets.set(file.relPath, edges.length);
+			const bucket = buildFileResolvedBucket(file.relPath, symbolNodes, resolveTarget);
+			resolvedBuckets.set(file.relPath, bucket);
+			callEdges += bucket.callEdges;
+			usageEdges += bucket.usageEdges;
+			inheritEdges += bucket.inheritEdges;
+			unmatchedCalls += bucket.unmatchedCalls;
+			unmatchedUsages += bucket.unmatchedUsages;
+			unmatchedInherits += bucket.unmatchedInherits;
+			for (const edge of bucket.resolvedEdges) {
+				edge.id = edges.length + 1;
+				edges.push(edge);
 			}
 		}
 	}
 	// `fileHashes` 按扫描顺序输出（确定性 ⇒ 产物可比对），字段与真源一致
-	for (const file of files) {
+	const fileIndexByRel = new Map();
+	for (let i = 0; i < files.length; i++) {
+		const file = files[i];
 		const entry = hashes[file.relPath];
 		if (!entry) { continue; }
+		fileIndexByRel.set(file.relPath, fileHashes.length);
 		fileHashes.push({ project, relPath: file.relPath, sha256: entry.sha256, mtimeNs: entry.mtimeNs, size: entry.size });
 	}
 	const graph = {
@@ -545,9 +1134,18 @@ export async function buildImportGraph({
 		nextNodeId: nodes.length + 1,
 		nextEdgeId: edges.length + 1,
 	};
+	const encodeState = {
+		nodeChunks: null,
+		edgeChunks: null,
+		dirtyNodeChunks: new Set(),
+		dirtyEdgeChunks: new Set(),
+	};
+	graphEncodeStates.set(graph, encodeState);
 	return {
 		project,
 		graph,
+		diskStamp,
+		_scan: activeScan,
 		// 供下一次增量复用：每个文件的判定依据（size / mtimeNs / sha256）与**解析结果**
 		//（specifiers / symbols / namedImports）。⚠ 这四份**不进产物** —— 产物的字段是读侧契约
 		//（见文件头），而它们是"索引器自己的缓存" ✓（少带一份就会让"增量 ≡ 全量"破功 ✗）。
@@ -559,6 +1157,46 @@ export async function buildImportGraph({
 		calls,
 		usages,
 		inherits,
+		// ★ 2026-11-29（方案 1）：进程内局部构图用的分桶状态（不进 serializeCache、不写盘 ✓）
+		_internal: {
+			project,
+			parser,
+			hasExtract: Boolean(extract),
+			statFailedCount,
+			fileList: files.map(f => f.relPath),
+			fileIndexByRel,
+			nodes,
+			nodeById,
+			byPath,
+			symbolNodes,
+			fileSymbolNodes,
+			resolveTarget,
+			importBuckets,
+			containsBuckets,
+			resolvedBuckets,
+			importEdgeOffsets,
+			resolvedEdgeOffsets,
+			lastEdges: edges,
+			lastFileHashes: fileHashes,
+			encodeState,
+			perFileExtractCounts,
+			totals: {
+				imports,
+				external,
+				unresolved,
+				contains,
+				importSymbols,
+				importSymbolsMissing,
+				callEdges,
+				usageEdges,
+				inheritEdges,
+				unmatchedCalls,
+				unmatchedUsages,
+				unmatchedInherits,
+				extractErrors,
+				skippedUnsupported,
+			},
+		},
 		stats: {
 			root,
 			parser,
@@ -592,9 +1230,179 @@ export async function buildImportGraph({
 	};
 }
 
-/** 产物编码：图 JSON 走 **gzip**（文件名是 `.zst` 但读侧用 `gunzipSync` —— 见文件头契约说明）。 */
+/**
+ * 图编码的**单流分片 DEFLATE 缓存**（`graph` → `{ nodeChunks, edgeChunks, dirtyNodeChunks, dirtyEdgeChunks }`）。
+ *
+ * 为什么分片且直接缓存压缩后的 `Z_SYNC_FLUSH` DEFLATE 块（每片 16,384 项）：
+ *   ① V8 单条字符串上限为 512M 字符（`kMaxLength = 536,870,888`），而本仓 2 万文件的图
+ *     `JSON.stringify(graph)` 已达 **515.4M 字符**（距崩溃仅差 4%）—— 按片序列化彻底消除单字符串上限 ✓；
+ *   ② 依据 RFC 1951 / RFC 1952：任意多个以 `Z_SYNC_FLUSH` 字节对齐的非末尾 DEFLATE 块（`BFINAL=0`）
+ *     直接首尾拼接，后接末尾 `Z_FINISH` 块（`BFINAL=1`），外包 **1 个** 10B GZIP Header 与 **1 个** 8B GZIP Trailer
+ *     （用 GF(2) 矩阵 `crc32Combine` 在 O(分片数) 内合成全局 CRC32），产出的是 **100% 标准的单一 GZIP 流** ✓
+ *     （Node `gunzipSync`/`gunzip` 与浏览器 `DecompressionStream('gzip')` 解压结果与单次 `gzipSync` 逐字节相等 ✓）；
+ *   ③ 分片缓存占用的内存从 **515 MB**（未压缩 Buffer）直降到 **~40 MB**（已压缩块），且 `partialRebuild` 时
+ *     只重压 1–2 个脏分片，增量 `encodeGraph` 从 1,294 ms 直降到 **~99 ms** ✓。
+ */
+const GRAPH_ENCODE_CHUNK = 16384;
+const GZIP_HEADER_BUF = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x04, 0x03]);
+const graphEncodeStates = new WeakMap();
+
+// GF(2) 32×32 矩阵预计算表，用于在 O(32) 位运算内合并相邻字节块的 CRC32（对齐 zlib `crc32_combine`）
+function gf2MatrixTimes(mat, vec) {
+	let sum = 0;
+	let v = vec >>> 0;
+	let i = 0;
+	while (v) {
+		if (v & 1) { sum ^= mat[i]; }
+		v >>>= 1;
+		i++;
+	}
+	return sum >>> 0;
+}
+
+function gf2MatrixSquare(square, mat) {
+	for (let n = 0; n < 32; n++) {
+		square[n] = gf2MatrixTimes(mat, mat[n]);
+	}
+}
+
+const CRC32_ZERO_BYTE_OPS = (() => {
+	const odd = new Uint32Array(32);
+	const even = new Uint32Array(32);
+	odd[0] = 0xedb88320;
+	for (let n = 1; n < 32; n++) { odd[n] = 1 << (n - 1); }
+	gf2MatrixSquare(even, odd);
+	gf2MatrixSquare(odd, even);
+	const tables = Array.from({ length: 32 }, () => new Uint32Array(32));
+	gf2MatrixSquare(tables[0], odd);
+	for (let k = 1; k < 32; k++) {
+		gf2MatrixSquare(tables[k], tables[k - 1]);
+	}
+	return tables;
+})();
+
+function crc32Combine(crc1, crc2, len2) {
+	if (len2 <= 0) { return crc1 >>> 0; }
+	let c = crc1 >>> 0;
+	let n = len2 >>> 0;
+	let k = 0;
+	while (n) {
+		if (n & 1) { c = gf2MatrixTimes(CRC32_ZERO_BYTE_OPS[k], c); }
+		n >>>= 1;
+		k++;
+	}
+	return (c ^ (crc2 >>> 0)) >>> 0;
+}
+
+function deflateSegment(rawBuf, finish = false) {
+	return {
+		deflated: deflateRawSync(rawBuf, {
+			level: 1,
+			finishFlush: finish ? zlibConstants.Z_FINISH : zlibConstants.Z_SYNC_FLUSH,
+		}),
+		crc: crc32(rawBuf),
+		len: rawBuf.length,
+	};
+}
+
+const HEAD_NODES_SEG = deflateSegment(Buffer.from('{"nodes":['), false);
+const MID_EDGES_SEG = deflateSegment(Buffer.from('],"edges":['), false);
+
+function encodeArrayChunk(arr, chunkIndex) {
+	const start = chunkIndex * GRAPH_ENCODE_CHUNK;
+	const slice = arr.slice(start, start + GRAPH_ENCODE_CHUNK);
+	const body = JSON.stringify(slice).slice(1, -1);
+	const raw = Buffer.from(chunkIndex > 0 ? `,${body}` : body);
+	return deflateSegment(raw, false);
+}
+
+function updateCachedChunks(arr, existingChunks, dirtySet) {
+	const count = Math.ceil(arr.length / GRAPH_ENCODE_CHUNK);
+	if (!Array.isArray(existingChunks)) {
+		const chunks = new Array(count);
+		for (let i = 0; i < count; i++) {
+			chunks[i] = encodeArrayChunk(arr, i);
+		}
+		dirtySet.clear();
+		return chunks;
+	}
+	const prevCount = existingChunks.length;
+	existingChunks.length = count;
+	for (let i = prevCount; i < count; i++) {
+		dirtySet.add(i);
+	}
+	if (count > 0 && count < prevCount) {
+		dirtySet.add(count - 1);
+	}
+	for (const idx of dirtySet) {
+		if (idx >= 0 && idx < count) {
+			existingChunks[idx] = encodeArrayChunk(arr, idx);
+		}
+	}
+	dirtySet.clear();
+	return existingChunks;
+}
+
+/**
+ * 产物编码：图 JSON 走 **gzip**（文件名是 `.zst` 但读侧用 `gunzip` —— 见文件头契约说明）。
+ * ★ 2026-11-29：单流分片 DEFLATE 缓存 + `crc32Combine`，冷/热编码对同一份 `graph` 产出**逐字节相同**的
+ *   标准单流 GZIP，解压后与 `JSON.stringify(graph)` **逐字节 100% 相同** ✓。
+ */
 export function encodeGraph(graph) {
-	return gzipSync(Buffer.from(JSON.stringify(graph)));
+	const nodes = graph?.nodes ?? [];
+	const edges = graph?.edges ?? [];
+	const state = graph ? graphEncodeStates.get(graph) : undefined;
+	let nodeChunks;
+	let edgeChunks;
+	if (state) {
+		state.nodeChunks = updateCachedChunks(nodes, state.nodeChunks, state.dirtyNodeChunks);
+		state.edgeChunks = updateCachedChunks(edges, state.edgeChunks, state.dirtyEdgeChunks);
+		nodeChunks = state.nodeChunks;
+		edgeChunks = state.edgeChunks;
+	} else {
+		const nCount = Math.ceil(nodes.length / GRAPH_ENCODE_CHUNK);
+		nodeChunks = new Array(nCount);
+		for (let i = 0; i < nCount; i++) { nodeChunks[i] = encodeArrayChunk(nodes, i); }
+		const eCount = Math.ceil(edges.length / GRAPH_ENCODE_CHUNK);
+		edgeChunks = new Array(eCount);
+		for (let i = 0; i < eCount; i++) { edgeChunks[i] = encodeArrayChunk(edges, i); }
+	}
+	const tailObj = {
+		fileHashes: graph?.fileHashes ?? [],
+		bm25: graph?.bm25 ?? null,
+		layout: graph?.layout ?? [],
+		nextNodeId: graph?.nextNodeId ?? (nodes.length + 1),
+		nextEdgeId: graph?.nextEdgeId ?? (edges.length + 1),
+	};
+	const tailSeg = deflateSegment(Buffer.from(`],${JSON.stringify(tailObj).slice(1)}`), true);
+
+	const bufs = [GZIP_HEADER_BUF, HEAD_NODES_SEG.deflated];
+	let crc = HEAD_NODES_SEG.crc;
+	let totalLen = HEAD_NODES_SEG.len >>> 0;
+	for (let i = 0; i < nodeChunks.length; i++) {
+		const seg = nodeChunks[i];
+		bufs.push(seg.deflated);
+		crc = crc32Combine(crc, seg.crc, seg.len);
+		totalLen = (totalLen + seg.len) >>> 0;
+	}
+	bufs.push(MID_EDGES_SEG.deflated);
+	crc = crc32Combine(crc, MID_EDGES_SEG.crc, MID_EDGES_SEG.len);
+	totalLen = (totalLen + MID_EDGES_SEG.len) >>> 0;
+	for (let i = 0; i < edgeChunks.length; i++) {
+		const seg = edgeChunks[i];
+		bufs.push(seg.deflated);
+		crc = crc32Combine(crc, seg.crc, seg.len);
+		totalLen = (totalLen + seg.len) >>> 0;
+	}
+	bufs.push(tailSeg.deflated);
+	crc = crc32Combine(crc, tailSeg.crc, tailSeg.len);
+	totalLen = (totalLen + tailSeg.len) >>> 0;
+
+	const trailer = Buffer.allocUnsafe(8);
+	trailer.writeUInt32LE(crc >>> 0, 0);
+	trailer.writeUInt32LE(totalLen >>> 0, 4);
+	bufs.push(trailer);
+	return Buffer.concat(bufs);
 }
 
 /** dsh 侧的 `producer` 取值（**两侧契约**：IDE 侧同名常量见 `codebaseIndexDefaults.ts` ✓）。 */
@@ -1209,5 +2017,5 @@ export function decodeGraph(bytes, { maxOutputLength } = {}) {
 	// ⚠ `maxOutputLength` 是给**不可信输入**用的（导入的外来产物 ✓）：不设上限时，一个小文件能解出几十 GB ✗✗
 	//   （zip bomb ✓）；索引器自己的产物是可信的 ⇒ 不传时行为与从前**逐字相同** ✓。
 	const buf = maxOutputLength === undefined ? gunzipSync(bytes) : gunzipSync(bytes, { maxOutputLength });
-	return JSON.parse(buf.toString('utf8'));
+	return parseGraphBufferSync(buf);
 }

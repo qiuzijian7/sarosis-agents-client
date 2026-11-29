@@ -10,7 +10,7 @@
 // 本插件**不注册工具、不挂服务器**（那两件事分别是 dsh-mcp-client 的职责与覆盖层的职责）；
 // 它只读文件。归一化逻辑见 `lib/core/mcpConfig.js`（与 src/vs 那份逐条对齐，由 p3-18 差分看守）。
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -331,6 +331,7 @@ export function apply(ctx, config = {}) {
 			await mkdir(dirname(path), { recursive: true });
 			// 只改 servers 段并清掉历史 mcpServers，其余键（inputs 等）原样保留 ✓。
 			await writeFile(path, JSON.stringify(next, null, 2));
+			await reconcileUserMcpChange(ctx);
 			return { ok: true, name, path, restartNeeded: !isMcpRuntimeMountEnabled(), osv };
 		},
 	}));
@@ -551,6 +552,7 @@ export function apply(ctx, config = {}) {
 			const { dirname } = await import('node:path');
 			await mkdir(dirname(path), { recursive: true });
 			await writeFile(path, JSON.stringify(next, null, 2));
+			await reconcileUserMcpChange(ctx);
 			return { ok: true, name, path, restartNeeded: !isMcpRuntimeMountEnabled() };
 		},
 	}));
@@ -601,6 +603,7 @@ export function apply(ctx, config = {}) {
 			}
 			const plan = action === 'set' ? planSecretSet(raw, params) : planSecretDelete(raw, params);
 			await writeSecretsForMcpConfig(path, plan.next);
+			await reconcileUserMcpChange(ctx);
 			const refs = secretView(plan.next).find(item => item.id === plan.id)?.refs ?? [];
 			return { action, ok: true, id: plan.id, refs };
 		},
@@ -684,6 +687,12 @@ async function precheckOsv(entries) {
 /** 运行期挂载器句柄（只读片段要显示「真的连上没连上」）。插件卸载时清空。 */
 let activeMcpRuntime = null;
 
+async function reconcileUserMcpChange(ctx) {
+	if (!isMcpRuntimeMountEnabled()) { return; }
+	const service = ctx.reflect?.get?.('vssarosMcpSources', false);
+	if (service?.reconcile) { await service.reconcile(); }
+}
+
 function installRuntimeMount(ctx, config) {
 	const existing = ctx.reflect && typeof ctx.reflect.get === 'function'
 		? ctx.reflect.get('vssarosMcpSources', false)
@@ -699,6 +708,22 @@ function installRuntimeMount(ctx, config) {
 	let runtime = null;
 	let gateway = null;
 	let sources = new Map();
+	// ★ 2026-11-28：playwright MCP 原由 `cordis.patch.yml` 静态挂载 ⇒ 官方 `dsh-mcp-client` 在
+	//   **激活期**就 `await connection.ready` 等首次 `npx` 连接与工具发现（真机 boot-trace 实测
+	//   占约 6 秒启动）。改为走本插件的**延后**挂载（appReady 之后才连），配置与能力不变。
+	//   ⚠ 用户 mcp.json 里若已定义同名 server，则不再注入，避免 overlay 冲突把它整轮打挂。
+	const builtin = config && typeof config.builtinServers === 'object' && config.builtinServers ? config.builtinServers : {};
+	if (enabled && Object.keys(builtin).length) {
+		let current = {};
+		try { current = JSON.parse(readFileSync(path, 'utf8'))?.servers ?? {}; } catch { /* 缺文件/坏 JSON 交给正式 reconcile 报 */ }
+		const servers = {};
+		for (const [name, entry] of Object.entries(builtin)) {
+			if (current && Object.hasOwn(current, name)) { continue; }
+			const transport = entry.transport ?? entry.type ?? 'stdio';
+			servers[name] = { ...entry, serverName: name, type: transport, transport, approved: entry.approved === true };
+		}
+		if (Object.keys(servers).length) { sources.set('builtin:vssaros-mcp', { servers, token: '' }); }
+	}
 	let skipped = new Map();
 	const gatewayEnv = {};
 	let stopped = false;
@@ -707,6 +732,12 @@ function installRuntimeMount(ctx, config) {
 	let timer = null;
 	let queue = Promise.resolve();
 	let stopPromise = null;
+	let automaticReady = false;
+	let automaticTimer;
+	let stopReady;
+	let resolveReady, rejectReady;
+	const initialReady = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+	initialReady.catch(warnFailure);
 	const available = () => enabled && initialized && !stopped && runtime && !runtime.stopped;
 	const enqueue = operation => {
 		const pending = queue.then(operation);
@@ -828,6 +859,7 @@ function installRuntimeMount(ctx, config) {
 		if (stopped) { throw unavailable(); }
 		if (!secured.length && gateway) { await gateway.close(); gateway = null; }
 		initialized = true;
+		resolveReady();
 		service.ready = Promise.resolve();
 		lastSignature = signature;
 		if (nextSkipped.size) { warn(`mcp runtime: ${nextSkipped.size} configuration entries skipped`); }
@@ -871,10 +903,17 @@ function installRuntimeMount(ctx, config) {
 			});
 		},
 		unregisterSource: owner => remove(owner),
-		reconcile: () => enqueue(() => reconcileSources(new Map(sources))),
+		reconcile: () => {
+			const pending = enqueue(() => reconcileSources(new Map(sources)));
+			pending.catch(() => rejectReady(unavailable()));
+			return pending;
+		},
 		stop() {
 			if (stopPromise) { return stopPromise; }
 			stopped = true;
+			stopReady?.();
+			clearTimeout(automaticTimer);
+			rejectReady(unavailable());
 			if (timer) { clearInterval(timer); }
 			if (activeMcpRuntime === runtime) { activeMcpRuntime = null; }
 			const stopping = runtime?.stop();
@@ -890,8 +929,7 @@ function installRuntimeMount(ctx, config) {
 			return stopPromise;
 		},
 	};
-	service.ready = service.reconcile();
-	service.ready.catch(warnFailure);
+	service.ready = initialReady;
 	try {
 		ctx.provide?.('vssarosMcpSources', service);
 	} catch (error) {
@@ -901,20 +939,35 @@ function installRuntimeMount(ctx, config) {
 	}
 	if (enabled) {
 		ctx.effect(() => {
+			let ready;
+			try { ready = ctx.get?.('appReady'); } catch { /* 旧组合无 appReady */ }
+			const beginAutomatic = () => {
+				if (stopped || automaticReady || automaticTimer) { return; }
+				automaticTimer = setTimeout(() => {
+					automaticTimer = undefined;
+					if (stopped) { return; }
+					automaticReady = true;
+					void enqueue(async () => {
+						if (!stopped && !initialized) { await reconcileSources(new Map(sources)); }
+					}).catch(() => { rejectReady(unavailable()); warnFailure(); });
+				}, 0);
+			};
+			stopReady = ready?.onReady ? ready.onReady(beginAutomatic) : undefined;
+			if (!ready?.onReady) { beginAutomatic(); }
 			let polling = false;
 			timer = setInterval(() => {
-				if (polling || stopped) { return; }
+				if (polling || stopped || !automaticReady) { return; }
 				polling = true;
 				void enqueue(async () => {
-					if (stopped) { return; }
+					if (stopped || !automaticReady) { return; }
 					const signature = `${await mtimeOf(path)}|${await mtimeOf(secretsPathForMcpConfig(path))}`;
-					if (signature !== lastSignature || !initialized) { await reconcileSources(new Map(sources)); }
+					if (!stopped && (signature !== lastSignature || !initialized)) { await reconcileSources(new Map(sources)); }
 				}).catch(warnFailure).finally(() => { polling = false; });
 			}, 2000);
 			timer?.unref?.();
 			return () => service.stop();
 		});
-	}
+	} else { rejectReady(unavailable()); }
 	return service;
 }
 

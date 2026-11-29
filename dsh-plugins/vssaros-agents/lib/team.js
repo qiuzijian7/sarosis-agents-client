@@ -11,7 +11,8 @@
 //   ② 不登记 relay 回传：主管要的是结构化的「这条委派结束了」，由总线送达；再走 relay 会在主管会话里多一份回复。
 
 import { assignmentView, cancelAssignment, createAssignment, getAssignment } from './assignments.js';
-import { isDelegatableAgent, isShownAgent, presetIdOf } from './core/agents.js';
+import { isDelegatableAgent, isShownAgent } from './core/agents.js';
+import { presetIdFor } from './core/presetRouting.js';
 import { scanAgentsFromConfig } from './store.js';
 
 const list = (value) => (Array.isArray(value) ? value.map(v => String(v)).filter(Boolean) : []);
@@ -29,7 +30,7 @@ export function botCard(agent) {
 		delegatable: isDelegatableAgent(agent),
 		...(agent.createdBy === 'supervisor' ? { origin: 'supervisor' } : {}),
 		source: agent.source === 'builtin' ? 'builtin' : 'custom',
-		preset: presetIdOf(agent.id),
+		preset: presetIdFor(agent.id),
 		workspaces: agent.workspaces && typeof agent.workspaces === 'object'
 			? { read: list(agent.workspaces.read), write: list(agent.workspaces.write) }
 			: undefined,

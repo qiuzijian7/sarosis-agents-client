@@ -39,10 +39,17 @@ export function attachPluginResources(ctx, options = {}) {
 	});
 	ctx.effect(() => {
 		const interval = options.pollInterval ?? 3000;
-		const timer = interval > 0 ? setInterval(() => { void service.refresh().catch(error => warn(String(error?.message ?? error))); }, interval) : null;
+		// 定时轮询只做廉价判定（profile 文件没变就不调 `listBundles`，见 discovery.js）；
+		// 显式 `service.refresh()` 与官方 `plugin-manager/changed` 事件仍是完整刷新。
+		const timer = interval > 0 ? setInterval(() => { void discovery.refresh({ force: false }).catch(error => warn(String(error?.message ?? error))); }, interval) : null;
 		timer?.unref?.();
 		return () => { if (timer) { clearInterval(timer); } return discovery.stop(); };
 	}, 'plugin-resources: stop');
+	if (typeof ctx.on === 'function') {
+		ctx.effect(() => ctx.on('plugin-manager/changed', () => {
+			void service.refresh().catch(error => warn(String(error?.message ?? error)));
+		}), 'plugin-resources: plugin-manager/changed');
+	}
 	return service;
 }
 

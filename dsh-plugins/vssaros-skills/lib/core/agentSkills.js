@@ -83,13 +83,14 @@ export function readAgentSkillNames(dataRoot, agentId) {
 
 /**
  * 由 `options.scope`（agent）解析出本会话的技能子集。纯读，不改 agent。
+ * @param agentIdHint 共享档用：调用方已按会话身份记录拿到 botId ⇒ 优先用它（preset 后缀反查不到 bot）。
  * @returns `null` = 不收窄（非 vssaros agent / 未声明 skills[]）；`string[]` = 只保留这些名字。
  */
-export function skillSubsetFor(options, dataRoot) {
+export function skillSubsetFor(options, dataRoot, agentIdHint) {
 	const scope = options?.scope;
 	if (!scope || typeof scope !== 'object') { return null; }
 	const preset = scope?.session?.header?.agentPreset ?? scope?.header?.agentPreset ?? '';
-	const agentId = agentIdOfPreset(preset);
+	const agentId = String(agentIdHint ?? '').trim() || agentIdOfPreset(preset);
 	if (!agentId) { return null; }
 	const names = readAgentSkillNames(dataRoot, agentId);
 	return names.length ? names : null;

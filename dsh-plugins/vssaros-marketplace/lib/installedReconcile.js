@@ -12,6 +12,8 @@
 //   报告只用于诊断，由 Host 启动时跑一次并挂到 /api/meta。
 
 import { readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { readInstalled } from './installedLedger.js';
 import { resolveEntryVersion, hasDiskPresence, installedKey } from './installedState.js';
 import { targetRootOf } from './installers.js';
 
@@ -107,4 +109,55 @@ export async function reconcileInstalled({ dataRoot, entries = [], bundles = nul
 		}
 	}
 	return report;
+}
+
+const startupReports = new WeakMap();
+
+export function subscribeStartupReconcile({ root, dataRoot, ready, onReport, run, delayMs = 15_000 }) {
+	let reports = startupReports.get(root);
+	if (!reports) { reports = new Map(); startupReports.set(root, reports); }
+	const key = process.platform === 'win32' ? resolve(dataRoot).toLowerCase() : resolve(dataRoot);
+	let entry = reports.get(key);
+	if (!entry) {
+		entry = { members: new Set(), timer: undefined, started: false, cancelled: false, report: undefined };
+		reports.set(key, entry);
+	}
+	let active = true;
+	const publish = report => { if (active) { onReport(structuredClone(report)); } };
+	entry.members.add(publish);
+	const start = () => {
+		if (!active || entry.cancelled || entry.started || entry.timer) { return; }
+		entry.timer = setTimeout(() => {
+			entry.timer = undefined;
+			if (entry.cancelled) { return; }
+			entry.started = true;
+			const began = performance.now();
+			Promise.resolve().then(async () => {
+				if (entry.cancelled) { return; }
+				const report = run ? await run() : await reconcileInstalled({ dataRoot, entries: await readInstalled(dataRoot) });
+				if (!entry.cancelled) { entry.report = report; }
+			}).catch(() => {
+				if (!entry.cancelled) { entry.report = { ok: false, error: '启动台账诊断失败', checkedAt: new Date().toISOString() }; }
+			}).finally(() => {
+				if (entry.cancelled || !entry.report) { return; }
+				console.info(`[marketplace] startup reconcile outcome=${entry.report.ok === false ? 'error' : 'ok'} durationMs=${Math.round(performance.now() - began)} scanned=${entry.report.scanned ?? 0} ghost=${entry.report.ghostCount ?? 0}`);
+				for (const member of entry.members) { try { member(entry.report); } catch { /* 各视图互不影响 */ } }
+			});
+		}, delayMs);
+		entry.timer.unref?.();
+	};
+	const stopReady = ready?.onReady ? ready.onReady(start) : undefined;
+	if (!ready?.onReady) { start(); }
+	if (entry.report) { publish(entry.report); }
+	return () => {
+		if (!active) { return; }
+		active = false;
+		stopReady?.();
+		entry.members.delete(publish);
+		if (entry.members.size === 0) {
+			entry.cancelled = true;
+			clearTimeout(entry.timer);
+			if (reports.get(key) === entry) { reports.delete(key); }
+		}
+	};
 }

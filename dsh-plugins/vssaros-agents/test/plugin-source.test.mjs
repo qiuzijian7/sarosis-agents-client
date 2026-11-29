@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import * as store from '../lib/store.js';
 import { presetIdOf } from '../lib/core/agents.js';
+import { presetIdFor } from '../lib/core/presetRouting.js';
+import { runtimePersonaOf, runtimeToolsOf } from '../lib/core/presetRuntime.js';
 import { createRooms, installRooms } from '../lib/rooms.js';
 
 const bot = (id = 'wb-audit-reviewer') => ({
@@ -24,9 +26,9 @@ const fixture = async (t) => {
 	});
 	return config;
 };
-const writeAgent = async (root, id, name) => {
+const writeAgent = async (root, id, name, extra = '') => {
 	await mkdir(join(root, id), { recursive: true });
-	await writeFile(join(root, id, '.agent.md'), `---\nname: ${name}\n---\n${name}人格。\n`, 'utf8');
+	await writeFile(join(root, id, '.agent.md'), `---\nname: ${name}${extra ? `\n${extra}` : ''}\n---\n${name}人格。\n`, 'utf8');
 };
 
 test('数组 source 进入统一扫描，保留能力字段并将 systemPrompt 映射到 persona', async (t) => {
@@ -290,17 +292,57 @@ test('真实apply的兜底等待appReady，慢启动60秒也不提前扫描', as
 test('真实rescan日志区分触发来源、签名扫描、最近会话与花名册读取', async t => {
 	const config = await fixture(t);
 	await writeAgent(join(config.dataRoot, 'agents'), 'timed-helper', '计时助手');
-	const host = hostFixture(presetFixture(), { onReady() { return () => {}; } });
+	let onReady;
+	const host = hostFixture(presetFixture(), { onReady(callback) { onReady = callback; return () => {}; } });
 	beforeFixtureRemove(config, host.close);
 	const records = [];
 	t.mock.method(console, 'log', value => records.push(String(value)));
 	const { apply } = await import('../lib/index.js');
 	apply(host.ctx, config);
 	await host.services.get('vssarosAgents').rescan();
-	for (const phase of ['source-signature', 'agent-scan', 'recent-sessions', 'preset-roster']) {
+	for (const phase of ['source-signature', 'agent-scan', 'recent-sessions']) {
 		assert.ok(records.some(line => line.includes(`phase=${phase} reason=service-rescan`) && /outcome=ok durationMs=\d+/.test(line)), phase);
 	}
+	assert.ok(!records.some(line => line.includes('phase=preset-roster')));
+	onReady();
+	await Promise.resolve();
+	assert.ok(!records.some(line => line.includes('phase=preset-roster')));
+	await new Promise(resolve => setTimeout(resolve, 5));
+	assert.ok(records.some(line => /phase=preset-roster reason=post-ready outcome=ok durationMs=\d+/.test(line)));
 	await host.close();
+});
+
+test('启动自动rescan合并到appReady，显式注册不等花名册，迟到诊断不能覆盖卸载态', async t => {
+	const config = await fixture(t);
+	await writeAgent(join(config.dataRoot, 'agents'), 'ready-helper', '就绪助手');
+	const presets = presetFixture();
+	const listAllowed = deferred();
+	const listEntered = deferred();
+	let reads = 0;
+	presets.list = async () => { reads++; listEntered.resolve(); await listAllowed.promise; return [{ id: 'late-stale' }]; };
+	let onReady;
+	const host = hostFixture(presets, { onReady(callback) { onReady = callback; return () => {}; } });
+	beforeFixtureRemove(config, async () => { listAllowed.resolve(); await host.close(); });
+	const { apply } = await import('../lib/index.js');
+	apply(host.ctx, config);
+	const service = host.services.get('vssarosAgents');
+	for (let i = 0; i < 8; i++) { assert.deepEqual(service.requestRescan(), { scheduled: true }); }
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(presets.registrations.length, 0);
+	assert.equal(reads, 0);
+	const registration = await service.registerSource({ owner: 'workbench:startup', agents: [bot()] });
+	assert.ok(presets.definitions.has(presetIdOf(bot().id)));
+	assert.equal(reads, 0);
+	onReady();
+	await listEntered.promise;
+	await service.rescan();
+	assert.equal(reads, 1, 'blocked diagnostics must coalesce');
+	await registration();
+	await host.close();
+	listAllowed.resolve();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(presets.definitions.size, 0);
+	assert.equal(reads, 1, 'unloaded scope must not restart list');
 });
 
 test('服务注册等待在飞同步；lazy 下插件立即可用，附件与异步撤销共享事实', async (t) => {
@@ -569,4 +611,83 @@ test('兼容主流程真实10位hash runtimeId与Object映射，所有能力引�
 	await dispose();
 	assert.equal(presets.definitions.has('vssaros-' + runtime), false);
 	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+});
+
+test('合组（presetGrouping=shared）：共享档只注册一次，可委派/审查族独立，路由与运行期取值正确', async (t) => {
+	const config = await fixture(t);
+	const root = join(config.dataRoot, 'agents');
+	await writeAgent(root, 'shared-helper', '共享助手', 'tools: read\ncapabilities: web\nskills: audit');
+	await writeAgent(root, 'delegate-helper', '委派助手', 'subagent: true');
+	await writeAgent(root, 'solo-reviewer', '单席审查', 'subagents: false');
+	const presets = presetFixture();
+	const host = hostFixture(presets);
+	beforeFixtureRemove(config, host.close);
+	const { apply } = await import('../lib/index.js');
+	apply(host.ctx, { ...config, presetMode: 'eager', presetGrouping: 'shared' });
+	const service = host.services.get('vssarosAgents');
+	await service.rescan();
+
+	// ① 注册面：共享档一份；可委派 / 审查族保留独立；被合组的 bot 不再有自己的 preset。
+	assert.ok(presets.definitions.has('vssaros-shared'));
+	assert.ok(presets.definitions.has('vssaros-delegate-helper'));
+	assert.ok(presets.definitions.has('vssaros-solo-reviewer'));
+	assert.equal(presets.definitions.has('vssaros-shared-helper'), false);
+	assert.equal(presets.registrations.filter(id => id === 'vssaros-shared').length, 1, '共享档只能注册一次');
+	const shared = presets.definitions.get('vssaros-shared');
+	assert.equal(shared.name, '共享档（VsSaros）');
+	const row = shared.plugins[0];
+	assert.equal(row.id, 'persona');
+	assert.equal(row.config.persona, '', '空串保持角色判据（typeof === string）');
+	assert.equal(row.config.runtimePersona, true);
+	assert.equal(row.config.runtimeTools, true);
+	assert.equal('tools' in row.config, false);
+	assert.equal('skills' in row.config, false);
+	assert.equal('agentId' in row.config, false);
+	assert.equal(presets.definitions.get('vssaros-solo-reviewer').plugins.some(plugin => plugin.id === 'delegation'), false);
+
+	// ② 路由：bot → 实际 preset（共享成员 / 独立成员 / 未知名回退）。
+	assert.equal(presetIdFor('shared-helper'), 'vssaros-shared');
+	assert.equal(presetIdFor('delegate-helper'), 'vssaros-delegate-helper');
+	assert.equal(presetIdFor('solo-reviewer'), 'vssaros-solo-reviewer');
+	assert.equal(presetIdFor('unknown-bot'), 'vssaros-unknown-bot');
+
+	// ③ 运行期取值：人设 / 工具（能力包展开）都来自本 bot 的 .agent.md，而不是共享档声明。
+	const session = { header: { id: 's1' } };
+	const projections = { stateOf: (_session, key) => (key === 'vssaros-bot' ? { botId: 'shared-helper', presetId: 'vssaros-shared' } : undefined) };
+	assert.equal(runtimePersonaOf(projections, { agent: { session } }), '共享助手人格。');
+	assert.deepEqual(runtimeToolsOf(projections, { session }), ['read', 'web_search', 'web_fetch']);
+	// 没有身份记录 ⇒ 不猜（退回静态，由 applyPersona 的 `?? staticPersona` 接住）
+	assert.equal(runtimePersonaOf({ stateOf: () => null }, { agent: { session } }), undefined);
+	assert.equal(runtimeToolsOf({ stateOf: () => null }, { session }), undefined);
+
+	// ④ 附件服务：共享档 + botId 能查到本 bot 的声明（skills provider 走这条）。
+	assert.deepEqual(await service.attachmentsOf('vssaros-shared', 'shared-helper'), {
+		agentId: 'shared-helper', capabilities: ['web'], skills: ['audit'], declared: true,
+	});
+	// 只给 preset、不给 botId ⇒ 共享档没有唯一 bot（如实返回空 agentId，不瞎猜）。
+	const noBot = await service.attachmentsOf('vssaros-shared');
+	assert.equal(noBot.agentId, 'shared');
+	assert.equal(noBot.declared, false);
+
+	// ⑤ 卸载后路由清空（下一份挂载 / eager 模式不能继承旧表）。
+	await host.close();
+	assert.equal(presetIdFor('shared-helper'), 'vssaros-shared-helper');
+});
+
+test('合组 + lazy（默认 presetMode）：共享档仍首轮注册，成员不再逐个注册', async (t) => {
+	const config = await fixture(t);
+	const root = join(config.dataRoot, 'agents');
+	await writeAgent(root, 'lazy-shared-a', '懒加载共享A');
+	await writeAgent(root, 'lazy-shared-b', '懒加载共享B');
+	const presets = presetFixture();
+	const host = hostFixture(presets);
+	beforeFixtureRemove(config, host.close);
+	const { apply } = await import('../lib/index.js');
+	// 不传 presetMode ⇒ 默认 lazy（与线上默认一致）；只看共享档是否被首轮捞进去。
+	apply(host.ctx, { ...config, presetGrouping: 'shared' });
+	const service = host.services.get('vssarosAgents');
+	await service.rescan();
+	assert.ok(presets.definitions.has('vssaros-shared'), '共享档必须在首轮注册（否则每个新会话都要等 10s 补齐）');
+	assert.equal(presets.definitions.has('vssaros-lazy-shared-a'), false, '合组后成员不再有自己的 preset');
+	assert.equal(presetIdFor('lazy-shared-a'), 'vssaros-shared');
 });

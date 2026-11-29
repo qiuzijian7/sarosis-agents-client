@@ -11,7 +11,7 @@
 
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { BOT_IDENTITY_RECORD_TYPE, BOT_PROJECTION_KEY, identityRecordData } from './core/botIdentity.js';
+import { BOT_IDENTITY_RECORD_TYPE, BOT_PROJECTION_KEY, hasDisplaySnapshot, identityRecordData, sameBotIdentity } from './core/botIdentity.js';
 
 /** @type {Promise<Function | null> | undefined} */
 let appendLoader;
@@ -62,7 +62,11 @@ export async function writeBotIdentity(deps, agent, ident) {
 		}
 		let current;
 		try { current = deps?.projections?.stateOf?.(session, BOT_PROJECTION_KEY); } catch { current = undefined; }
-		if (current && current.botId === ident.botId && current.presetId === ident.presetId) {
+		// ★ v2 判重（两条都要）：
+		//   ① 判据一致 + 已有展示快照 ⇒ 不写。**改名不重写**：快照记的是"这个会话开始时它叫什么"，
+		//      花名册后来改名不该把历史会话的旧快照逐次刷掉（不产生每重启一条的记录）；
+		//   ② 判据一致但旧记录没有展示快照（v1）⇒ 补写一次（升级到 v2，之后就停在 ①）。
+		if (current && sameBotIdentity(current, ident) && (hasDisplaySnapshot(current) || !hasDisplaySnapshot(ident))) {
 			return { ok: false, reason: 'already' };
 		}
 		const append = typeof deps?.append === 'function' ? deps.append : await loadAppendPluginRecord();

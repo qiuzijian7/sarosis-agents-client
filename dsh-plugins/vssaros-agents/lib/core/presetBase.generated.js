@@ -1,6 +1,6 @@
 // ⚠ 本文件由 `dsh-plugins/preset-sync.mjs --write-agent-base` 生成，**不要手改**（`node dsh-plugins/preset-sync.mjs` 会判红）。
 //
-// ★ 外部锚点：dsh bundled = 0.2.2-rc.2 / baseline sha256 = e40bb192ed3b8353
+// ★ 外部锚点：dsh bundled = 0.2.2-rc.5 / baseline sha256 = e40bb192ed3b8353
 // 每个 agent preset 的**共享基座**（`core/agents.js` 的 `toPresetDefinition` = 本基座 ⊕ 该 agent 的差量）：
 //   · 官方 standard preset（`preset-standard.baseline.yml`）的全部行，去掉官方 persona 行（由 agent 人设行顶替）；
 //   · `preset-vssaros.rows.yml` 里**官方包**（`@deepseek-ai/*`）的补充行；

@@ -187,4 +187,72 @@ suite('插件入口指纹：同版本子模块同步', () => {
 			secondChanged: false, contentMatches: true, settings: 'keep-model-settings',
 		});
 	});
+
+	for (const version of ['0.2.50', '0.2.51']) {
+		test(`安装其它插件后，恢复被旧锁回写的 bridge ${version}，保留用户配置`, async () => {
+			const profile = path.join(root, 'profile');
+			const manifest = { name: '@vssaros/dsh-bridge', version: '0.2.51', main: 'lib/index.js' };
+			for (const dir of [source, installed]) {
+				write(dir, 'package.json', JSON.stringify(manifest));
+			}
+			write(profile, 'cordis.patch.yml', 'keep-model-settings');
+			write(profile, 'pnpm-lock.yaml', 'keep-existing-lock');
+			const sources = [{ name: manifest.name, sourceDir: source }];
+			const options = {
+				matches: (from: string, to: string) => {
+					const wanted = JSON.parse(fs.readFileSync(path.join(from, 'package.json'), 'utf8'));
+					const have = JSON.parse(fs.readFileSync(path.join(to, 'package.json'), 'utf8'));
+					return wanted.version === have.version && reader._installedEntryMatches(from, to);
+				},
+				isSharedProfile: async () => false,
+			};
+			assert.strictEqual((await syncBundledPluginDirs(sources, profile, options)).changed, false);
+			const otherPlugin = path.join(profile, 'node_modules', '@vssaros', 'dsh-memory');
+			write(otherPlugin, 'package.json', JSON.stringify({ name: '@vssaros/dsh-memory', version: '1.0.22' }));
+			write(otherPlugin, 'lib/index.js', 'export const installed = true;\n');
+			write(installed, 'package.json', JSON.stringify({ ...manifest, version }));
+			write(installed, 'lib/codebuddy.js', "export const credentialRef = 'VSSAROS_CODEBUDDY_KEY';\n");
+			assert.strictEqual(options.matches(source, installed), false);
+			const restored = await syncBundledPluginDirs(sources, profile, options);
+			assert.deepStrictEqual({
+				synced: restored.synced,
+				errors: restored.errors,
+				matches: options.matches(source, installed),
+				secondChanged: (await syncBundledPluginDirs(sources, profile, options)).changed,
+				otherPlugin: fs.readFileSync(path.join(otherPlugin, 'lib/index.js'), 'utf8'),
+				settings: fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'),
+				lock: fs.readFileSync(path.join(profile, 'pnpm-lock.yaml'), 'utf8'),
+			}, {
+				synced: [manifest.name], errors: [], matches: true, secondChanged: false,
+				otherPlugin: 'export const installed = true;\n', settings: 'keep-model-settings', lock: 'keep-existing-lock',
+			});
+		});
+	}
+
+	test('安装后同步失败必须返回错误，旧认证模块不能被当成已修复', async () => {
+		write(installed, 'lib/codebuddy.js', "export const credentialRef = 'VSSAROS_CODEBUDDY_KEY';\n");
+		const result = await syncBundledPluginDirs([{ name: '@vssaros/dsh-bridge', sourceDir: source }], path.join(root, 'profile'), {
+			matches: (from, to) => reader._installedEntryMatches(from, to),
+			isSharedProfile: async () => false,
+			stage: async () => { throw new Error('plugin directory locked'); },
+		});
+		assert.deepStrictEqual({
+			changed: result.changed,
+			synced: result.synced,
+			errors: result.errors,
+			matches: reader._installedEntryMatches(source, installed),
+		}, {
+			changed: false, synced: [], errors: ['@vssaros/dsh-bridge（plugin directory locked）'], matches: false,
+		});
+	});
+
+	test('单轮启动缓存只复用只读随包源目录，绝不缓存 node_modules 下的已装副本', () => {
+		const cache = new Map<string, string | undefined>();
+		const cachedReader = Object.assign(Object.create(reader), { _bundledEntryCache: cache }) as IPluginContentReader & { _bundledEntryCache?: Map<string, string | undefined> };
+		assert.strictEqual(cachedReader._installedEntryMatches(source, installed), true);
+		assert.strictEqual(cache.has(source), true);
+		assert.strictEqual(cache.has(installed), false);
+		write(installed, 'lib/index.js', 'export const mutated = 2;\n');
+		assert.strictEqual(cachedReader._installedEntryMatches(source, installed), false);
+	});
 });

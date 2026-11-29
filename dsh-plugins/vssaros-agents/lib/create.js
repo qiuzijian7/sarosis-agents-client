@@ -10,7 +10,8 @@ import { renameWithRetry } from './atomicWrite.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import { AGENT_FILE, agentFromFile, isHiddenAgent, presetIdOf, toPresetDefinition } from './core/agents.js';
+import { AGENT_FILE, agentFromFile, isHiddenAgent, toPresetDefinition } from './core/agents.js';
+import { presetIdFor } from './core/presetRouting.js';
 import { AGENT_ID_RE, PLUGIN_OVERRIDE_FIELDS, draftFromAgentMd, draftFromAgentRow, normalizeDraft, pluginOverridesFromAgentMd, serializeAgentMd, setMemoryFrontmatter, setSubagentFlag, stripModelFromAgentMd, validateDraft } from './core/create.js';
 import { MEMORY_CHARS_MAX, MEMORY_CHARS_MIN, normalizeMemoryMode } from './core/memoryLimits.js';
 import { agentsBuiltinRootOf, agentsRootOf, scanAgents, scanAgentsFromConfig } from './store.js';
@@ -265,7 +266,7 @@ export async function resetAgentOverrides(config, agentId) {
 	if (!hit.record) { throw httpError(409, '没有可重置的插件字段覆写：' + id); }
 	const file = join(agentsRootOf(config), id, AGENT_FILE);
 	await unlink(file);
-	return { id, file, removed: true, presetId: presetIdOf(id) };
+	return { id, file, removed: true, presetId: presetIdFor(id) };
 }
 
 /**
@@ -317,7 +318,7 @@ export async function setAgentSubagent(config, agentId, enabled) {
 	const tmpFile = agent.file + '.tmp-' + randomUUID();
 	await writeFile(tmpFile, edited.text, 'utf8');
 	await renameWithRetry(tmpFile, agent.file);
-	return { id: agent.id, delegatable: check.agent.delegatable === true, presetId: presetIdOf(agent.id) };
+	return { id: agent.id, delegatable: check.agent.delegatable === true, presetId: presetIdFor(agent.id) };
 }
 
 export async function setAgentMemoryLimits(config, agentId, input = {}) {
@@ -411,7 +412,7 @@ export async function deleteAgent(config, agentId) {
 	const scan = await scanAgents(root, undefined).catch(() => ({ agents: [] }));
 	const name = (scan.agents ?? []).find(a => a.id === id)?.name ?? id;
 	await rm(dir, { recursive: true, force: false });
-	return { id, name, dir, removed: true, presetId: presetIdOf(id) };
+	return { id, name, dir, removed: true, presetId: presetIdFor(id) };
 }
 
 /**
@@ -456,5 +457,5 @@ export async function resetAgentModel(config, rawId) {
 		await unlink(tmp).catch(() => undefined);
 		throw e;
 	}
-	return { id: agent.id, name: agent.name, presetId: presetIdOf(agent.id), file: agent.file, oldModel: agent.model, removed: stripped.removed };
+	return { id: agent.id, name: agent.name, presetId: presetIdFor(agent.id), file: agent.file, oldModel: agent.model, removed: stripped.removed };
 }

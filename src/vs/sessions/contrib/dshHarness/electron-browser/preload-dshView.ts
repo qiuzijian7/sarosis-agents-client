@@ -364,6 +364,58 @@
 			call: (id: string, body: string) => ipcRenderer.invoke('vssaros:dsh:prompt-rpc', id, body),
 			cancel: (id: string) => ipcRenderer.send('vssaros:dsh:prompt-rpc-cancel', id),
 		});
+		contextBridge.executeInMainWorld({ func: () => {
+			const target = window as typeof window & {
+				vssarosDshPrompt: { version: number; call(id: string, body: string): Promise<string>; cancel(id: string): void };
+				__DSH_TRANSPORT__?: { fetch?: typeof fetch; rpc?: unknown };
+			};
+			const previous = target.__DSH_TRANSPORT__;
+			const bridge = target.vssarosDshPrompt;
+			if (previous?.rpc || !bridge || bridge.version < 2) { return; }
+			const fallback = previous?.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => window.fetch(input, init));
+			const fetchStop = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+				const url = new URL(String(input), document.baseURI);
+				if (url.origin !== location.origin || url.pathname !== '/api/session/cancel'
+					|| url.search || url.hash || url.username || url.password
+					|| init?.method !== 'POST' || typeof init.body !== 'string') {
+					return fallback(input, init);
+				}
+				let packet: { rpcId?: string; method?: string; payload?: { args?: { request?: { sessionId?: string } } } };
+				try { packet = JSON.parse(init.body); } catch { return fallback(input, init); }
+				if (!packet || typeof packet !== 'object') { return fallback(input, init); }
+				const id = packet.rpcId;
+				const sid = packet.payload?.args?.request?.sessionId;
+				if (typeof id !== 'string' || typeof sid !== 'string' || !id || !sid || packet.method !== 'session/cancel') { return fallback(input, init); }
+				const signal = init.signal;
+				signal?.throwIfAborted();
+				const startedAt = performance.now();
+				const report = (phase: string) => {
+					try {
+						window.dispatchEvent(new CustomEvent('vssaros-stop-transport', {
+							detail: { sessionId: sid, rpcId: id, phase, startedAt, elapsedMs: performance.now() - startedAt },
+						}));
+					} catch { }
+				};
+				let abort!: () => void;
+				const aborted = new Promise<never>((_resolve, reject) => {
+					abort = () => { bridge.cancel(id); reject(signal?.reason); };
+					signal?.addEventListener('abort', abort, { once: true });
+				});
+				report('requesting');
+				try {
+					const body = await Promise.race([bridge.call(id, init.body), aborted]);
+					signal?.throwIfAborted();
+					report('received');
+					return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+				} catch (error) {
+					report('failed');
+					throw error;
+				} finally {
+					signal?.removeEventListener('abort', abort);
+				}
+			};
+			target.__DSH_TRANSPORT__ = { ...previous, fetch: fetchStop };
+		} });
 
 	// 主题同步（方案 5.13.2 P2）：工作台推 dsh token 覆盖层。preload 与页面是隔离世界但共享 DOM ——
 	// 数据存 documentElement.dataset（插件晚于推送加载也能读到），事件经 DOM 派发给已加载的插件。

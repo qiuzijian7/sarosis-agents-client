@@ -725,7 +725,7 @@ export function createRooms(deps) {
 		if (first) { return { workspaceId: first.id }; }
 		return { cwd: cwd || deps.fallbackCwd };
 	}
-	async function openSession(place, agentPreset) {
+	async function openSession(place, agentPreset, botId) {
 		const sc = deps.sessions();
 		if (typeof sc?.create !== 'function') { throw new RoomError('这个 dsh 组合里没有 sessionController，建不了群会话。', 503); }
 		// P1-7（2026-11-10）：群聊现开会话也过 Workspace Grant —— 这是最后一个绕过 `checkCwdGrant`
@@ -746,6 +746,13 @@ export function createRooms(deps) {
 				});
 				if (refusal) { throw new RoomError(refusal, 403); }
 			}
+		}
+		// ★ 2026-11-28：**成员的影子会话**走 Bot 会话单入口（身份记录 v2 + 合组后仍是正确 botId）。
+		//   群自己的会话没有 bot 身份（`botId` 缺省）⇒ 仍旧直连 `sc.create`，行为不变。
+		//   入口没装（精简组合 / 老版本）⇒ `deps.createBotSession` 返回 undefined ⇒ 同样回落直连。
+		if (botId && typeof deps.createBotSession === 'function') {
+			const viaEntry = await deps.createBotSession({ id: botId }, { place, ...(agentPreset ? { presetId: agentPreset } : {}) });
+			if (viaEntry?.sessionId) { return String(viaEntry.sessionId); }
 		}
 		const created = await sc.create({ ...place, ...(agentPreset ? { agentPreset } : {}) });
 		const sessionId = String(created?.sessionId ?? '').trim();
@@ -783,7 +790,7 @@ export function createRooms(deps) {
 				return { sessionId: known, agent };
 			} catch { /* 会话没了 ⇒ 重建 */ }
 		}
-		const sessionId = await openSession(room.workspaceId ? { workspaceId: room.workspaceId } : { cwd: room.cwd || deps.fallbackCwd }, deps.presetOf(botId));
+		const sessionId = await openSession(room.workspaceId ? { workspaceId: room.workspaceId } : { cwd: room.cwd || deps.fallbackCwd }, deps.presetOf(botId), botId);
 		const agent = await resolveAgent(sessionId);
 		await mark(agent, { roomId: room.id, role: 'member', botId });
 		await renameSession(sessionId, `${name} · ${room.name}`);

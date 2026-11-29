@@ -175,7 +175,7 @@ console.log('check-capability-tools：L3 能力工具 / MCP 状态机');
 {
 	ok('⑤ legacy 一键回退仍在', indexSrc.includes("config?.skillScopeMode ?? 'attached'"));
 	ok('⑤ 全局 bundled 行仍停用', !/^\s*- id: vssaros-skill-bundle-fs\s*$/m.test(read('dsh-plugins/vssaros-skill-bundle/cordis.patch.yml')));
-	ok('⑤ 双根 agent 服务仍在', agentSrc.includes('attachmentsOf: async (preset)'));
+	ok('⑤ 双根 agent 服务仍在', agentSrc.includes('attachmentsOf: async (preset, botId)'));
 
 	const verdict = (src) => ({
 		search: src.includes("name: 'capability_search'"),

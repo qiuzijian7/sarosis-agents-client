@@ -185,7 +185,7 @@ suite('更新准备真实状态转换', () => {
 		const context = {
 			Installer: undefined as unknown as { new(): Installer },
 			StateType: { Downloaded: 'downloaded', Updating: 'updating' },
-			State: { Updating: (update: object, explicit: boolean) => ({ type: 'updating', update, explicit }), Idle: (_type: string, error: string) => ({ type: 'idle', error }) },
+			State: { Updating: (update: object, explicit: boolean) => ({ type: 'updating', update, explicit }), Downloaded: (update: object, explicit: boolean) => ({ type: 'downloaded', update, explicit }) },
 			getUpdateType: () => 'setup', runBeforeUpdateInstallHooks: async () => { assert.strictEqual(installer.state.type, 'updating'); throw new Error('stop-failed: interrupted'); },
 			spawn() { assert.fail('Must not start installer on veto'); },
 		};
@@ -193,9 +193,8 @@ suite('更新准备真实状态转换', () => {
 		const installer = new context.Installer();
 		Object.assign(installer, { state: { type: 'downloaded', update: { version: 'new' }, explicit: true }, availableUpdate: { packagePath: 'unused' }, setState(value: Installer['state']) { installer.state = value; } });
 		await assert.rejects(installer.doApplyUpdate(), /stop-failed/);
-		assert.strictEqual(installer.state.type, 'idle');
-		assert.ok(installer.state.error?.includes('interrupted'));
-		assert.strictEqual(installer.availableUpdate, undefined);
+		assert.strictEqual(installer.state.type, 'downloaded');
+		assert.deepStrictEqual(installer.availableUpdate, { packagePath: 'unused' });
 		assert.strictEqual(installer.preparingInstall, false);
 	});
 

@@ -141,6 +141,52 @@ suite('dshHostLease', () => {
 			assert.match((await store.probe(lease({ origin: 'http://127.0.0.1:1', authUrl: 'http://127.0.0.1:1/?token=x' })))!, /HTTP 探测失败/);
 		});
 
+		test('probe: 首次超时但 Host 只是忙 ⇒ 重试窗口内应答即可复用（不误杀触发冷启动）', async () => {
+			const logs: string[] = [];
+			const slowStore = new DshHostLeaseStore(dir, line => logs.push(line));
+			let hits = 0;
+			const server: Server = createServer((_req, res) => {
+				hits++;
+				// 第一次请求故意晚于首次超时才应答（模拟 Host 事件循环正忙）
+				setTimeout(() => res.writeHead(303, { location: './' }).end(), hits === 1 ? 400 : 0);
+			});
+			await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+			try {
+				const port = (server.address() as AddressInfo).port;
+				const live = lease({ origin: `http://127.0.0.1:${port}`, authUrl: `http://127.0.0.1:${port}/?token=x` });
+				assert.strictEqual(await slowStore.probe(live, 150, 2_000), undefined);
+				assert.ok(logs.some(l => /超时但进程仍活着/.test(l)), '重试必须留日志，便于现场归因');
+			} finally {
+				server.closeAllConnections();
+				server.close();
+			}
+		});
+
+		test('probe: 一直不应答 ⇒ 重试也有上限，最终判不可用', async () => {
+			const server: Server = createServer(() => { /* 永不应答 */ });
+			await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+			try {
+				const port = (server.address() as AddressInfo).port;
+				const live = lease({ origin: `http://127.0.0.1:${port}`, authUrl: `http://127.0.0.1:${port}/?token=x` });
+				const t0 = Date.now();
+				const reason = await store.probe(live, 100, 200);
+				assert.match(reason!, /已重试/);
+				assert.ok(Date.now() - t0 < 2_000, '总等待必须有界');
+			} finally {
+				server.closeAllConnections();
+				server.close();
+			}
+		});
+
+		test('probe: 连接被拒（非超时）不重试，立刻判不可用', async () => {
+			const logs: string[] = [];
+			const s = new DshHostLeaseStore(dir, line => logs.push(line));
+			const reason = await s.probe(lease({ origin: 'http://127.0.0.1:1', authUrl: 'http://127.0.0.1:1/?token=x' }), 1_000, 5_000);
+			assert.match(reason!, /HTTP 探测失败/);
+			assert.ok(!/已重试/.test(reason!));
+			assert.ok(!logs.some(l => /超时但进程仍活着/.test(l)));
+		});
+
 		test('removeIfStale removes only leases whose pid is dead', async () => {
 			await store.write(lease({ pid: 999999 }));
 			await store.removeIfStale();

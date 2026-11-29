@@ -23,6 +23,8 @@
 import assert from 'assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import ts from 'typescript';
 
 import { MUX_READY_WAIT_TIMEOUT_MS, decideMuxWait } from '../../common/dshMuxReady.js';
 
@@ -41,7 +43,63 @@ function stripComments(s: string): string {
 	return s.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
 }
 
+function probeFixture(probe: (state: { now: number; host: any }) => number | undefined) {
+	const source = read(SUPERVISOR);
+	const ast = ts.createSourceFile(SUPERVISOR, source, ts.ScriptTarget.Latest, true);
+	let method = '';
+	const visit = (node: ts.Node): void => {
+		if (ts.isMethodDeclaration(node) && node.name.getText(ast) === '_probeMuxAfterReady') { method = node.getText(ast); }
+		ts.forEachChild(node, visit);
+	};
+	visit(ast);
+	assert.ok(method);
+	const state = { now: 100, host: undefined as any };
+	const published: { afterReadyMs: number }[] = [], logs: string[] = [];
+	const context = {
+		STARTUP_MAX_MS: 300_000, Date: { now: () => state.now },
+		setTimeout: (callback: () => void, ms: number) => { state.now += ms; void Promise.resolve().then(callback); },
+		probeMuxRouteOnce: async (_origin: string, timeout: number) => { assert.ok(timeout > 0 && timeout <= 1500); state.now += timeout; return probe(state); },
+	};
+	const code = ts.transpileModule(`class Host { ${method} } globalThis.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+	const Host = vm.runInNewContext(code + '\nHost', context);
+	const host = state.host = new Host();
+	Object.assign(host, { _generation: 1, _status: { state: 'starting' }, _readyAt: 0, _muxReadyPublished: false,
+		_publishMuxReady: (result: { afterReadyMs: number }) => published.push(result), _appendLog: (line: string) => logs.push(line) });
+	return { state, host, published, logs };
+}
+
 suite('桌面窗口：等 mux 路由就绪再发起会话', () => {
+	test('慢Host超过60秒才ready仍能继续探测迟到mux，不消耗ready后预算', async () => {
+		const f = probeFixture(state => {
+			if (state.now >= 90_000 && state.host._status.state === 'starting') { state.host._status.state = 'running'; state.host._readyAt = state.now; }
+			return state.host._readyAt && state.now >= state.host._readyAt + 40_000 ? 401 : undefined;
+		});
+		await f.host._probeMuxAfterReady('fixture', 1, true);
+		assert.equal(f.published.length, 1);
+		assert.ok(f.published[0].afterReadyMs >= 40_000 && f.published[0].afterReadyMs < 60_000);
+		assert.equal(f.logs.length, 0);
+	});
+
+	test('未就绪最多300秒，ready后最多60秒；不无限等待', async () => {
+		for (const running of [false, true]) {
+			const f = probeFixture(() => undefined);
+			if (running) { f.host._status.state = 'running'; f.host._readyAt = f.state.now; }
+			await f.host._probeMuxAfterReady('fixture', 1, true);
+			assert.ok(f.state.now >= (running ? 60_100 : 300_100));
+			assert.ok(f.state.now < (running ? 60_500 : 300_500));
+			assert.equal(f.published.length, 0);
+			assert.equal(f.logs.length, running ? 1 : 0);
+		}
+	});
+
+	test('在飞探针返回后换代/停机不得发布或暂存旧结果', async () => {
+		for (const action of ['stop', 'generation']) {
+			const f = probeFixture(state => { if (action === 'stop') { state.host._status.state = 'stopped'; } else { state.host._generation++; } return 401; });
+			await f.host._probeMuxAfterReady('fixture', 1, true);
+			assert.equal(f.published.length, 0);
+			assert.equal(f.host._muxProbePending, undefined);
+		}
+	});
 
 	test('① 判据表：路由通 ⇒ 立刻发起；未通/starting ⇒ 继续等；Host 没了/超时 ⇒ 不等', () => {
 		assert.strictEqual(decideMuxWait({ state: 'running', muxReady: true }, 0, 20_000), 'proceed');

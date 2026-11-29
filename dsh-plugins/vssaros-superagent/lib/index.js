@@ -21849,8 +21849,21 @@ async function apply(ctx, config, createRuntime = (c, m, r) => new Runtime(c, m,
 	ctx.effect(() => async () => {
 		await runtime.stop();
 	});
-	await runtime.ready;
-	ctx.logger.info(runtime.configured() ? "dsh-superagent ready; the Superagent sidebar entry opens the management panel" : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ""}`);
+	// ★ 2026-11-28：`initialize()` 实测要 ~10s（真机 boot-trace：它是最后一个在飞 entry），
+	//   原来 `await runtime.ready` 直接把整个 Host boot（含 appReady→mux 注册）拖后 10s。
+	//   Superagent 侧栏不是首屏必需 ⇒ 有界等待 1.5s，其余在后台完成并如实记日志；
+	//   失败仍可见（后台 catch），不会静默。
+	await Promise.race([
+		runtime.ready.catch((error) => {
+			ctx.logger.error("dsh-superagent initialization failed: %s", String(error));
+			throw error;
+		}),
+		new Promise((resolve) => setTimeout(resolve, 1500))
+	]).catch(() => undefined);
+	void runtime.ready.then(
+		() => ctx.logger.info(runtime.configured() ? "dsh-superagent ready; the Superagent sidebar entry opens the management panel" : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ""}`),
+		(error) => ctx.logger.error("dsh-superagent initialization failed: %s", String(error))
+	);
 }
 //#endregion
 export { Config, Engine, GROUP_REQUEST, MemoryRepositories, REASONS, USER_ERRORS, UserError, apply, assignmentRole, awaitingAnswer, canRetry, followupOwners, inject, isGroupTicket, isoTime, key, latestAssignment, latestReport, liveTicket, name, reached, readUntil, reasonText, runningAssignment, said, settled, staffing, threadKey, ticketExecutor, ticketOutcome, ticketStage, waitsForPerson };

@@ -72,6 +72,16 @@ export class DshAuthWarmup<S extends object> {
 		return !this._disposed && epoch === this._epoch && sameAuthConnection(connection, this._connection);
 	}
 
+	/** Synchronously check whether this session already holds an unexpired proof for the current connection. */
+	hasValidProof(session: S, connection: IDshAuthConnection): boolean {
+		if (!this.isCurrent(connection)) {
+			return false;
+		}
+		const now = this._options.now ?? Date.now;
+		const proof = this._proofs.get(session);
+		return proof !== undefined && proof.epoch === this._epoch && now() < proof.validUntil && proof.cookies.length > 0;
+	}
+
 	ensure(session: S, connection: IDshAuthConnection, force = false): Promise<boolean> {
 		if (!this.isCurrent(connection)) {
 			return Promise.resolve(false);

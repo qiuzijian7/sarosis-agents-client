@@ -215,13 +215,25 @@ const runtimeFiles = (root, base = root, out = []) => {
 	return out;
 };
 
+const srcBufCache = new Map();
+const readSrcCached = (file) => {
+	let buf = srcBufCache.get(file);
+	if (!buf) {
+		buf = fs.readFileSync(file);
+		srcBufCache.set(file, buf);
+	}
+	return buf;
+};
+
 const differs = (srcRoot, dstRoot, rel) => {
 	const a = path.join(srcRoot, rel), b = path.join(dstRoot, rel);
 	let sa, sb;
 	try { sa = fs.statSync(a); } catch { return false; }
 	try { sb = fs.statSync(b); } catch { return true; }
 	if (sa.size !== sb.size) { return true; }
-	try { return !fs.readFileSync(a).equals(fs.readFileSync(b)); } catch { return true; }
+	// Windows copyFileSync 保留源文件 mtime：size 与 mtimeMs 均相等 ⇒ 即上次同源复制的产物，跳过 400MB 读盘比对 ✓
+	if (Math.abs(sa.mtimeMs - sb.mtimeMs) < 1) { return false; }
+	try { return !readSrcCached(a).equals(fs.readFileSync(b)); } catch { return true; }
 };
 
 /** 读 `<pkgDir>/package.json` 的 version（读不到返回空串）。 */

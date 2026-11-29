@@ -486,8 +486,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			await runBeforeUpdateInstallHooks(this.logService);
 		} catch (error) {
 			if (this.availableUpdate === availableUpdate && (this.state as State).type === StateType.Updating) {
-				this.availableUpdate = undefined;
-				this.setState(State.Idle(getUpdateType(), (error as Error).message || String(error)));
+				this.setState(State.Downloaded(update, explicit, this._overwrite));
 			}
 			throw error;
 		} finally {

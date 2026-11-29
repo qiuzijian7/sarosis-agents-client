@@ -58,19 +58,38 @@ export class DshHostLeaseStore {
 
 	/**
 	 * 探活：pid 活着且带 token 的 HTTP 请求得到响应。返回 undefined 表示可复用，否则是原因。
-	 * 默认 3 秒超时——本机回环，超过即视为不可用。
+	 * 首次 3 秒超时——本机回环，正常几十毫秒到 1–2 秒。
+	 *
+	 * ★ 2026-11-28（真机统计当天 22 次复用探测）：成功的探测耗时 10ms–2151ms，有 3 次**刚好**撞上 3 秒
+	 *   超时被判不可用 ⇒ 一个活着、只是忙的 Host 被 orphan-reap 杀掉，启动从 2–5s 变成 17–38s 冷启动。
+	 *   ⇒ 只有"pid 仍活着 + 超时"这一种失败才再给一次 6 秒窗口（最坏多等 6s，远小于冷启动代价）；
+	 *   连接被拒 / 其它错误照旧立刻判不可用，pid 已死也不重试。
 	 */
-	async probe(lease: IDshHostLease, timeoutMs = 3_000): Promise<string | undefined> {
+	async probe(lease: IDshHostLease, timeoutMs = 3_000, retryTimeoutMs = 6_000): Promise<string | undefined> {
 		if (!pidAlive(lease.pid)) {
 			return `pid ${lease.pid} 已不存在`;
 		}
-		try {
-			const res = await fetch(lease.authUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
-			// 任何 HTTP 应答都说明 Host 在监听（401/404 也算活着——版本间路由可能不同）。
-			return res.status > 0 ? undefined : 'empty status';
-		} catch (e) {
-			return `HTTP 探测失败：${String((e as Error)?.message ?? e).slice(0, 120)}`;
+		const once = async (ms: number): Promise<{ ok: true } | { ok: false; timeout: boolean; reason: string }> => {
+			try {
+				const res = await fetch(lease.authUrl, { signal: AbortSignal.timeout(ms), redirect: 'manual' });
+				// 任何 HTTP 应答都说明 Host 在监听（401/404 也算活着——版本间路由可能不同）。
+				return res.status > 0 ? { ok: true } : { ok: false, timeout: false, reason: 'empty status' };
+			} catch (e) {
+				const err = e as Error;
+				const timeout = err?.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err?.message ?? ''));
+				return { ok: false, timeout, reason: `HTTP 探测失败：${String(err?.message ?? e).slice(0, 120)}` };
+			}
+		};
+		const first = await once(timeoutMs);
+		if (first.ok) {
+			return undefined;
 		}
+		if (!first.timeout || retryTimeoutMs <= 0 || !pidAlive(lease.pid)) {
+			return first.reason;
+		}
+		this._log(`Host pid ${lease.pid} 探测 ${timeoutMs}ms 超时但进程仍活着 ⇒ 再等 ${retryTimeoutMs}ms（避免误杀忙碌的 Host 触发冷启动）`);
+		const second = await once(retryTimeoutMs);
+		return second.ok ? undefined : `${second.reason}（已重试，共 ${timeoutMs + retryTimeoutMs}ms）`;
 	}
 
 	/** 写入租约（临时文件 + 改名，避免半截文件；仅当前用户可读写）。 */

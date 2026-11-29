@@ -109,9 +109,12 @@ test('fallback and explicit first use have distinct reason tags without changing
 
 test('actual plugin wiring waits for appReady, retains on-demand gate and packages the helper', () => {
 	const source = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-	assert.match(source, /ready\.onReady\(\(\) => fill\.arm\(\)\)/);
-	assert.match(source, /if \(!ready\?\.onReady\) \{ fill\.arm\(\); \}/);
-	assert.match(source, /await state\.lazyFill\.fillNow\(\)/);
+	assert.match(source, /ready\.onReady\(onReady\)/);
+	assert.match(source, /const onReady = \(\) => \{[\s\S]*?fill\.arm\(\)/);
+	assert.match(source, /if \(!ready\?\.onReady\) \{ onReady\(\); \}/);
+	assert.match(source, /state\.priorityPresets\.add\(presetId\)/, '建会话只把目标 preset 标为优先，不等整轮补齐');
+	assert.match(source, /void state\.lazyFill\.fillNow\(\)\.catch/, '后台补齐照常启动');
+	assert.ok(!/await state\.lazyFill\.fillNow\(\)/.test(source), '不得再等整轮 28 个补齐（实测 16s）');
 	assert.match(source, /await fill\.dispose\(\)/);
 	assert.match(source, /state\.lazyFillDone = completed/);
 	assert.match(source, /if \(completed && lazyPresetHooks\.state === state\)/);
