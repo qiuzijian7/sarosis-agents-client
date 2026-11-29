@@ -28,7 +28,9 @@ export async function connectStartupBridge<T extends IStartupBridge>(options: {
 		let phase = 'connect';
 		const started = now();
 		const poll = setInterval(() => { if (cancelled()) { bridge?.dispose(); } }, 100);
-		poll.unref?.();
+		// ⚠ 与 dshHostSupervisor / dshViewHost 其它几处同口径：`TimeoutHandle` 类型上没有 `unref`
+		// （Node/DOM 类型冲突，gulp 生产编译会报 Property 'unref' does not exist）⇒ 显式窄化后可选调用 ✓
+		(poll as { unref?: () => void } | undefined)?.unref?.();
 		try {
 			bridge = await options.connect(Math.max(1, Math.min(10_000, deadline - now())), cancelled);
 			if (cancelled()) { throw new Error('startup-bridge-cancelled'); }
