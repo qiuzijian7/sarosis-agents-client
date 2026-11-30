@@ -101,6 +101,8 @@ export interface IConcurrentCopyOptions extends ICopyFileRetryOptions {
 	readonly concurrency?: number;
 	/** 是否跟随符号链接复制目标内容（对应 `fs.cp` 的 `dereference`）。 */
 	readonly dereference?: boolean;
+	/** Excluded directories are pruned before traversal, matching fs.cp filter semantics. */
+	readonly filter?: (source: string) => boolean;
 }
 
 interface IFileToCopy {
@@ -113,17 +115,20 @@ export async function copyDirectoryConcurrently(srcDir: string, destDir: string,
 	const dereference = options?.dereference === true;
 	const dirs: string[] = [destDir];
 	const files: IFileToCopy[] = [];
+	const links: IFileToCopy[] = [];
+	if (options?.filter && !options.filter(srcDir)) { return; }
 
 	const walk = async (from: string, to: string): Promise<void> => {
 		for (const entry of await fsp.readdir(from, { withFileTypes: true })) {
 			const sourcePath = join(from, entry.name);
 			const targetPath = join(to, entry.name);
+			if (options?.filter && !options.filter(sourcePath)) { continue; }
 			let isDirectory = entry.isDirectory();
 			let isFile = entry.isFile();
 			if (entry.isSymbolicLink()) {
 				if (!dereference) {
 					// 非解引用分支：原样复制链接（种子链路只用 dereference: true，这里仅为对齐 fs.cp 语义）。
-					await fsp.symlink(await fsp.readlink(sourcePath), targetPath);
+					links.push({ from: sourcePath, to: targetPath });
 					continue;
 				}
 				const stats = await fsp.stat(sourcePath); // stat 跟随链接；lstat 才是链接本身
@@ -149,6 +154,20 @@ export async function copyDirectoryConcurrently(srcDir: string, destDir: string,
 			}
 		}
 		await fsp.mkdir(dir, { recursive: true });
+	}
+
+	// Create parent directories before copying links; fs.cp retains its link semantics.
+	for (const link of links) {
+		const target = process.platform === 'win32' ? await fsp.stat(link.from).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') { throw error; }
+			return undefined;
+		}) : undefined;
+		if (target?.isDirectory()) {
+			// Directory links are junctions on Windows; retaining that type avoids an admin-only symlink.
+			await fsp.symlink(await fsp.realpath(link.from), link.to, 'junction');
+		} else {
+			await fsp.cp(link.from, link.to, { dereference: false, force: true });
+		}
 	}
 
 	let next = 0;

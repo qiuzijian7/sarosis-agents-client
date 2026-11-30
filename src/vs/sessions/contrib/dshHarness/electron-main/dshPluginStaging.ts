@@ -36,6 +36,7 @@
 
 import { promises as fsp } from 'fs';
 import { randomBytes } from 'crypto';
+import { copyDirectoryConcurrently } from './dshConcurrentCopy.js';
 import { dirname, join, resolve } from '../../../../base/common/path.js';
 
 /** 同一个 `<dest>` 的进程内串行化：并行装同一插件时不要互相看着对方写。 */
@@ -126,8 +127,8 @@ async function stageOnce({ sourceDir, destDir, uniqueSuffix, verify }: IStagePlu
 	let committed = false;
 	try {
 		const devWorkspace = await isDevWorkspace(sourceDir);
-		await fsp.cp(sourceDir, tmp, {
-			recursive: true,
+		await copyDirectoryConcurrently(sourceDir, tmp, {
+			concurrency: 8,
 			filter: (src: string) => {
 				const rel = src.slice(sourceDir.length);
 				return !/[\\/]node_modules([\\/]|$)/.test(rel) && !(devWorkspace && /^[\\/]dev([\\/]|$)/.test(rel));

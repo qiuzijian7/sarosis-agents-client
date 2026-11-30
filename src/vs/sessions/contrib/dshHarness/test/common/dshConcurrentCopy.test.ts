@@ -102,7 +102,8 @@ suite('dshHarness / 并发目录复制', () => {
 			assert.strictEqual(fs.readFileSync(path.join(dest, 'link', 'one.txt'), 'utf8'), 'ONE');
 			assert.strictEqual(fs.readFileSync(path.join(dest, 'link', 'b', 'two.txt'), 'utf8'), 'TWO');
 		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
+			fs.unlinkSync(path.join(root, 'seed', 'link'));
+			fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 		}
 	});
 
@@ -292,4 +293,41 @@ suite('dshHarness / 并发目录复制', () => {
 			assert.strictEqual(fs.readFileSync(path.join(outside, 'one.txt'), 'utf8'), 'KEEP');
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
+	test('filtered directories are pruned and runtime assets are preserved', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cc-filter-'));
+		try {
+			const seed = makeSeed(root);
+			fs.mkdirSync(path.join(seed, 'node_modules', 'ignored'), { recursive: true });
+			fs.writeFileSync(path.join(seed, 'node_modules', 'ignored', 'index.js'), 'ignored');
+			const visited: string[] = [];
+			const dest = path.join(root, 'dest');
+			await copyDirectoryConcurrently(seed, dest, {
+				filter: source => { const rel = path.relative(seed, source); visited.push(rel); return rel !== 'node_modules'; },
+			});
+			assert.ok(!fs.existsSync(path.join(dest, 'node_modules')));
+			assert.ok(!visited.some(rel => rel.startsWith('node_modules' + path.sep)));
+			assert.strictEqual(fs.readFileSync(path.join(dest, 'a', 'b', 'two.txt'), 'utf8'), 'TWO');
+		} finally { fs.rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test('linked assets under nested directories retain their target', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cc-nested-links-'));
+		try {
+			const seed = makeSeed(root);
+			fs.symlinkSync(path.join(seed, 'a'), path.join(seed, 'a', 'b', 'linked-assets'), 'junction');
+			const dest = path.join(root, 'dest');
+			await copyDirectoryConcurrently(seed, dest);
+			assert.ok(fs.lstatSync(path.join(dest, 'a', 'b', 'linked-assets')).isSymbolicLink());
+			const copied = fs.statSync(path.join(dest, 'a', 'b', 'linked-assets'), { bigint: true });
+			const original = fs.statSync(path.join(seed, 'a', 'b', 'linked-assets'), { bigint: true });
+			assert.deepStrictEqual({ dev: copied.dev, ino: copied.ino }, { dev: original.dev, ino: original.ino });
+		} finally {
+			for (const tree of ['seed', 'dest']) {
+				const link = path.join(root, tree, 'a', 'b', 'linked-assets');
+				if (fs.existsSync(link)) { fs.unlinkSync(link); }
+			}
+			fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
+	});
+
 });

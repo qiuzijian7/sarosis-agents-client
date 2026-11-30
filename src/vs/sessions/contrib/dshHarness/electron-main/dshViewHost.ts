@@ -33,6 +33,7 @@ import { dshDesktopEditingKeys, isDshDesktopMenuAction, type DshDesktopMenuActio
 import { resolveViewUrl } from '../common/dshPluginPage.js';
 import { DshAuthWarmup, sameAuthConnection } from '../common/dshAuthWarmup.js';
 import { unavailablePageUrl } from '../common/dshViewHostUnavailable.js';
+import { waitForViewSelector } from '../common/dshViewSelector.js';
 import { isUpdateStandbyAction } from '../common/dshUpdateStandby.js';
 import { IViewLoadRetryState, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
 import { DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
@@ -1141,47 +1142,22 @@ export class DshViewHost extends Disposable {
 		// 选择器来自调用方的常量 ⇒ 只做一次 JSON 转义，不拼进模板做二次求值
 		const script = `!!document.querySelector(${JSON.stringify(selector)})`;
 		const startedAt = Date.now();
-		const deadline = startedAt + Math.max(0, timeoutMs);
-		// ★ 2026-11-28（真机打点：锚点等待的结束时刻与 did-finish-load 重合到毫秒级 —— 冷启动 5s 预算
-		//   实际挂了约 9s）：`webContents.executeJavaScript` 在主框架加载完之前会**挂起**（Electron 等
-		//   did-stop-loading 才执行）⇒ 换皮锚点再早出现也看不见，占位只能等整页 115 个模块全部加载完。
-		//   `webContents.mainFrame.executeJavaScript`（WebFrameMain）**立即**在当前文档执行 ⇒ 皮肤一生效
-		//   就能看到。只用于**长等待**（≥1s，即桌面换皮锚点）：200/500ms 的短探测（分屏健康巡检、
-		//   诊断探针）依赖"加载中先挂起"的旧语义 —— 改成立即 false 会让重载中的页面被误判失活。
-		const eager = timeoutMs >= 1_000;
-		const query = (): Promise<unknown> => {
-			const frame = eager ? slot.view.webContents.mainFrame : undefined;
-			return frame ? frame.executeJavaScript(script, true) : slot.view.webContents.executeJavaScript(script, true);
-		};
-		for (;;) {
-			try {
-				if (await query()) {
-					if (timeoutMs >= 1_000) {
-						this._logService.info(`[dshHarness] view ${slot.id} selector ready @ +${Date.now() - slot.createdAt}ms（等了 ${Date.now() - startedAt}ms）: ${selector.slice(0, 80)}`);
-					}
-					return true;
-				}
-			} catch {
-				// 导航中 / 渲染进程刚重建：这一刻执行不了是正常的，继续轮询
+		// Long startup waits query the current frame before full-page load completes.
+		// Health probes retain their loading-aware query and existing behavior.
+		if (timeoutMs < 1_000) {
+			const deadline = startedAt + Math.max(0, timeoutMs);
+			for (;;) {
+				try { if (await slot.view.webContents.executeJavaScript(script, true)) { return true; } } catch { }
+				if (Date.now() >= deadline || slot.view.webContents.isDestroyed()) { return false; }
+				await new Promise<void>(resolve => setTimeout(resolve, 40));
 			}
-			const timedOut = Date.now() >= deadline;
-			if (timedOut && eager) {
-				// 提前探测在预算内没等到 ⇒ 退回旧语义再查**一次**：`webContents.executeJavaScript` 会等主框架
-				// 加载完才执行 ⇒ 最坏情况与改前一致（不早于页面加载完成显示 ⇒ 不会把官方默认样式闪出来）。
-				const late = await slot.view.webContents.executeJavaScript(script, true).catch(() => false);
-				this._logService.info(`[dshHarness] view ${slot.id} selector ${late ? 'ready (after load)' : 'timeout'} @ +${Date.now() - slot.createdAt}ms: ${selector.slice(0, 80)}`);
-				if (late) {
-					return true;
-				}
-			}
-			if (Date.now() >= deadline) {
-				return false;
-			}
-			// ★ 2026-11-28（桌面首帧实测：换皮就绪前后差 100ms 量级，而轮询间隔 120ms 会把收益吃掉）：
-			//   前 2 秒加密到 40ms（首帧窗口期），之后回落到 120ms（长时间等待不烧 CPU）。
-			const elapsed = Date.now() - startedAt;
-			await new Promise<void>(resolve => setTimeout(resolve, elapsed < 2_000 ? 40 : 120));
 		}
+		const ready = await waitForViewSelector(async () => {
+			const value = await slot.view.webContents.mainFrame.executeJavaScript(script, true);
+			return value === true;
+		}, timeoutMs, () => slot.view.webContents.isDestroyed() || this._views.get(viewId) !== slot);
+		this._logService.info(`[dshHarness] view ${slot.id} selector ${ready ? 'ready' : 'timeout'} @ +${Date.now() - slot.createdAt}ms（等了 ${Date.now() - startedAt}ms）: ${selector.slice(0, 80)}`);
+		return ready;
 	}
 
 	/**
