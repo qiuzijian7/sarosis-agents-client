@@ -6,8 +6,12 @@ import assert from 'assert';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { IDesktopUpdateSnapshot } from '../../common/dshDesktopUpdate.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { State } from '../../../../../platform/update/common/update.js';
+import { IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../../common/dshDesktopUpdate.js';
+import { DshPageCommand, IDshUpgradeState, validatePageCommand } from '../../common/dshPageBridgeProtocol.js';
 import { DSH_UPDATE_STANDBY_ACTION, isUpdateStandbyAction, updateStandbyHtml, updateStandbyUrl } from '../../common/dshUpdateStandby.js';
+import { DshDesktopUpdateController } from '../../electron-main/dshDesktopUpdateController.js';
 
 const VIEW = 'src/vs/sessions/contrib/dshHarness/electron-main/dshViewHost.ts';
 const source = readFileSync(VIEW, 'utf8');
@@ -42,6 +46,46 @@ function mainFrameHandler(): string {
 	return handler;
 }
 
+function pageInvokeHandler(): string {
+	const ast = ts.createSourceFile(VIEW, source, ts.ScriptTarget.Latest, true);
+	let handler: string | undefined;
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && node.expression.getText(ast) === 'wc.ipc.handle'
+			&& node.arguments[0].getText(ast) === 'DSH_PAGE_IPC_INVOKE') {
+			handler = node.arguments[1].getText(ast);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(ast);
+	assert.ok(handler, 'Actual page IPC handler missing');
+	return handler;
+}
+
+interface PageEvent { senderFrame: { origin: string; parent: object | null } | null }
+interface PageHost {
+	_connection?: { origin: string }; _lastHostOrigin?: string; _appUpdateSuspended: boolean;
+	_pageCommandHandler?: (command: DshPageCommand, viewId: string) => Promise<{ handled: boolean; result?: object }>;
+}
+
+function pageCommandFixture() {
+	const events: object[] = [];
+	const context = {
+		Host: undefined as unknown as { new(): PageHost },
+		createHandler: undefined as unknown as (this: PageHost) => (event: PageEvent, raw: object) => Promise<object | string | boolean | undefined>,
+		validatePageCommand, slot: { id: 'desktop' },
+	};
+	const code = ts.transpileModule(`class Host { ${methods(VIEW, ['_isTrustedSender', '_isTrustedPageCommandSender'])} }
+		globalThis.Host = Host; globalThis.createHandler = function () { return ${pageInvokeHandler()}; };`,
+	{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+	vm.runInNewContext(code, context);
+	const host = new context.Host();
+	Object.assign(host, { _lastHostOrigin: 'http://127.0.0.1:12333', _appUpdateSuspended: true,
+		_logService: { warn() {} }, _onDidPageEvent: { fire: (event: object) => events.push(event) } });
+	const invoke = context.createHandler.call(host);
+	const event: PageEvent = { senderFrame: { origin: 'http://127.0.0.1:12333', parent: null } };
+	return { host, invoke, event, events };
+}
+
 function fixture() {
 	let url = 'http://127.0.0.1:12333/';
 	let probes = 0;
@@ -49,18 +93,20 @@ function fixture() {
 	let reloads = 0;
 	const sends: Array<[string, unknown]> = [];
 	const upgrades: string[] = [];
-	const names = ['beginAppUpdate', 'appUpdatePreparationFailed', 'pushDesktopUpdate', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot'];
+	const names = ['beginAppUpdate', 'appUpdatePreparationFailed', 'pushDesktopUpdate', 'pushUpgrade', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot'];
 	const code = ts.transpileModule(`class Host { ${methods(VIEW, names)} } globalThis.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 	interface Slot { id: string; visible: boolean; view: { webContents: object }; blankChecks?: number; updateStandbyUrl?: string }
 	interface Host {
 		_views: Map<string, Slot>; _connection: object | undefined; _lastHostOrigin?: string; _appUpdateSuspended: boolean; _desktopUpdate?: IDesktopUpdateSnapshot;
 		beginAppUpdate(): void; appUpdatePreparationFailed(): void; pushDesktopUpdate(value: IDesktopUpdateSnapshot): void;
 		setConnection(value: object | undefined): void; _checkPageAlive(slot: Slot): Promise<void>;
+		pushUpgrade(viewId: string, value: IDshUpgradeState): void;
 	}
 	const context = {
 		Host: undefined as unknown as { new(): Host },
 		updateStandbyUrl, isUpdateStandbyAction, sameAuthConnection: (a: object, b: object) => a === b,
 		DSH_DESKTOP_UPDATE_IPC: 'vssaros:dsh:desktop-update',
+		DSH_PAGE_IPC_UPGRADE: 'vssaros:dsh:upgrade', mergeDesktopUpdateReplica,
 		resetViewLoadRetry: () => ({}), setInterval: () => 1, clearInterval() {}, AUTH_REFRESH_INTERVAL_MS: 100,
 	};
 	vm.runInNewContext(code, context);
@@ -72,11 +118,98 @@ function fixture() {
 	Object.assign(host, { _views: new Map([[slot.id, slot]]), _connection: { origin: 'http://127.0.0.1:12333' },
 		_lastHostOrigin: 'http://127.0.0.1:12333', _appUpdateSuspended: false,
 		_authWarmup: { setConnection() {} }, prefetchAuth() {}, _load() { reloads++; },
-		_logService: { info() {}, warn() {} }, pushUpgrade(viewId: string) { upgrades.push(viewId); } });
+		_logService: { info() {}, warn() {} }, _upgradeSeq: 0 });
+	const push = host.pushUpgrade;
+	host.pushUpgrade = (viewId, value) => { upgrades.push(viewId); push.call(host, viewId, value); };
 	return { host, slot, url: () => url, counts: () => ({ probes, loads, reloads }), sends, upgrades };
 }
 
 suite('更新在后台安装，不遮挡页面 UI', () => {
+	test('实际页面IPC在Host停止后仍把明确的重启点击交给更新控制器', async () => {
+		const f = pageCommandFixture();
+		const emitter = new Emitter<State>();
+		const calls: string[] = [];
+		const service = {
+			state: State.Ready({ version: 'new', productVersion: 'new' }, true, false), onStateChange: emitter.event,
+			async checkForUpdates() { calls.push('check'); }, async downloadUpdate() { calls.push('download'); },
+			async applyUpdate() { calls.push('apply'); }, async quitAndInstall() { calls.push('restart'); },
+		};
+		const controller = new DshDesktopUpdateController(service, () => {});
+		try {
+			f.host._pageCommandHandler = async command => {
+				if (command.method === 'desktopUpdateOpen') { await controller.confirmUpdate(); return { handled: true }; }
+				return { handled: false };
+			};
+			assert.deepStrictEqual(calls, [], 'Ready不会自己重启');
+			await f.invoke(f.event, { method: 'desktopUpdateOpen' });
+			assert.deepStrictEqual({ calls, events: f.events }, { calls: ['restart'], events: [] });
+		} finally { controller.dispose(); emitter.dispose(); }
+	});
+
+	test('保留页面只可查询、推进或重试更新；旧桥安装按钮也可用', async () => {
+		const f = pageCommandFixture();
+		const calls: string[] = [];
+		f.host._pageCommandHandler = async command => { calls.push(command.method); return { handled: true }; };
+		const allowed = ['desktopUpdateStatus', 'desktopUpdateOpen', 'upgradeApp', 'appUpdateInstall', 'appUpdateCheck'];
+		for (const method of allowed) { await f.invoke(f.event, { method }); }
+		for (const command of [{ method: 'ping' }, { method: 'openSettings' }, { method: 'signInIde' },
+			{ method: 'upgradeRefresh' }, { method: 'upgradeAll' }, { method: 'appUpdateSkip', version: 'new' },
+			{ method: 'openFile', path: 'C:/repo/test.ts' }]) {
+			await assert.rejects(f.invoke(f.event, command), /untrusted sender/);
+		}
+		await assert.rejects(f.invoke(f.event, { method: 'runCommand', command: 'anything' }), /invalid command/);
+		assert.deepStrictEqual({ calls, events: f.events }, { calls: allowed, events: [] });
+	});
+
+	test('更新暂停特例拒绝子帧、外来origin、data页、非更新断线及恢复后的旧origin', async () => {
+		const f = pageCommandFixture();
+		const calls: string[] = [];
+		f.host._pageCommandHandler = async command => { calls.push(command.method); return { handled: true }; };
+		const command = { method: 'desktopUpdateOpen' };
+		for (const senderFrame of [null, { origin: 'http://127.0.0.1:12333', parent: {} },
+			{ origin: 'http://127.0.0.1:12334', parent: null }, { origin: 'http://127.0.0.1:12333.evil', parent: null },
+			{ origin: 'null', parent: null }, { origin: 'data:text/html,anything', parent: null }]) {
+			await assert.rejects(f.invoke({ senderFrame }, command), /untrusted sender/);
+		}
+		f.host._appUpdateSuspended = false;
+		await assert.rejects(f.invoke(f.event, command), /untrusted sender/);
+		f.host._appUpdateSuspended = true;
+		f.host._lastHostOrigin = undefined;
+		await assert.rejects(f.invoke(f.event, command), /untrusted sender/);
+		f.host._lastHostOrigin = f.event.senderFrame!.origin;
+		f.host._connection = { origin: 'http://127.0.0.1:12334' };
+		await assert.rejects(f.invoke(f.event, command), /untrusted sender/);
+		await f.invoke({ senderFrame: { origin: f.host._connection.origin, parent: null } }, command);
+		assert.deepStrictEqual(calls, ['desktopUpdateOpen']);
+	});
+
+	test('暂停期间更新处理器缺失时明确失败，不转交IDE页面命令事件', async () => {
+		const f = pageCommandFixture();
+		await assert.rejects(f.invoke(f.event, { method: 'desktopUpdateOpen' }), /update service unavailable/);
+		f.host._pageCommandHandler = async () => ({ handled: false });
+		await assert.rejects(f.invoke(f.event, { method: 'appUpdateInstall' }), /update service unavailable/);
+		assert.deepStrictEqual(f.events, []);
+		f.host._appUpdateSuspended = false;
+		f.host._connection = { origin: f.event.senderFrame!.origin };
+		await f.invoke(f.event, { method: 'openSettings' });
+		assert.strictEqual(f.events.length, 1, '运行中的普通页面命令继续转交');
+	});
+
+	test('停止Host前就下发模型操作暂停，Ready继续暂停，真实恢复连接后清除', () => {
+		const f = fixture();
+		const paused = () => f.sends.filter(([channel]) => channel === 'vssaros:dsh:upgrade').map(([, value]) => (value as { app: { sessionServicePaused?: boolean } }).app.sessionServicePaused);
+		f.host.pushDesktopUpdate(snapshot('installing'));
+		f.host.beginAppUpdate();
+		assert.deepStrictEqual(paused(), [false, true]);
+		f.host.setConnection(undefined);
+		f.host.pushDesktopUpdate(snapshot('ready', true));
+		assert.strictEqual(paused().at(-1), true);
+		f.host.setConnection({ origin: 'http://127.0.0.1:12334' });
+		(f.slot.view.webContents as { mainFrame: { origin: string } }).mainFrame.origin = 'http://127.0.0.1:12334';
+		f.host.pushDesktopUpdate(snapshot('ready', true));
+		assert.strictEqual(paused().at(-1), false);
+	});
+
 	test('Host停止、更新Ready但未点击任何按钮都保留原页面，状态只推给页内通知卡片', async () => {
 		const f = fixture();
 		f.host.pushDesktopUpdate(snapshot('installing'));

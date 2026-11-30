@@ -253,6 +253,8 @@ export interface IDshUpgradeAppState {
 	readonly action: 'upgrade' | 'uptodate' | 'downgrade' | 'unknown';
 	/** 进行中的步骤（有值时面板显示进度文案 / 按钮转圈）。 */
 	readonly busy?: 'checking' | 'downloading' | 'installing';
+	/** App update has paused the local Session service; model changes cannot be submitted. */
+	readonly sessionServicePaused?: boolean;
 	readonly error?: string;
 	/**
 	 * ↓ 2026-11-05 复刻 dsh-desktop 更新实现新增（全部可选 ⇒ 老宿主推来的状态照样能解析）。
@@ -385,6 +387,7 @@ export function validateUpgradeState(value: unknown): IDshUpgradeState | undefin
 			current: app.current, action,
 			...(typeof app.remote === 'string' ? { remote: app.remote } : {}),
 			...(busy ? { busy } : {}),
+			...(typeof app.sessionServicePaused === 'boolean' ? { sessionServicePaused: app.sessionServicePaused } : {}),
 			...(typeof app.error === 'string' ? { error: app.error } : {}),
 			...(phase ? { phase } : {}),
 			...(typeof app.availableVersion === 'string' ? { availableVersion: app.availableVersion } : {}),

@@ -26,6 +26,11 @@ const base = {
 };
 
 suite('dshHarness / 升级快照 seq 与 job 的信任边界', () => {
+	test('会话服务暂停只接受布尔值，兼容旧快照', () => {
+		const read = (value: object) => validateUpgradeState(value)?.app.sessionServicePaused;
+		assert.deepStrictEqual([read(base), ...[true, false, 'true', 1, null].map(sessionServicePaused => read({ ...base, app: { ...base.app, sessionServicePaused } }))],
+			[undefined, true, false, undefined, undefined, undefined]);
+	});
 
 	test('seq 放行并收敛成自然数（小数 / 负数 / 字符串都不许穿过去）', () => {
 		assert.strictEqual(validateUpgradeState({ ...base, seq: 7 })?.seq, 7);

@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -11,6 +13,10 @@ import { JSDOM } from 'jsdom';
 import { transformSync } from 'esbuild';
 
 const source = readFileSync(new URL('../lib/client.submissionControls.js', import.meta.url), 'utf8');
+const { bundled } = JSON.parse(readFileSync(new URL('../../dsh-compat.json', import.meta.url), 'utf8'));
+const runtimeRoot = process.env.DSH_RUNTIME_ROOT
+	? pathToFileURL(path.resolve(process.env.DSH_RUNTIME_ROOT) + path.sep)
+	: new URL(`../../../dsh-runtime/${bundled}/`, import.meta.url);
 function load(window = {}, timers = { setTimeout, clearTimeout }) {
 	let definition;
 	window.__ModuleLoader__ = { load: value => { definition = value; } };
@@ -40,8 +46,7 @@ function fixture(timers) {
 }
 
 test('cancel before Host acceptance retains the draft and attachments through the official machine failure path', async () => {
-	const { bundled } = JSON.parse(readFileSync(new URL('../../dsh-compat.json', import.meta.url), 'utf8'));
-	const machinePath = new URL(`../../../dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/input/machine.ts`, import.meta.url);
+	const machinePath = new URL('node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/input/machine.ts', runtimeRoot);
 	const js = transformSync(readFileSync(machinePath, 'utf8'), { loader: 'ts', format: 'esm' }).code;
 	const { SubmitMachine } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 	const machine = new SubmitMachine();
@@ -199,8 +204,7 @@ test('real React controls cancel a blocked send, permit editing, show stop failu
 });
 
 test('actual Cordis Service tracing preserves the calling context and restores methods at plugin teardown', async () => {
-	const { bundled } = JSON.parse(readFileSync(new URL('../../dsh-compat.json', import.meta.url), 'utf8'));
-	const { Context, Service } = await import(new URL(`../../../dsh-runtime/${bundled}/node_modules/@deepseek-ai/cordis/lib/index.js`, import.meta.url));
+	const { Context, Service } = await import(new URL('node_modules/@deepseek-ai/cordis/lib/index.js', runtimeRoot));
 	const ctx = new Context();
 	const f = fixture();
 	const contexts = [];

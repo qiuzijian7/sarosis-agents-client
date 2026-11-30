@@ -4,7 +4,7 @@
 //    设置页面中的模型中展示和配置；登录也转移到 dsh 侧」；mockup `doc/dsh-settings-models-providers-mockup.html`，
 //    用户确认「同意」= 方案 A'）─────────────────────────────────────────────────────────────
 //   CodeBuddy 的登录 / 刷新 / 模型目录 / 路由写入已在 Host 里（`dsh-plugins/vssaros-bridge/lib/codebuddy.js`），
-//   HTTP 面 `/x/vssaros-bridge/api/codebuddy/{status,signin,cancel,signout,refresh}`（写操作只认 POST，回执无 token）。
+//   HTTP 面 `/x/vssaros-bridge/api/codebuddy/{status,signin,reauth,cancel,signout,refresh}`（写操作只认 POST，回执无 token）。
 //   本 chunk 只做界面，挂在官方 Models 页**开放的两个扩展位**（官方 slot-contract.d.ts）：
 //     ① `settings.models.provider-card`（keyed / root，`entryKey = settingsNs`）—— 注册 `llm-pi-ai` 一次就收到
 //        这一家族的全部卡片（含「添加提供商」草稿卡）⇒ **只在 `provider.provider === 'vssaros-codebuddy'` 时出内容**；
@@ -114,6 +114,12 @@ window.__ModuleLoader__.load({
 		function makeStore(api, pollDelay) {
 			const st = { status: null, available: true, busy: "", lastFetch: 0, listeners: new Set(), timer: 0, inflight: null };
 			const emit = () => { for (const l of Array.from(st.listeners)) { try { l(); } catch { /* 组件已卸载 */ } } };
+			const adopt = status => {
+				st.status = status;
+				if (st.authFailure && status.signedInAt > st.authFailure.time && !status.signingIn && !status.error) {
+					st.authFailure = null;
+				}
+			};
 			function schedule() {
 				if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
 				if (st.listeners.size === 0 || !st.available) { return; }
@@ -128,7 +134,7 @@ window.__ModuleLoader__.load({
 						if (r.status === 404 || !/json/i.test(type)) { st.available = false; return null; }
 						return r.json().then((b) => (b && b.ok && b.status) ? b.status : null);
 					})
-					.then((s) => { if (s) { st.status = s; } st.lastFetch = Date.now(); })
+					.then((s) => { if (s) { adopt(s); } st.lastFetch = Date.now(); })
 					.catch(() => { /* 网络抖动：保留上次状态 */ })
 					.then(() => { st.inflight = null; emit(); schedule(); });
 				return st.inflight;
@@ -138,10 +144,10 @@ window.__ModuleLoader__.load({
 				if (st.busy) { return; }
 				st.busy = op;
 				emit();
-				fetch(api + op, { method: "POST", headers: Object.assign({ "content-type": "application/json" }, authHeaders()), body: JSON.stringify(body || {}) })
+				return fetch(api + op, { method: "POST", headers: Object.assign({ "content-type": "application/json" }, authHeaders()), body: JSON.stringify(body || {}) })
 					.then((r) => r.json().catch(() => null))
 					.then((b) => {
-						if (b && b.status) { st.status = b.status; }
+						if (b && b.status) { adopt(b.status); }
 						if (b && b.ok === false && b.error) { st.status = Object.assign({}, st.status, { error: String(b.error) }); }
 					})
 					.catch((e) => { st.status = Object.assign({}, st.status, { error: "请求失败：" + String((e && e.message) || e) }); })
@@ -161,7 +167,7 @@ window.__ModuleLoader__.load({
 				}, []);
 				return st;
 			}
-			return { state: st, fetchStatus, act, use };
+			return { state: st, fetchStatus, act, use, emit };
 		}
 
 		// CodeBuddy：登录中 1.5s 一次（等浏览器那头）；平时 20s 一次（续期 / 目录同步都在 Host 后台做，这里只是看）
@@ -169,6 +175,129 @@ window.__ModuleLoader__.load({
 		const store = cb.state;
 		const act = cb.act;
 		const useAccountStore = cb.use;
+		const installed = new WeakSet();
+		const openedFailures = new Map();
+		const NS = "vssaros.codebuddy-recovery";
+		const zh = {
+			authNotice: "CodeBuddy 登录已失效或凭据被拒绝，请在 DSH 设置 → 模型 → CodeBuddy 中重新登录，更新后重新发送消息。",
+			openSettings: "打开 CodeBuddy 设置", manualSettings: "请在 DSH 窗口左下角打开设置，选择模型 → CodeBuddy → 重新登录。",
+			reauth: "重新登录", waiting: "等待浏览器登录…", cancel: "取消登录", needsLogin: "需要重新登录", expired: "登录失效",
+			expiredNotice: "CodeBuddy 登录已失效，请重新登录以更新凭据与模型列表。",
+		};
+		const en = {
+			authNotice: "CodeBuddy authentication expired or was rejected. Sign in again in DSH Settings → Models → CodeBuddy, then resend your message.",
+			openSettings: "Open CodeBuddy Settings", manualSettings: "Open Settings at the bottom left of the DSH window, then choose Models → CodeBuddy → Sign In Again.",
+			reauth: "Sign In Again", waiting: "Waiting for Browser Sign-In…", cancel: "Cancel Sign-In", needsLogin: "Sign-In Required", expired: "Sign-In Expired",
+			expiredNotice: "CodeBuddy authentication expired. Sign in again to update your credentials and models.",
+		};
+		let t = key => zh[key];
+
+		/** Match the recorded request route, including the vision alias; never infer a provider from a model name. */
+		function codebuddyTurnEnd(entries, selection) {
+			let provider = selection?.lastUsed?.provider;
+			let failure = null;
+			for (const entry of entries || []) {
+				if (entry.type !== "event") { continue; }
+				const event = entry.event;
+				if (event?.type === "model/selection") { provider = event.data?.provider; failure = null; }
+				else if (event?.type === "request/header") { provider = event.data?.header?.config?.provider; }
+				else if (event?.type === "turn/start") { failure = null; }
+				else if (event?.type === "turn/end") {
+					failure = [CODEBUDDY_ROUTE, CODEBUDDY_ROUTE + "-vision"].includes(provider) ? event : null;
+				}
+			}
+			return failure;
+		}
+		function codebuddyAuthFailure(entries, selection) {
+			const event = codebuddyTurnEnd(entries, selection);
+			return event?.data?.reason?.kind === "error" && event.data.reason.error?.code === "AUTH" ? event : null;
+		}
+
+		/** Navigate through the official launcher contract, then focus the account card when Models mounts. */
+		async function openCodeBuddySettings() {
+			store.focusRequest = (store.focusRequest || 0) + 1;
+			cb.emit();
+			try {
+				const account = await require.async("./client.account.js");
+				return account.openDshSettings?.("models") === true;
+			} catch { return false; }
+		}
+
+		function useCodeBuddyFocus(ref, s) {
+			const focused = react.useRef(0);
+			react.useEffect(() => {
+				const el = ref.current;
+				if (!el || el.dataset.vssarosCbAccount === "pending" || !s.focusRequest || focused.current === s.focusRequest) { return; }
+				focused.current = s.focusRequest;
+				el.scrollIntoView?.({ block: "nearest" });
+				el.focus?.({ preventScroll: true });
+			});
+		}
+
+		function CodeBuddyAuthNotice({ failure }) {
+			const s = useAccountStore();
+			const [unavailable, setUnavailable] = react.useState(false);
+			if (s.status?.signedInAt > failure.time && !s.status.signingIn && !s.status.error) { return null; }
+			return h("div", { role: "alert", "data-vssaros-codebuddy-auth": "1", style: { padding: "8px 12px", fontSize: 12, color: C.amber } },
+				h("span", null, t("authNotice")),
+				btn(t("openSettings"), async () => setUnavailable(!await openCodeBuddySettings())),
+				unavailable ? h("div", null, t("manualSettings")) : null);
+		}
+
+		/** Observe the mounted conversation only. History remains actionable without reopening Settings on every replay. */
+		function createAuthRecovery(sessions) {
+			return function CodeBuddyAuthRecovery({ sessionId }) {
+				const [failure, setFailure] = react.useState(null);
+				react.useEffect(() => {
+					setFailure(null);
+					const binding = sessions.binding(sessionId);
+					if (!binding?.eventSource) { return; }
+					const model = binding.session?.projections?.faceOf("modelSelection");
+					const read = () => {
+						const entries = binding.eventSource.getSnapshot()?.entries;
+						const selection = model?.getSnapshot();
+						const end = codebuddyTurnEnd(entries, selection);
+						if (end?.data?.reason?.kind === "completed" && end.time >= store.authFailure?.time) {
+							store.authFailure = null;
+							cb.emit();
+						}
+						return end?.data?.reason?.kind === "error" && end.data.reason.error?.code === "AUTH" ? end : null;
+					};
+					let previous = read();
+					const mark = event => {
+						if (!event) { setFailure(null); return; }
+						const time = typeof event.time === "number" ? event.time : Date.now();
+						const value = { sessionId, seq: event.seq, time };
+						setFailure(value);
+						if (!(store.status?.signedInAt > time) && (store.authFailure?.sessionId !== sessionId || store.authFailure?.seq !== event.seq)) {
+							store.authFailure = value;
+							cb.emit();
+						}
+					};
+					mark(previous);
+					const update = () => {
+						const change = binding.eventSource.getSnapshot()?.change;
+						if (change?.kind === "append" && !change.entries?.some(entry => entry.type === "event"
+							&& ["turn/start", "turn/end", "model/selection", "request/header"].includes(entry.event?.type))) { return; }
+						const event = read();
+						mark(event);
+						const doc = typeof document !== "undefined" ? document : null;
+						const appended = change?.kind === "append" && change.entries?.some(entry => entry.type === "event" && entry.event?.seq === event?.seq);
+						if (event && appended && event.seq !== previous?.seq && doc?.visibilityState !== "hidden"
+							&& !(store.status?.signedInAt > event.time) && openedFailures.get(sessionId) !== event.seq) {
+							openedFailures.set(sessionId, event.seq);
+							if (openedFailures.size > 64) { openedFailures.delete(openedFailures.keys().next().value); }
+							void openCodeBuddySettings();
+						}
+						previous = event;
+					};
+					const stop = binding.eventSource.subscribe(update);
+					const stopModel = model?.subscribe?.(update);
+					return () => { stop(); stopModel?.(); };
+				}, [sessionId]);
+				return failure ? h(CodeBuddyAuthNotice, { key: sessionId + ":" + failure.seq, failure }) : null;
+			};
+		}
 		// LightAI：登录中 1.5s；获取模型中 2s；平时 30s
 		const la = makeStore(LIGHTAI_API, (s) => (s && s.signingIn ? 1500 : (s && s.refreshing ? 2000 : 30000)));
 
@@ -252,6 +381,7 @@ window.__ModuleLoader__.load({
 		function CodeBuddyAccountStrip() {
 			const s = useAccountStore();
 			const ref = react.useRef(null);
+			useCodeBuddyFocus(ref, s);
 			const [showModels, setShowModels] = react.useState(false);
 			// 每次渲染都校一遍（官方行头可能因展开 / 重新排序而重建）；卸载时还原 ✓
 			// ⚠ **只在账号条真的画出来时**才藏：老版本桥插件（没有 API）/ 状态没拿到 ⇒ 官方按钮必须留着，
@@ -265,7 +395,7 @@ window.__ModuleLoader__.load({
 			if (!st || !s.available || !st.signedIn) { return h("span", { ref, "data-vssaros-cb-account": "pending", style: { display: "none" } }); }
 			const now = Date.now();
 			const who = st.name || st.userId || "已登录";
-			const parts = [h("span", { key: "who", style: { color: C.fg, fontWeight: 500 } }, "已登录 · " + who)];
+			const parts = [h("span", { key: "who", style: { color: C.fg, fontWeight: 500 } }, (s.authFailure ? t("needsLogin") + " · " : "已登录 · ") + who)];
 			if (st.tenantId) { parts.push(sep(1), h("span", { key: "t" }, "租户 " + st.tenantId)); }
 			if (typeof st.models === "number") { parts.push(sep(2), h("span", { key: "m" }, st.models + " 个模型")); }
 			const renew = renewText(st, now);
@@ -275,20 +405,24 @@ window.__ModuleLoader__.load({
 			if (st.modelsFetchedAt) { hint.push("模型目录 " + fmtAgo(st.modelsFetchedAt, now) + "同步自 " + String(st.endpoint || "").replace(/^https?:\/\//, "")); }
 			return h("div", {
 				ref,
+				tabIndex: -1,
 				"data-vssaros-cb-account": "1",
 				style: { background: C.panel, borderRadius: 14, padding: "10px 12px", display: "flex", flexDirection: "column", gap: 8, fontSize: 12, color: C.fg2 },
 			},
 			h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
-				// 左：账号信息（窄时自身换行）；右：按钮组（整体不拆行 ⇒「登出」不会单独掉到下一行）
+				// 窄窗时账号信息和操作按钮自然换行。
 				h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
-					dot(C.green, "已登录"), ...parts),
-				h("div", { style: { flex: "none", display: "flex", alignItems: "center", gap: 4 } },
+					dot(s.authFailure ? C.red : C.green, s.authFailure ? t("expired") : "已登录"), ...parts),
+				h("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 4 } },
 					btn(s.busy === "refresh" ? "刷新中…" : "刷新模型", () => act("refresh"), null, !!s.busy),
 					btn(showModels ? "收起模型 ▴" : "查看模型 ▾", () => setShowModels(!showModels), null, !names.length),
+					btn(st.signingIn ? t("waiting") : t("reauth"), () => act("reauth"), s.authFailure ? "primary" : null, !!s.busy || st.signingIn),
+					st.signingIn ? btn(t("cancel"), () => act("cancel"), null, !!s.busy) : null,
 					btn("登出", () => act("signout"), "danger", !!s.busy))),
 			showModels && names.length ? h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
 				names.map((n, i) => h("span", { key: i, title: (st.modelIds || [])[i] || n, style: S.chip }, n))) : null,
 			h("div", { style: { fontSize: 11.5, color: C.fg3 } }, hint.join(" · ")),
+			s.authFailure ? h("div", { role: "alert", style: { fontSize: 11.5, color: C.amber } }, t("authNotice")) : null,
 			st.error ? h("div", { style: { fontSize: 11.5, color: C.amber } }, st.error) : null);
 		}
 
@@ -303,6 +437,8 @@ window.__ModuleLoader__.load({
 
 		function CodeBuddyEntryCard(props) {
 			const s = props.store;
+			const ref = react.useRef(null);
+			useCodeBuddyFocus(ref, s);
 			const st = s.status || {};
 			const state = props.state;
 			useTick(state === "pending");
@@ -315,11 +451,11 @@ window.__ModuleLoader__.load({
 				body = desc(["已在系统浏览器打开 CodeBuddy 登录页，请在浏览器里完成登录…", left ? "（最长等待 " + left + "）" : ""].join(""));
 			} else if (state === "expired") {
 				dotColor = C.red; dotLabel = "登录失效";
-				actions = [btn("重新登录", () => act("signin"), "primary", !!s.busy)];
-				body = desc((st.error || "登录已失效") + "。CodeBuddy 的模型已从列表与选择器中移除，重新登录后自动恢复。", C.red);
+				actions = [btn(t("reauth"), () => act("reauth"), "primary", !!s.busy)];
+				body = desc(t("expiredNotice"), C.red);
 			} else if (state === "error") {
 				dotColor = C.red; dotLabel = "登录失败";
-				actions = [btn("重试", () => act("signin"), "primary", !!s.busy)];
+				actions = [btn("重试", () => act("reauth"), "primary", !!s.busy)];
 				body = desc(st.error, C.red);
 			} else if (state === "empty" || state === "syncing") {
 				dotColor = C.amber; dotLabel = state === "empty" ? "已登录·无模型" : "正在同步模型";
@@ -333,6 +469,7 @@ window.__ModuleLoader__.load({
 				body = desc("登录腾讯 CodeBuddy 账号后，自动接入账号可用的对话模型（出现在上方列表与输入框的模型选择器里）。本机 CodeBuddy 已登录时直接复用，不再打开浏览器。");
 			}
 			return h("li", {
+				ref, tabIndex: -1,
 				"data-vssaros-cb-entry": state,
 				style: { listStyle: "none", background: C.card, border: "1px solid " + C.line, borderRadius: 20, padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 },
 			},
@@ -497,7 +634,8 @@ window.__ModuleLoader__.load({
 		function ModelsFooter() {
 			const s = useAccountStore();
 			const l = la.use();
-			const state = cardState(s.status);
+			const current = cardState(s.status);
+			const state = s.authFailure && !["in", "pending", "unknown"].includes(current) ? "expired" : current;
 			const showCb = s.available && state !== "unknown" && state !== "in";
 			const showLa = l.available && laState(l.status) !== "unknown";
 			const showLocal = true;
@@ -515,6 +653,13 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const state = (shell && shell.state) || {};
 			if (!ctx || !ctx.slots || typeof ctx.slots.inject !== "function") { return; }
+			if (installed.has(ctx)) { return; }
+			installed.add(ctx);
+			ctx.effect?.(() => () => { installed.delete(ctx); openedFailures.clear(); }, "vssaros: model account recovery");
+			if (ctx.locale?.register && ctx.locale?.bind) {
+				ctx.effect(() => ctx.locale.register(NS, { zh, en }), "vssaros: CodeBuddy recovery translations");
+				t = ctx.locale.bind(NS);
+			}
 			const fail = (tag, e) => {
 				state.partErrors = Object.assign({}, state.partErrors, { ["modelAccounts:" + tag]: String((e && e.message) || e) });
 				return null;
@@ -528,11 +673,16 @@ window.__ModuleLoader__.load({
 			};
 			safe("card", SLOT_CARD, { name: SLOT_CARD, key: CARD_KEY }, ProviderCardExtras);
 			safe("footer", SLOT_FOOTER, { name: SLOT_FOOTER, id: FOOTER_ID, order: FOOTER_ORDER }, ModelsFooter);
+			const sessions = ctx.get?.("sessions");
+			if (sessions?.binding) {
+				safe("auth", "conversation.input.dock", { name: "conversation.input.dock", id: "vssaros-codebuddy-auth", order: -45 }, createAuthRecovery(sessions));
+			}
 			state.modelAccounts = true;
 		}
 
 		exports.install = install;
-		exports.__test = { cardState, laState, fmtCountdown, fmtDuration, fmtAgo, renewText, hideOfficialRowControls, CARD_KEY, CODEBUDDY_ROUTE, FOOTER_ID, FOOTER_ORDER, API, LIGHTAI_API, LightAICard, ModelsFooter, laStore: la.state };
+		exports.__test = { cardState, laState, fmtCountdown, fmtDuration, fmtAgo, renewText, hideOfficialRowControls, CARD_KEY, CODEBUDDY_ROUTE, FOOTER_ID, FOOTER_ORDER, API, LIGHTAI_API, LightAICard, ModelsFooter, laStore: la.state,
+			codebuddyAuthFailure, openCodeBuddySettings, CodeBuddyAccountStrip, CodeBuddyEntryCard, cbStore: cb };
 		return module.exports;
 	},
 });
