@@ -21,9 +21,7 @@ import assert from 'assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-const MODULE = 'src/vs/sessions/contrib/dshHarness/electron-main/dshPluginStaging.ts';
+import { stagePluginDir } from '../../electron-main/dshPluginStaging.js';
 
 interface IStaging {
 	stagePluginDir(o: {
@@ -66,8 +64,7 @@ suite('dshPluginStaging：并发落位', () => {
 
 	suiteSetup(async () => {
 		tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-test-'));
-		const mod = await import(pathToFileURL(path.join(process.cwd(), MODULE)).href) as IStaging;
-		staging = mod;
+		staging = { stagePluginDir };
 	});
 
 	suiteTeardown(() => {
