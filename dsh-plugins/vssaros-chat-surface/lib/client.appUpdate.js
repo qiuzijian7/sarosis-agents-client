@@ -201,9 +201,12 @@ window.__ModuleLoader__.load({
 			b.addEventListener("click", onClick);
 			return b;
 		}
+		function reportCallError(error) {
+			try { console.error("[vssaros] app update action failed: " + String((error && error.message) || error)); } catch { /* 无 console */ }
+		}
 		function call(fn) {
-			try { return Promise.resolve(fn()).catch(() => undefined); }
-			catch { return Promise.resolve(); }
+			try { return Promise.resolve(fn()).catch((error) => { reportCallError(error); }); }
+			catch (error) { reportCallError(error); return Promise.resolve(); }
 		}
 		function openUpdate(fallback) {
 			const carrier = window.dshDesktop;

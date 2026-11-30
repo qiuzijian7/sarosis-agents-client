@@ -2682,7 +2682,8 @@ export class DshViewHost extends Disposable {
 
 		// 页面桥：IPC 作用域限于该视图的 webContents；再校验来自顶层 frame 且 origin 等于当前 Host。
 		wc.ipc.handle(DSH_PAGE_IPC_INVOKE, async (event, raw) => {
-			if (!this._isTrustedSender(event)) {
+			if (!this._isTrustedPageSender(event)) {
+				this._logService.warn(`[dshHarness] view ${slot.id} rejected page command from untrusted sender (origin=${event.senderFrame?.origin ?? 'unknown'})`);
 				throw new Error('vssarosDsh: untrusted sender');
 			}
 			const command = validatePageCommand(raw);
@@ -2701,7 +2702,7 @@ export class DshViewHost extends Disposable {
 			return true;
 		});
 		wc.ipc.on(DSH_PAGE_IPC_KEYDOWN, (event, raw) => {
-			const key = this._isTrustedSender(event) ? validateKeyEvent(raw) : undefined;
+			const key = this._isTrustedPageSender(event) ? validateKeyEvent(raw) : undefined;
 			if (key) {
 				this._onDidPageEvent.fire({ viewId: slot.id, kind: 'keydown', event: key });
 			}
@@ -2711,7 +2712,7 @@ export class DshViewHost extends Disposable {
 		//   再 fire 成页面事件（带 viewId）⇒ 渲染进程的订阅者能对回是哪一次。
 		//   ⚠ 只承载展示文本（title / error），且统一截断（与 channel 侧同一口径）。
 		wc.ipc.on(DSH_PAGE_IPC_RENAMED, (event, raw) => {
-			if (!this._isTrustedSender(event)) {
+			if (!this._isTrustedPageSender(event)) {
 				return;
 			}
 			if (typeof raw !== 'object' || raw === null) {
@@ -2734,6 +2735,19 @@ export class DshViewHost extends Disposable {
 	private _isTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 		const frame = event.senderFrame;
 		return !!frame && !!this._connection && frame.parent === null && frame.origin === this._connection.origin;
+	}
+
+	/**
+	 * 页面命令的信托边界：正常仍要求当前 Host；后台安装时 Host 已停，顶层页面却还是它，
+	 * `_pageOrigin()` 仅在 `_appUpdateSuspended` 时回退到最后一次 Host origin。
+	 * 只接受同一 origin 的顶层 frame，子帧、其它 origin 与恢复后的旧页面仍拒绝 ✓。
+	 * ★ 2026-11-30（真机「重新启动并安装」点击无反应）：安装前 `releaseHost` 把 `_connection`
+	 *   清空后，旧判断直接拒绝 `appUpdateInstall`，而卡片又吞掉 IPC 异常 ⇒ 按钮看似失灵 ✗。
+	 */
+	private _isTrustedPageSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+		const frame = event.senderFrame;
+		const origin = this._pageOrigin();
+		return !!frame && !!origin && frame.parent === null && frame.origin === origin;
 	}
 
 	/** 窗口关闭时回收挂在它上面的视图（aux 窗口关闭不会经过 renderer 的 clearInput）。 */

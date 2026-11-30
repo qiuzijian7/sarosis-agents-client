@@ -49,13 +49,14 @@ function fixture() {
 	let reloads = 0;
 	const sends: Array<[string, unknown]> = [];
 	const upgrades: string[] = [];
-	const names = ['beginAppUpdate', 'appUpdatePreparationFailed', 'pushDesktopUpdate', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot'];
+	const names = ['beginAppUpdate', 'appUpdatePreparationFailed', 'pushDesktopUpdate', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot', '_isTrustedPageSender'];
 	const code = ts.transpileModule(`class Host { ${methods(VIEW, names)} } globalThis.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 	interface Slot { id: string; visible: boolean; view: { webContents: object }; blankChecks?: number; updateStandbyUrl?: string }
 	interface Host {
 		_views: Map<string, Slot>; _connection: object | undefined; _lastHostOrigin?: string; _appUpdateSuspended: boolean; _desktopUpdate?: IDesktopUpdateSnapshot;
 		beginAppUpdate(): void; appUpdatePreparationFailed(): void; pushDesktopUpdate(value: IDesktopUpdateSnapshot): void;
 		setConnection(value: object | undefined): void; _checkPageAlive(slot: Slot): Promise<void>;
+		_isTrustedPageSender(event: { senderFrame?: { parent: object | null; origin: string } }): boolean;
 	}
 	const context = {
 		Host: undefined as unknown as { new(): Host },
@@ -89,6 +90,20 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 		assert.deepStrictEqual(f.counts(), { probes: 0, loads: 0, reloads: 0 });
 		assert.ok(f.sends.some(([channel, value]) => channel === 'vssaros:dsh:desktop-update' && (value as { phase?: string }).phase === 'ready'));
 		assert.ok(f.upgrades.includes('desktop'), '全量升级状态必须推给页面（通知卡片据此重画）');
+	});
+
+	test('后台安装Host停止后，同一顶层页面仍可下发重新启动并安装命令', () => {
+		const f = fixture();
+		f.host.pushDesktopUpdate(snapshot('ready', true));
+		f.host.beginAppUpdate();
+		f.host.setConnection(undefined);
+		const trusted = { senderFrame: { parent: null, origin: 'http://127.0.0.1:12333' } };
+		assert.strictEqual(f.host._isTrustedPageSender(trusted), true, '同一Host顶层页面在安装期间必须能触发更新命令');
+		assert.strictEqual(f.host._isTrustedPageSender({ senderFrame: { parent: {}, origin: trusted.senderFrame.origin } }), false, '子帧仍拒绝');
+		assert.strictEqual(f.host._isTrustedPageSender({ senderFrame: { parent: null, origin: 'http://127.0.0.1:9999' } }), false, '其它origin仍拒绝');
+		assert.strictEqual(f.host._isTrustedPageSender({}), false, '缺失frame仍拒绝');
+		f.host.setConnection({ origin: 'http://127.0.0.1:12334' });
+		assert.strictEqual(f.host._isTrustedPageSender(trusted), false, '恢复新Host后旧页面不再可信');
 	});
 
 	test('安装准备失败/取消也只推错误状态；真实新连接才恢复Host页面', async () => {
@@ -174,6 +189,11 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 			'后台安装路径不许再生成/加载全屏状态页 ✗');
 		assert.match(source, /_pageCommandHandler\?\.\(\{ method: 'desktopUpdateOpen' \}, slot\.id\)/);
 		assert.match(source, /frame\.parent === null && frame\.origin === this\._connection\.origin/);
+		assert.match(source, /private _isTrustedPageSender\(/);
+		assert.match(source, /const origin = this\._pageOrigin\(\)/);
+		assert.match(source, /frame\.parent === null && frame\.origin === origin/);
+		assert.match(source, /wc\.ipc\.handle\(DSH_PAGE_IPC_INVOKE,[\s\S]*?_isTrustedPageSender\(event\)/,
+			'页面更新命令必须使用后台安装同源信任口径，不能继续只认当前_connection');
 	});
 });
 
