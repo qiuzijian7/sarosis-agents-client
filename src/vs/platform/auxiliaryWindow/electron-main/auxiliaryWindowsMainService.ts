@@ -155,10 +155,10 @@ export class AuxiliaryWindowsMainService extends Disposable implements IAuxiliar
 		return { state, overrides };
 	}
 
-	registerWindow(webContents: WebContents): void {
+	registerWindow(webContents: WebContents, options?: { readonly isStandalone: boolean }): void {
 		const disposables = new DisposableStore();
 
-		const auxiliaryWindow = this.instantiationService.createInstance(AuxiliaryWindow, webContents);
+		const auxiliaryWindow = this.instantiationService.createInstance(AuxiliaryWindow, webContents, options?.isStandalone ?? false);
 
 		this.windows.set(auxiliaryWindow.id, auxiliaryWindow);
 		disposables.add(toDisposable(() => this.windows.delete(auxiliaryWindow.id)));

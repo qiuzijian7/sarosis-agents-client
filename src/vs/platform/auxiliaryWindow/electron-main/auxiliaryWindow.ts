@@ -16,6 +16,7 @@ import { BaseWindow } from '../../windows/electron-main/windowImpl.js';
 
 export interface IAuxiliaryWindow extends IBaseWindow {
 	readonly parentId: number;
+	readonly isStandalone: boolean;
 }
 
 export class AuxiliaryWindow extends BaseWindow implements IAuxiliaryWindow {
@@ -35,6 +36,7 @@ export class AuxiliaryWindow extends BaseWindow implements IAuxiliaryWindow {
 
 	constructor(
 		private readonly webContents: WebContents,
+		readonly isStandalone: boolean,
 		@IEnvironmentMainService environmentMainService: IEnvironmentMainService,
 		@ILogService logService: ILogService,
 		@IConfigurationService configurationService: IConfigurationService,

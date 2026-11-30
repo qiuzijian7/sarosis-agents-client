@@ -21,7 +21,8 @@ export interface IAuxiliaryWindowsMainService {
 	readonly onDidTriggerSystemContextMenu: Event<{ readonly window: IAuxiliaryWindow; readonly x: number; readonly y: number }>;
 
 	createWindow(details: HandlerDetails): BrowserWindowConstructorOptions;
-	registerWindow(webContents: WebContents): void;
+	/** Standalone windows have no owning window to close them when the application quits. */
+	registerWindow(webContents: WebContents, options?: { readonly isStandalone: boolean }): void;
 
 	getWindowByWebContents(webContents: WebContents): IAuxiliaryWindow | undefined;
 
