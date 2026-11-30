@@ -345,9 +345,12 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 				electron.app.removeListener('before-quit', beforeQuitListener);
 				electron.app.removeListener('window-all-closed', windowAllClosedListener);
 
-				this.trace('Lifecycle#app.on(will-quit) - calling app.quit()');
-
-				electron.app.quit();
+				// Leave the current will-quit event before requesting quit again. With no
+				// asynchronous shutdown work, Electron can still be handling the first quit.
+				setImmediate(() => {
+					this.trace('Lifecycle#app.on(will-quit) - calling app.quit()');
+					electron.app.quit();
+				});
 			});
 		});
 	}
@@ -543,9 +546,11 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 		const windowListeners = new DisposableStore();
 		windowListeners.add(Event.fromNodeEventEmitter<electron.Event>(win, 'close')(e => {
-			this.trace(`Lifecycle#auxWindow.on('close') - window ID ${auxWindow.id}`);
+			this.logService.info(`[ShutdownDiag] auxiliary window close: id=${auxWindow.id} standalone=${auxWindow.isStandalone} quitRequested=${this._quitRequested}`);
 
-			if (this._quitRequested) {
+			// Standalone windows have no owner that will close them later. Preventing
+			// their close here would block both app.quit() and subsequent native close requests.
+			if (this._quitRequested && !auxWindow.isStandalone) {
 				this.trace(`Lifecycle#auxWindow.on('close') - preventDefault() because quit requested`);
 
 				// When quit is requested, Electron will close all

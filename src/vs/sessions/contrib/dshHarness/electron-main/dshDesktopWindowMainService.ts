@@ -106,8 +106,8 @@ export class DshDesktopWindowMainService extends Disposable {
 		activeDesktopWindow = win;
 		win.setMenu(null);
 
-		// 直接创建的窗口没有 opener，必须显式登记；`DshViewHost` 按 webContents.id 找窗口。
-		this.auxiliaryWindowsMainService.registerWindow(win.webContents);
+		// 直接创建的窗口没有 opener，退出时必须自行关闭；`DshViewHost` 按 webContents.id 找窗口。
+		this.auxiliaryWindowsMainService.registerWindow(win.webContents, { isStandalone: true });
 		const windowId = win.webContents.id;
 		this.logService.info(`[dshDesktopOnly] desktop window created: windowId=${windowId} appRoot=${this.environmentMainService.appRoot}`);
 
@@ -120,7 +120,8 @@ export class DshDesktopWindowMainService extends Disposable {
 		win.once('closed', () => {
 			activeDesktopWindow = undefined;
 			this._win = undefined;
-			if (this._disposed || this._quitting) {
+			// An update or app quit already owns shutdown; do not start a second quit from closed.
+			if (this._disposed || this._quitting || this.lifecycleMainService.quitRequested) {
 				return;
 			}
 			// 用户按需打开过 IDE 时，关掉 desktop 不应把 IDE 一起带走。
