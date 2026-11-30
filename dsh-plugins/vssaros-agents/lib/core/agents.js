@@ -317,6 +317,24 @@ export function avatarColorOf(id) {
 }
 
 /**
+ * 身份记录 v2 的**展示快照**（Host 创建入口 / botDirectory / preset 作用域写入共用这一份口径）。
+ * 只收非空字段：没写的就不带，不伪造 "assistant" 这类无信息默认。
+ * `color` 由 id 派生（花名册删了也能画出头像底色）。
+ */
+export function agentDisplayOf(agent) {
+	const id = String(agent?.id ?? '').trim();
+	const out = {};
+	if (id) { out.color = avatarColorOf(id); }
+	const name = typeof agent?.name === 'string' ? agent.name.trim() : '';
+	if (name) { out.name = name; }
+	const role = typeof agent?.role === 'string' ? agent.role.trim() : '';
+	if (role) { out.role = role; }
+	const icon = typeof agent?.icon === 'string' ? agent.icon.trim() : '';
+	if (icon) { out.icon = icon; }
+	return out;
+}
+
+/**
  * agent → `PresetDefinition`（`ctx.agentPresets.register()` 的入参）。
  * @param agent core agent
  * @param options.provider dsh 的 provider route 名（`config.defaultProvider`）；缺省则不写模型行
@@ -616,8 +634,93 @@ export function pickLazyEagerKeys(wantedKeys, { delegatable = new Set(), recent 
 	return out;
 }
 
+/**
+ * `toPresetDefinition().notes` 的**机器可读分类**（P0 收敛指标，2026-11-28）。
+ *
+ * 为什么要有：notes 原来是给人看的自由文本，页面只展示、没人统计 ⇒
+ * 「还有多少类差异没运行期化」只能靠翻日志。现在每条 note 必须归到下面某一类，
+ * 未归类的（`unclassified`）由守卫判红 ⇒ 新增一类差异时**必须同时**决定它属于
+ * 「声明期差异」（要继续收敛）还是「运行期差异」（已收敛）。
+ *
+ * `CONVERGENCE_NOTE_KINDS` = 仍属于**声明期**、P0 合组时要消掉的类别；
+ * 这个数字下降即收敛进度（页面 `/x/agents` 的 `notesByKind` 直接显示）。
+ */
+export const NOTE_KINDS = Object.freeze([
+	{ id: 'unknown-capability', prefix: '未知能力包：' },
+	{ id: 'capability-budget', prefix: '能力预算：' },
+	{ id: 'model-unmapped', prefix: '模型未映射（' },
+	{ id: 'tools-allowlist', prefix: 'tools 进 allowlist（' },
+	{ id: 'empty-persona', prefix: 'agent.md 正文为空' },
+	{ id: 'no-delegation', prefix: 'subagents: false' },
+	{ id: 'no-delegatable', prefix: '没有 agent 标' },
+	{ id: 'base-missing-delegation-rows', prefix: '基座里没有 tool-subagent' },
+	{ id: 'base-missing-rows', prefix: '基座缺行：' },
+	// 共享档（P0 期 2/3；分类存在是为了统计不被它们打成 unclassified）
+	{ id: 'shared-preset', prefix: '共享档：' },
+	{ id: 'shared-delegation-conflict', prefix: '共享档不接受' },
+	// 生命周期类（不是"差异"，但同样走分类：否则统计会被它们打成 unclassified）
+	{ id: 'register-failed', prefix: '注册失败' },
+	{ id: 'source-removed', prefix: '源文件已消失' },
+]);
+
+/** 仍属于声明期、P0 合组（运行期化）要消掉的类别。 */
+export const CONVERGENCE_NOTE_KINDS = Object.freeze([
+	'tools-allowlist', 'empty-persona', 'no-delegation', 'no-delegatable',
+	'base-missing-delegation-rows', 'base-missing-rows',
+]);
+
+/** 一条 note 的类别；不认识 ⇒ `unclassified`（守卫判红）。 */
+export function noteKindOf(note) {
+	const text = String(note ?? '');
+	const hit = NOTE_KINDS.find(kind => text.startsWith(kind.prefix));
+	return hit ? hit.id : 'unclassified';
+}
+
+/**
+ * 一批 note 的统计（页面诊断 / 守卫共用）。
+ * @returns `{ total, unclassified, convergence, byKind }`
+ */
+export function noteCountsOf(notes) {
+	const counts = { total: 0, unclassified: 0, convergence: 0, byKind: {} };
+	for (const note of Array.isArray(notes) ? notes : []) {
+		const kind = noteKindOf(note);
+		counts.total += 1;
+		counts.byKind[kind] = (counts.byKind[kind] ?? 0) + 1;
+		if (kind === 'unclassified') { counts.unclassified += 1; }
+		if (CONVERGENCE_NOTE_KINDS.includes(kind)) { counts.convergence += 1; }
+	}
+	return counts;
+}
+
+/**
+ * 共享档 preset id（P0 合组目标，2026-11-28）。
+ * 多个"不对外委派、自己可开子代理"的 bot 共用这一档：行集合 = 官方基座（含 delegation），
+ * persona / tools / skills 留空，由 `core/presetRuntime.js` 按会话的 bot 记录取。
+ * ⚠ 本期**不登记**这一档（`config.presetMode` 仍为 eager）⇒ `presetIdOf()` 行为不变。
+ */
+export const SHARED_PRESET_ID = 'vssaros-shared';
+/** 共享档的显示名（官方 seat 菜单里与"模式"分层；order 仍由注册方给）。 */
+export const SHARED_PRESET_NAME = '共享档（VsSaros）';
+/** 共享档的一行说明（官方菜单会显示）。 */
+export const SHARED_PRESET_DESCRIPTION = '多个 Bot 共用的一档：人设 / 工具 / 技能按会话取，只给不对外委派、自己可开子代理的 Bot。';
+
+/**
+ * 这个 agent 能不能进共享档（P0 期 4 的分组判据；本期只被守卫/测试使用）。
+ *   · `subagent: true` ⇒ 必须独立：官方 subagent 只能按 **preset id** 点名；
+ *   · `subagents: false`（审查族）⇒ 必须独立：delegation 组"行不存在"才是真闸
+ *     （`restrict()` 拦不住 preset 作用域内的行）。
+ *   · 其余 ⇒ 可共享。
+ */
+export function usesSharedPreset(agent) {
+	return !isDelegatableAgent(agent) && agent?.subagents !== false;
+}
+
 export function toPresetDefinition(agent, options = {}) {
 	const notes = [];
+	// ★ 2026-11-28（P0 期 2/3）：共享档。行集合不含本 bot 的 persona / tools / skills，
+	//   由 agent 作用域按会话的 bot 记录运行期取（见 core/presetRuntime.js）。
+	const shared = options.shared === true;
+	if (shared) { notes.push('共享档：persona / tools / skills 按会话运行期取（P0 合组目标，未登记）'); }
 	// ★ 2026-11-08 P1：能力包**只加不减** —— 展开的 tools 与 agent 显式 tools[] 取并集。
 	//   未声明 capabilities ⇒ merge 返回原 tools ⇒ 老 preset 逐字不变（零回归）。
 	const merged = mergeCapabilities(agent.tools, agent.skills, agent.capabilities);
@@ -631,12 +734,18 @@ export function toPresetDefinition(agent, options = {}) {
 	//   真机：「本会话没有命令执行工具，pwsh、bash、exec 一个都没有」，技能也加载不了。
 	//   缺什么补什么（compaction 10-21、subagent 10-19~21）是同一个根因反复发作 ⇒ 改成生成 + 守卫。
 	const plugins = cloneBaseRows();
-	// 人设行：与官方 persona 行同 id（基座里官方那行已去掉），放第一位
+	// 人设行：与官方 persona 行同 id（基座里官方那行已去掉），放第一位。
+	// 共享档：`persona` 留**空字符串**（不是缺键）—— `apply()` 用 `typeof config.persona === 'string'` 判角色，
+	//   缺键会把它落到 `applyTopLevel`（在 preset 作用域里重跑顶层逻辑，事故级）；
+	//   另两个 flag 告诉 `applyPersona`：人设/工具要按会话的 bot 记录取，而不是用静态声明。
 	plugins.unshift({
 		id: 'persona',
 		name: PERSONA_ROW_NAME,
-		// persona / tools 走 config：本包在该 preset 作用域内被再挂一次，注册提示词 section 与工具 allowlist
-		config: {
+		config: shared ? {
+			persona: '',
+			runtimePersona: true,
+			runtimeTools: true,
+		} : {
 			agentId: agent.id,
 			persona: agent.persona,
 			// ★ 2026-10-19：`tools` 是 VS Code 口径 ⇒ 先映射成 dsh 认得的名字（见 TOOL_ALIAS 的注释）
@@ -661,14 +770,15 @@ export function toPresetDefinition(agent, options = {}) {
 	if (modelText && !modelRouteOf(modelText, provider)) {
 		notes.push(`模型未映射（agent.md 写了 model=${modelText}，但没配 config.defaultProvider 且不是 provider/model 形式）→ 该 preset 跟随默认模型`);
 	}
-	if (merged.tools.length) {
+	if (!shared && merged.tools.length) {
 		// tools 转 dsh 的工具 allowlist：运行时在 **agent 作用域** `restrict({ deny })`（见 lib/index.js 的
 		// `installAllowlist` 与上面的 `allowlistDenyOf`）—— 只收窄 host 层全局工具，基座官方工具始终可用。
 		// ★ 2026-11-08 P1：restrict 降为**兜底**（真实默认面由「最小基座 + pack 加法」给出），
 		//   notes 里如实写出展开了多少、来自哪个包，别让加法变成看不见的隐式授权。
 		notes.push(`tools 进 allowlist（${merged.tools.length} 个${merged.fromPacks.length ? `，其中能力包展开 ${merged.fromPacks.length} 个` : ''}：${merged.tools.slice(0, 4).join(', ')}${merged.tools.length > 4 ? '…' : ''}）；只收窄 host 层全局工具，基座里的官方工具不受约束`);
 	}
-	if (!agent.persona) {
+	// 共享档的正文按会话运行期取 ⇒ 代表声明为空是**预期**，不能记成"该 preset 没有人设"。
+	if (!agent.persona && !shared) {
 		notes.push('agent.md 正文为空 → 该 preset 没有人设提示词');
 	}
 	// ── 上下文压缩：基座已带官方 `compaction` 组（compaction-basic + command-compact + tool-result-pruner，
@@ -687,7 +797,11 @@ export function toPresetDefinition(agent, options = {}) {
 		? [...new Set(options.allowedAgentPresets.filter(id => typeof id === 'string' && id && id !== presetIdOf(agent.id)))].sort()
 		: [];
 	const delegationIndex = plugins.findIndex(row => row?.id === 'delegation');
-	if (agent.subagents === false) {
+	if (shared && agent.subagents === false) {
+		// 共享档无法表达"这一档里某个 bot 不挂某组"（组是档级的）⇒ 这类 bot 必须独立。
+		notes.push('共享档不接受 subagents: false（审查族必须独立 preset；用 usesSharedPreset 分组）');
+	}
+	if (agent.subagents === false && !shared) {
 		notes.push('subagents: false → 该 agent 不挂 delegation 组（subagent / fork / workflow；审查族只有一个席位）');
 		if (delegationIndex >= 0) {
 			plugins.splice(delegationIndex, 1);
@@ -715,15 +829,17 @@ export function toPresetDefinition(agent, options = {}) {
 		notes.push(`基座缺行：${missing.join(', ')}（跑 node dsh-plugins/preset-sync.mjs --write-agent-base）`);
 	}
 	const definition = {
-		id: presetIdOf(agent.id),
-		name: agent.name,
+		id: shared ? SHARED_PRESET_ID : presetIdOf(agent.id),
+		name: shared ? SHARED_PRESET_NAME : agent.name,
 		plugins,
 	};
 	// 人设行带上本 preset 的 id：运行时 allowlist 只认"会话 agentPreset == 本 id"的 agent（防误伤别的 preset）
 	if (plugins[0]?.id === 'persona' && plugins[0].config) {
 		plugins[0].config.presetId = definition.id;
 	}
-	if (agent.description) {
+	if (shared) {
+		definition.description = SHARED_PRESET_DESCRIPTION;
+	} else if (agent.description) {
 		definition.description = agent.description;
 	}
 	return { definition, notes };

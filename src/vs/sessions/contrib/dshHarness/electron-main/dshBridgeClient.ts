@@ -127,8 +127,8 @@ export class DshBridgeClient extends Disposable {
 		return response.result as T;
 	}
 
-	async register(params: IClientRegisterParams): Promise<IBridgeHello> {
-		const hello = await this.call<unknown>(DshBridgeMethod.ClientRegister, params);
+	async register(params: IClientRegisterParams, timeoutMs = 10_000): Promise<IBridgeHello> {
+		const hello = await this.call<unknown>(DshBridgeMethod.ClientRegister, params, timeoutMs);
 		if (!isBridgeHello(hello)) {
 			throw new DshBridgeError(-3, 'malformed bridge.hello');
 		}

@@ -18,6 +18,7 @@
     "lib/store.js",
     "lib/shadow.js",
     "lib/indexService.js",
+		"lib/indexWorker.js",
     "lib/watcher.js",
     "lib/shapeQuery.js",
     "lib/core/codebase.js",

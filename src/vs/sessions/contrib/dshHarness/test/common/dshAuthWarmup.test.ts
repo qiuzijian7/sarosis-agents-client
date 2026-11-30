@@ -234,8 +234,11 @@ suite('DshAuthWarmup', () => {
 
 	test('dispose cancels exchanges and rejects subsequent reuse', async () => {
 		const f = fixture();
+		assert.strictEqual(f.warmup.hasValidProof(f.session, connection), false);
 		await f.warmup.ensure(f.session, connection);
+		assert.strictEqual(f.warmup.hasValidProof(f.session, connection), true);
 		f.warmup.dispose();
+		assert.strictEqual(f.warmup.hasValidProof(f.session, connection), false);
 		assert.strictEqual(await f.warmup.ensure(f.session, connection), false);
 	});
 
@@ -246,6 +249,7 @@ suite('DshAuthWarmup', () => {
 		assert.ok(source.includes('!sameAuthConnection(connection, this._connection)'));
 		assert.ok(source.includes('this._register(new DshAuthWarmup<Session>'));
 		const load = source.slice(source.indexOf('private async _load(slot:'));
+		assert.ok(load.includes("effectiveRoute !== '/' || this._authWarmup.hasValidProof(viewSession, conn)"));
 		assert.ok(load.indexOf('this._authWarmup.isCurrent(conn, epoch)') < load.indexOf('webContents.loadURL(url)'));
 		assert.ok(load.includes('this._views.get(slot.id) !== slot'));
 		assert.ok(!source.includes('byKey.delete(key)'));

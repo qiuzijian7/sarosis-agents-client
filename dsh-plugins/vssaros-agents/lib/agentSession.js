@@ -4,7 +4,7 @@
 //   （`bindings.js` 的 dispatchAgent → 每条绑定固定一条会话）。与群无关 ⇒ 先搬家再删群。
 //   原版还带"群内成员会话绑定"（`group.memberSessions`），那部分随群一起删掉了。
 
-import { presetIdOf } from './core/agents.js';
+import { botSessionCreator } from './botSession.js';
 import { rowBelongsTo } from './core/live.js';
 import { dataRootOf } from './store.js';
 
@@ -93,7 +93,16 @@ export async function ensureAgentSession(config, state, agent) {
 		throw httpError(503, '没有 sessionController 服务，开不了会话（dsh 版本不匹配？）。');
 	}
 	const place = await imSessionPlaceOf(config, reg);
-	const created = await sc.create({ ...place, agentPreset: presetIdOf(agent.id) });
+	// ★ 2026-11-28：走 Bot 会话单入口（preset 解析 + 身份记录 v2 + 合组后仍带对 botId）。
+	let created;
+	try {
+		created = await botSessionCreator(state)(agent, { place });
+	} catch (error) {
+		if (error?.name === 'BotSessionError') {
+			throw httpError(Number.isInteger(error.httpStatus) ? error.httpStatus : 500, `给 ${agent.name} 开会话：${String(error.message)}`);
+		}
+		throw error;
+	}
 	const sessionId = String(created?.sessionId ?? '').trim();
 	if (!sessionId) {
 		throw httpError(500, `给 ${agent.name} 开会话：创建成功但没回 sessionId。`);

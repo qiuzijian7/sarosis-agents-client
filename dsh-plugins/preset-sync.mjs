@@ -71,7 +71,39 @@ export const BOT_IDENTITY_FILES = Object.freeze([
 	'vssaros-memory/lib/vssaros-bot.js',
 ]);
 
-const BOT_ID_ARRAY_LINE = /^([ \t]*)const BOT_MODE_PRESET_IDS = (\[[^\]]*\]);$/m;
+const BOT_ID_BLOCK_RE = /^([ \t]*)\/\* vssaros:bot-identity v1[\s\S]*?\/\* \/vssaros:bot-identity \*\/$/m;
+
+export function expectedBotIdentityLines() {
+	const expected = JSON.stringify([...MODE_PRESET_IDS]);
+	return [
+		'/* vssaros:bot-identity v1 —— 逐字副本，真源 vssaros-agents/lib/core/botIdentity.js（守卫 dsh-plugins/check-bot-identity.mjs） */',
+		`const BOT_MODE_PRESET_IDS = ${expected};`,
+		'/** 是不是"可能属于某个 bot"的 preset（vssaros- 前缀且不是模式 preset）。 */',
+		'function isBotPresetId(presetId) {',
+		'\tconst id = String(presetId || "").trim();',
+		'\treturn id.indexOf("vssaros-") === 0 && id.length > 8 && BOT_MODE_PRESET_IDS.indexOf(id) < 0;',
+		'}',
+		'/** 会话属于哪个 bot：身份记录（presetId 与当前一致才采信，带 v2 展示快照）> 按 preset 推断（vssaros-shared 无记录则不是具体 bot）。 */',
+		'function sessionBotOf(projectionValues) {',
+		'\tconst pv = projectionValues || {};',
+		'\tconst presetId = String(pv.agentPreset || "").trim();',
+		'\tif (!isBotPresetId(presetId)) { return { isBot: false, botId: null, presetId: presetId, source: "none" }; }',
+		'\tconst rec = pv["vssaros-bot"];',
+		'\tconst recBot = rec && typeof rec.botId === "string" ? rec.botId.trim() : "";',
+		'\tif (recBot && String(rec.presetId || "").trim() === presetId) {',
+		'\t\tconst out = { isBot: true, botId: recBot, presetId: presetId, source: "record" };',
+		'\t\tif (typeof rec.name === "string" && rec.name.trim()) { out.name = rec.name.trim(); }',
+		'\t\tif (typeof rec.role === "string" && rec.role.trim()) { out.role = rec.role.trim(); }',
+		'\t\tif (typeof rec.icon === "string" && rec.icon.trim()) { out.icon = rec.icon.trim(); }',
+		'\t\tif (typeof rec.color === "string" && rec.color.trim()) { out.color = rec.color.trim(); }',
+		'\t\treturn out;',
+		'\t}',
+		'\tif (presetId === "vssaros-shared") { return { isBot: false, botId: null, presetId: presetId, source: "none" }; }',
+		'\treturn { isBot: true, botId: null, presetId: presetId, source: "preset" };',
+		'}',
+		'/* /vssaros:bot-identity */',
+	];
+}
 
 export function expectedModeIdsText() {
 	return [
@@ -85,30 +117,36 @@ export function expectedModeIdsText() {
 /** 校验 8 份副本与真源一致（check 模式用）。 */
 export function botIdentityProblems() {
 	const problems = [];
-	const expected = JSON.stringify([...MODE_PRESET_IDS]);
+	const expectedBlock = expectedBotIdentityLines().map(l => l.replace(/^[ \t]+/, '')).join('\n');
 	for (const rel of BOT_IDENTITY_FILES) {
 		const abs = path.join(HERE, rel);
-		const text = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-		const m = BOT_ID_ARRAY_LINE.exec(text);
-		if (!m) { problems.push(`${rel}: 缺 BOT_MODE_PRESET_IDS 数组行`); continue; }
-		let actual = m[2];
-		try { actual = JSON.stringify(JSON.parse(m[2])); } catch { /* 坏数组按原文比对 */ }
-		if (actual !== expected) { problems.push(`${rel}: 身份数组与真源不一致 ⇒ 跑 --write-registry`); }
+		const text = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n') : '';
+		const m = BOT_ID_BLOCK_RE.exec(text);
+		if (!m) { problems.push(`${rel}: 缺 vssaros:bot-identity 副本块`); continue; }
+		const actualBlock = m[0].split('\n').map(l => l.replace(/^[ \t]+/, '')).join('\n');
+		if (actualBlock !== expectedBlock) { problems.push(`${rel}: 身份副本块与真源不一致 ⇒ 跑 --write-registry`); }
 	}
 	return problems;
 }
 
-/** 把 8 份副本的数组行刷成真源（保留各自原有缩进）。 */
+/** 把 8 份副本块刷成真源（保留各自原有首行缩进）。 */
 export function writeBotIdentityFiles() {
-	const expected = JSON.stringify([...MODE_PRESET_IDS]);
+	const lines = expectedBotIdentityLines();
 	let changed = 0;
 	for (const rel of BOT_IDENTITY_FILES) {
 		const abs = path.join(HERE, rel);
-		const text = fs.readFileSync(abs, 'utf8');
-		const m = BOT_ID_ARRAY_LINE.exec(text);
-		if (!m) { throw new Error(`${rel}: 找不到 BOT_MODE_PRESET_IDS 数组行`); }
-		const line = `${m[1]}const BOT_MODE_PRESET_IDS = ${expected};`;
-		if (m[0] !== line) { fs.writeFileSync(abs, text.replace(m[0], line), 'utf8'); changed += 1; }
+		const raw = fs.readFileSync(abs, 'utf8');
+		const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+		const norm = raw.replace(/\r\n/g, '\n');
+		const m = BOT_ID_BLOCK_RE.exec(norm);
+		if (!m) { throw new Error(`${rel}: 找不到 vssaros:bot-identity 副本块`); }
+		const indent = m[1];
+		const replacement = lines.map(l => indent + l).join('\n');
+		if (m[0] !== replacement) {
+			const next = norm.replace(m[0], replacement).replace(/\n/g, eol);
+			fs.writeFileSync(abs, next, 'utf8');
+			changed += 1;
+		}
 	}
 	return changed;
 }

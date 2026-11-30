@@ -12,7 +12,7 @@
 //   页面脚本供换人时重渲 ⇒ 只有一套渲染（之前 hero / 正在做 各写了服务端 + 页面两份，靠人肉对齐 ✗）。
 //   函数体里**不许引用本模块的任何变量**，只用 ES2017，不许出现脚本结束标签字面量。
 
-import { presetIdOf } from './core/agents.js';
+import { presetIdFor } from './core/presetRouting.js';
 import { rowBelongsTo } from './core/live.js';
 
 const SESSIONS_KEEP = 6;
@@ -66,7 +66,7 @@ export function buildHomeData({ agents, sessionRows, assignments }) {
 		const asgRow = r => ({ id: r.id, task: clip(r.task, 60), ago: agoOf(r.createdAt), error: r.error ? clip(r.error, 80) : '' });
 		out[a.id] = {
 			agentId: a.id,
-			preset: presetIdOf(a.id),
+			preset: presetIdFor(a.id),
 			cap,
 			runningAll,
 			sessionsTotal: rows.length,

@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createMarketClient, dataRootOf, marketEndpointOf } from './marketClient.js';
 import { readInstalled, removeInstalled, upsertInstalled } from './installedLedger.js';
-import { reconcileInstalled } from './installedReconcile.js';
+import { subscribeStartupReconcile } from './installedReconcile.js';
 // ⚠ 不再直接 import `sha256Of`：校验已下沉到 `installBundle`（可单测）
 import { installBundle, trashBundle, uninstallBundle } from './installers.js';
 // ★ 2026-11-23：升级备份点（列举 / 恢复）—— 与 installers 的 .upgrade-backup 同真源
@@ -209,8 +209,10 @@ export async function apply(ctx, config) {
 	});
 
 	ctx.inject(['vssarosAgents'], scope => {
-		state.agentsRescan = typeof scope.vssarosAgents?.rescan === 'function'
-			? () => scope.vssarosAgents.rescan()
+		const agents = scope.vssarosAgents;
+		state.agentsRescan = typeof agents?.rescan === 'function'
+			? (background = false) => background && typeof agents.requestRescan === 'function'
+				? agents.requestRescan() : agents.rescan()
 			: null;
 		return () => { state.agentsRescan = null; };
 	});
@@ -246,8 +248,10 @@ export async function apply(ctx, config) {
 			//   （比如插件是后装的、或用户手动放了文件）⇒ 不 rescan 就永远没有 preset ✗
 			if (cancelled || !r.ok || !state.agentsRescan) { return; }
 			try {
-				await state.agentsRescan();
-				state.marketAgent.rescanned = true;
+				const result = await state.agentsRescan(true);
+				if (cancelled) { return; }
+				state.marketAgent.rescanned = result?.scheduled !== true;
+				state.marketAgent.rescanScheduled = result?.scheduled === true;
 			} catch (e) {
 				state.marketAgent.rescanned = false;
 				state.marketAgent.rescanError = String(e?.message ?? e).slice(0, 160);
@@ -263,22 +267,14 @@ export async function apply(ctx, config) {
 	//   复刻上面 market agent 的骨架：不 await 重 IO、异常吞掉、disposer 防热重载悬挂。
 	//   刻意不删条目/不修坏 JSON/不重建目录（会破坏 installedState 判据与 Bot owner 级联）。
 	ctx.effect(() => {
-		let cancelled = false;
-		(async () => {
-			if (!state.dataRoot) { return; }
-			// foundation 可能晚到并覆盖 dataRoot ⇒ 在 effect 内读，不闭包捕获
-			const entries = await readInstalled(state.dataRoot);
-			// 不传 bundles ⇒ plugin/workbench 走「只能信台账」的保守口径，与 installedState 默认一致
-			const report = await reconcileInstalled({ dataRoot: state.dataRoot, entries });
-			if (cancelled) { return; }
-			state.reconcileReport = report;
-			if (report.ghostCount || report.duplicateCount || report.fieldDriftCount || report.orphanOwnerCount) {
-				console.warn(`[marketplace] 台账对账：ghost=${report.ghostCount} dup=${report.duplicateCount} drift=${report.fieldDriftCount} orphanOwner=${report.orphanOwnerCount}`);
-			}
-		})().catch(e => {
-			state.reconcileReport = { ok: false, error: String(e?.message ?? e).slice(0, 200), checkedAt: new Date().toISOString() };
+		if (!state.dataRoot) { return; }
+		const dataRoot = state.dataRoot;
+		let ready;
+		try { ready = ctx.get?.('appReady'); } catch { /* 旧组合无 appReady */ }
+		return subscribeStartupReconcile({
+			root: ctx.root ?? ctx, dataRoot, ready,
+			onReport: report => { if (state.dataRoot === dataRoot) { state.reconcileReport = report; } },
 		});
-		return () => { cancelled = true; };
 	}, 'vssaros-marketplace: installed ledger reconcile');
 
 	ctx.inject(['vssarosFoundation'], scope => {

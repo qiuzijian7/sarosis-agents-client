@@ -55,11 +55,13 @@ console.log('check-skill-scope：能力库 / 按 agent 收窄');
 	//   只读单根会让它们的 skills[]/capabilities[] 永远读不到 ⇒ 必须走 agents 侧双根服务。
 	const agentsSrc = read('dsh-plugins/vssaros-agents/lib/index.js');
 	ok('① agents 侧暴露双根 attachmentsOf / agentsBuiltinRoot',
-		agentsSrc.includes('attachmentsOf: async (preset)') && agentsSrc.includes('scanAgentsFromConfig(config)')
+		// ★ 2026-11-28（P0 合组）：attachmentsOf 多收一个 botId（共享档 preset 后缀不是 bot id）。
+		agentsSrc.includes('attachmentsOf: async (preset, botId)') && agentsSrc.includes('scanAgentsFromConfig(config)')
 		&& agentsSrc.includes("agentsBuiltinRoot: () => agentsBuiltinRootOf(config)"));
 	ok('① skills 侧消费服务且保留单根兜底（服务没就绪不会让技能消失）',
-		indexSrc.includes('attachmentsFromAgentService(preset, root, library, idOf)')
-		&& indexSrc.includes('attachmentsForAgent(preset, dataRoot, library, idOf, parseAgentAttachments)')
+		indexSrc.includes('attachmentsFromAgentService(preset, root, library, idOf, botId)')
+		// ★ 2026-11-28：合组后 idOf 可能是 `() => hint`（botId 优先）⇒ 只钉参数位，不钉具体实参。
+		&& /attachmentsForAgent\(preset, dataRoot, library, [\s\S]{0,90}?parseAgentAttachments\)/.test(indexSrc)
 		&& indexSrc.includes("ctx.inject(['vssarosAgents']"));
 }
 

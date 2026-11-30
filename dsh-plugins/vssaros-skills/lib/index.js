@@ -67,19 +67,37 @@ let invalidateBundled = null;
  *   `null` ⇒ 服务没就绪，provider 退回「读单根文件」的旧路径（不会让技能消失）。
  */
 let agentDeclarationService = null;
+/**
+ * ★ 2026-11-28（P0 合组）：会话身份投影（可缺）。
+ *   共享档的 preset id 反查不到 bot ⇒ 先按会话的 `vssaros-bot` 记录取 botId，再交给 agents 侧。
+ */
+let sessionProjectionsService = null;
+/** 会话 → botId（拿不到返回空串；永不抛）。 */
+export function botIdOfScope(scope) {
+	try {
+		const session = scope?.session ?? scope;
+		if (!session) { return ''; }
+		const state = sessionProjectionsService?.stateOf?.(session, 'vssaros-bot');
+		return typeof state?.botId === 'string' ? state.botId.trim() : '';
+	} catch {
+		return '';
+	}
+}
 /** ★ 2026-11-09：导出给 `check-skill-scope.mjs` 真跑（守卫此前用 stub，漏掉下面两条兜底分支 ⇒ 假绿）。 */
 export function bindAgentDeclarations(svc) {
 	if (svc && typeof svc.attachmentsOf === 'function') { agentDeclarationService = svc; }
 }
-export function attachmentsFromAgentService(preset, dataRoot, library, idOf) {
-	const agentId = idOf(preset);
+export function attachmentsFromAgentService(preset, dataRoot, library, idOf, botId) {
+	// ★ 合组后优先用 botId；eager 模式（或老调用方）没有第 5 个参数 ⇒ 仍走 preset 后缀。
+	const hint = String(botId ?? '').trim();
+	const agentId = hint || idOf(preset);
 	if (!agentId) { return { names: null, problems: [], agentId: '', declared: false }; }
 	const svc = agentDeclarationService;
 	if (!svc) {
-		return attachmentsForAgent(preset, dataRoot, library, idOf, parseAgentAttachments);
+		return attachmentsForAgent(preset, dataRoot, library, hint ? () => hint : idOf, parseAgentAttachments);
 	}
 	// 异步服务：provider 侧会 await
-	return Promise.resolve(svc.attachmentsOf(preset)).then((decl) => {
+	return Promise.resolve(svc.attachmentsOf(preset, hint)).then((decl) => {
 		if (!decl || !decl.declared) {
 			// ★ 2026-11-09 真机事故：`expandAttachments()` 返回 `{ names: Set, problems: [] }`。
 			//   旧代码把整个对象塞进 `names` ⇒ provider 的 `attached.has()` 抛 TypeError ⇒
@@ -3956,7 +3974,8 @@ export function installSkillAutoload(ctx, config, deps = {}) {
 					const pinned = new Set([
 						...(skillSubsetFor({ scope: agent }, dataRootOf(config)) ?? []),
 						...(activeSkillWriteService?.pinnedFor(agent?.id, agent?.session?.id,
-							agentIdOfPreset(agent?.session?.header?.agentPreset)) ?? []),
+							// ★ 2026-11-28（P0 合组）：共享档按 botId 登记，preset 后缀反查不到 → 多传一个候选。
+							botIdOfScope(agent), agentIdOfPreset(agent?.session?.header?.agentPreset)) ?? []),
 					]);
 					const partition = partitionCatalog(entries, BUNDLED_TIER_INDEX, pinned.size ? pinned : null);
 					const listed = partition.core.slice(0, SKILL_CORE_LIMIT);
@@ -4152,6 +4171,12 @@ export function apply(ctx, config = {}) {
 			try { bindAgentDeclarations(child.vssarosAgents ?? null); } catch { /* noop */ }
 		});
 	}
+	// ★ 2026-11-28（P0 合组）：绑定会话身份投影 —— 共享档的 botId 只能从 `vssaros-bot` 记录取。
+	//   拿不到就保持 null：`botIdOfScope` 返回空串 ⇒ 退回按 preset 后缀（老行为）。
+	ctx.inject(['sessionProjections'], child => child.effect(() => {
+		sessionProjectionsService = child.sessionProjections;
+		return () => { sessionProjectionsService = null; };
+	}));
 	// 重构 1.3：绑定 foundation 共享服务（dataRoot/dshHome/pageShell/lock 的真源）。
 	{
 		// 同步直读在前：有插件在 apply 的**同步段**就建 store（inject 回调是异步的，会来不及 ✗）。
@@ -4800,10 +4825,12 @@ export function apply(ctx, config = {}) {
 		//   那时 foundation 已就绪；provider 侧还有 try/catch 兜底，失败只降级不炸插件。
 		dataRoot: () => dataRootOf(config),
 		agentIdOfPreset,
+		// ★ 2026-11-28：按会话的 bot 身份记录解析 botId（共享档 preset id 反查不到 bot）。
+		agentIdOfScope: botIdOfScope,
 		library: CAPABILITY_LIBRARY,
 		sessionAttachments: SESSION_ATTACHMENTS,
-		attachmentsForAgent: (preset, root, library, idOf) =>
-			attachmentsFromAgentService(preset, root, library, idOf),
+		attachmentsForAgent: (preset, root, library, idOf, botId) =>
+			attachmentsFromAgentService(preset, root, library, idOf, botId),
 		logger: (line) => { try { console.warn(`[vssaros-skills] ${line}`); } catch { /* noop */ } },
 		});
 	})));
@@ -4860,8 +4887,9 @@ export function apply(ctx, config = {}) {
 				//   未声明 skills[] ⇒ subset=null ⇒ 返回全量（不破坏 provider 缺省语义）。
 				//   owner: bot:<other> 的技能永远不出现在别的 agent 清单里。
 				const preset = options?.scope?.session?.header?.agentPreset ?? '';
-				const agentId = agentIdOfPreset(preset);
-				const subset = skillSubsetFor(options, dataRootOf(config));
+				// ★ 2026-11-28（P0 合组）：botId 优先（共享档的 preset 后缀不是 bot id）。
+				const agentId = botIdOfScope(options?.scope) || agentIdOfPreset(preset);
+				const subset = skillSubsetFor(options, dataRootOf(config), agentId);
 				const visible = filterSkillsForAgent(
 					scan.skills.map(skill => ({ name: skill.name, owner: skill.owner })),
 					subset, agentId,

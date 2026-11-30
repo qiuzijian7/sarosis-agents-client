@@ -371,6 +371,14 @@ suite('desktop 模式：IDE 主窗口不许露面（点登录也不许）', () =
 		assert.match(full, /if \(!vssarosReady\) \{[\s\S]{0,200}仍然显示视图/,
 			'超时必须**照常显示**并留日志（否则页面一出问题就永远白屏 ✗）');
 
+		// ★ 2026-11-28（真机：桌面聊天视图上 tabstrip / guide-root 都不存在 ⇒ 占位每次靠 9s 超时才撤）：
+		//   锚点必须认我们皮肤样式的标记，且该标记必须真的由 client.skin.js 渲染（改名 ⇒ 又白等 9s）。
+		assert.match(full, /waitViewSelector\(chatViewId, '[^']*style\[data-vssaros-skin\][^']*'/,
+			'桌面锚点必须包含 `style[data-vssaros-skin]`（聊天视图上旧锚点都不存在 ⇒ 每次白等 9s ✗）');
+		const skinSrc = fs.readFileSync(path.join(process.cwd(), 'dsh-plugins/vssaros-chat-surface/lib/client.skin.js'), 'utf8');
+		assert.match(skinSrc, /style\.dataset\.vssarosSkin = "1"/,
+			'client.skin.js 必须仍以 `data-vssaros-skin` 标记注入的皮肤样式（锚点依赖它）');
+
 		// 占位必须先盖着：撤占位必须排在"显示视图"之后
 		const iRemove = full.indexOf('booting?.remove();', iShow);
 		assert.ok(iRemove > iShow, '`booting?.remove()` 必须在显示视图**之后**（提前撤 ⇒ 中间那段露官方默认样式 ✗）');

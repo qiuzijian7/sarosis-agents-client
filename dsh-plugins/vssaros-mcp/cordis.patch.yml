@@ -1,11 +1,13 @@
 - insert:
     - id: vssaros-dsh-mcp
       name: '@vssaros/dsh-mcp'
-      config: {}
-    - id: mcp-playwright
-      name: '@deepseek-ai/dsh-mcp-client'
+      # playwright MCP 不再静态挂载：官方 dsh-mcp-client 会在**激活期**阻塞等首次 `npx` 连接与
+      # 工具发现（真机 boot-trace 实测占约 6 秒启动）。改由本插件在 appReady 之后延后挂载；
+      # 配置等价，用户 mcp.json 里同名 server 仍然优先。
       config:
-        serverName: 'playwright'
-        transport: 'stdio'
-        command: 'npx'
-        args: ['-y', '@playwright/mcp@latest']
+        builtinServers:
+          playwright:
+            transport: 'stdio'
+            command: 'npx'
+            args: ['-y', '@playwright/mcp@latest']
+            approved: true

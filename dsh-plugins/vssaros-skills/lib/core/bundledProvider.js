@@ -66,6 +66,8 @@ export function createBundledProvider(opts = {}) {
 	//   服务，在 `registerProvider` 工厂回调里同步调用会抛「服务未绑定」；移到 `list()` 求值即可。
 	const resolveDataRoot = typeof opts.dataRoot === 'function' ? opts.dataRoot : () => opts.dataRoot;
 	const agentIdOfPreset = opts.agentIdOfPreset ?? (() => '');
+	// ★ 2026-11-28（P0 合组）：共享档的 preset id 反查不到 bot ⇒ 由调用方先按会话身份记录取 botId。
+	const agentIdOfScope = opts.agentIdOfScope ?? (() => '');
 	const attachmentsForAgent = opts.attachmentsForAgent;
 	/** 会话级临时挂载（`capability_attach` 工具写入）；null = 未启用。 */
 	const sessionAttachments = opts.sessionAttachments ?? null;
@@ -89,10 +91,13 @@ export function createBundledProvider(opts = {}) {
 			catch (error) { log(`[capabilities] dataRoot 解析失败（不影响随包技能）：${String(error?.message ?? error)}`); }
 			const preset = options?.scope?.session?.header?.agentPreset
 				?? options?.scope?.header?.agentPreset ?? '';
+			// botId 优先（共享档没有按 bot 的 preset id）；拿不到再退回 preset 后缀。
+			const botId = String(agentIdOfScope(options?.scope) ?? '').trim();
+			const resolvedId = botId || agentIdOfPreset(preset);
 			let attached = null;
 			if (mode === 'attached' && typeof attachmentsForAgent === 'function') {
 				try {
-					const result = await attachmentsForAgent(preset, dataRoot, library ?? index, agentIdOfPreset);
+					const result = await attachmentsForAgent(preset, dataRoot, library ?? index, () => resolvedId, botId);
 					// ★ 2026-11-09 真机事故：这里必须是 `Set|null`。旧代码在两条兜底分支传了
 					//   `{ names, problems }` 对象 ⇒ `.has` 抛错 ⇒ 官方把整个 provider skip ⇒
 					//   173 个技能全丢。除修源头外，在这里做形状校验：非法一律退回全量

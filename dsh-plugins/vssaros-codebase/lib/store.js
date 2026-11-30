@@ -17,7 +17,7 @@ import { gunzip as gunzipCallback } from 'node:zlib';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { foundation } from './foundationRef.js';
-import { parseGitPaths, parseManifest, validateGraph } from './core/codebase.js';
+import { parseGitPaths, parseGraphBufferAsync, parseManifest, validateGraph } from './core/codebase.js';
 import { indexTargetOf, readShadowInfo, shadowReadableOf } from './shadow.js';
 
 /** 异步解压（libuv 线程池）：`gunzipSync` 会把 Host 主线程连别的请求一起卡住 ✗（见下方 `loadGraph` 注释）。 */
@@ -26,8 +26,13 @@ const gunzip = promisify(gunzipCallback);
 export const MANIFEST_FILE = 'artifact.json';
 export const GRAPH_FILE = 'graph.db.zst';
 export const SQLITE_FILE = 'graph.db.sqlite';
-/** 解压后超过这个大小就拒绝加载（129MB 已经在可接受边缘；再大就是别的东西了）。 */
-export const MAX_DECOMPRESSED_BYTES = 400 * 1024 * 1024;
+/**
+ * 解压后超过这个大小就拒绝加载（防 zip bomb）。
+ * ★ 2026-11-29：从 400MB 提升至 **1.5 GB** —— 本仓 2 万文件真解析产出的图解压后已达 515.48MB
+ *   （旧 400MB 上限导致本仓 `loadGraph` 100% 拒载 ✗），且下方已改为 `parseGraphBufferAsync` 分片解析，
+ *   不再创建单条巨型字符串、也不再单次同步卡住 Host 主线程 ✓。
+ */
+export const MAX_DECOMPRESSED_BYTES = 1536 * 1024 * 1024;
 /**
  * 扫描/搜索时**一律跳过**的目录（2026-10-13 上移到这一层）。
  *
@@ -366,27 +371,28 @@ export async function loadGraph(config, { timeoutMs = 60_000 } = {}) {
 		return { graph: cache.graph, ms: cache.ms, bytes: cache.bytes, cached: true, source: placed.source };
 	}
 	const started = Date.now();
-	let text;
+	let decompressed;
 	try {
 		const compressed = await readFile(path);
 		// **异步**解压（2026-10-12，报告 §5-3）：原来这里是 `gunzipSync` ✗ —— 129MB 的图谱在 **Host 主线程**
 		// 上同步解压，会把同进程的其它请求（页面、别的工具、桥）**一起卡住** ✗。`await gunzip(…)` 走
 		// **libuv 线程池** ✓，主线程继续服务别的请求 ✓（`loadGraph` 本来就是 async、调用方全都 await ✓，
 		// 所以这次改动只动了这两行 ✓）。
-		const raw = await gunzip(compressed);
-		if (raw.length > MAX_DECOMPRESSED_BYTES) {
-			return { error: `解压后 ${raw.length} 字节 > 上限 ${MAX_DECOMPRESSED_BYTES}，拒绝加载（改走 sqlite 快照或减小图谱）` };
+		decompressed = await gunzip(compressed);
+		if (decompressed.length > MAX_DECOMPRESSED_BYTES) {
+			return { error: `解压后 ${decompressed.length} 字节 > 上限 ${MAX_DECOMPRESSED_BYTES}，拒绝加载（改走 sqlite 快照或减小图谱）` };
 		}
 		if (Date.now() - started > timeoutMs) {
 			return { error: `解压耗时超过 ${timeoutMs}ms` };
 		}
-		text = raw.toString('utf8');
 	} catch (e) {
 		return { error: `图谱解压失败（不是 gzip？）：${String(e?.message ?? e)}` };
 	}
+	const rawBytes = decompressed.length;
 	let raw;
 	try {
-		raw = JSON.parse(text);
+		raw = await parseGraphBufferAsync(decompressed);
+		decompressed = null;
 	} catch (e) {
 		return { error: `图谱 JSON 解析失败：${String(e?.message ?? e)}` };
 	}
@@ -395,8 +401,8 @@ export async function loadGraph(config, { timeoutMs = 60_000 } = {}) {
 		return { error: validated.error };
 	}
 	const ms = Date.now() - started;
-	cache = { path, size: info.size, mtimeMs: info.mtimeMs, graph: validated.graph, ms, bytes: text.length, source: placed.source };
-	return { graph: validated.graph, ms, bytes: text.length, cached: false, source: placed.source };
+	cache = { path, size: info.size, mtimeMs: info.mtimeMs, graph: validated.graph, ms, bytes: rawBytes, source: placed.source };
+	return { graph: validated.graph, ms, bytes: rawBytes, cached: false, source: placed.source };
 }
 
 /** 源码切片的上限（`codebase_snippet` 用）：一次最多回这么多行 / 读这么大的文件。 */

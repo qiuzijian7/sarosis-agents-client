@@ -222,7 +222,7 @@ function fakeFetch(handler) {
 {
 	const idxSrc = fs.readFileSync(path.resolve(HERE, '..', 'lib', 'index.js'), 'utf8');
 	check('agent 重扫用**可选**注入（缺服务不能让插件 pending）',
-		idxSrc.includes("ctx.inject(['vssarosAgents']") && idxSrc.includes('typeof scope.vssarosAgents?.rescan'));
+		idxSrc.includes("ctx.inject(['vssarosAgents']") && idxSrc.includes('const agents = scope.vssarosAgents;') && idxSrc.includes("typeof agents?.rescan === 'function'"));
 	check('重扫服务不在 ⇒ 返回 restart（不假装即时生效）',
 		/let agentsRescan = 'restart'/.test(idxSrc) && /restartRequired: agentsRescan !== 'ok'/.test(idxSrc));
 	check('重扫失败也如实回报（不吞成成功）',

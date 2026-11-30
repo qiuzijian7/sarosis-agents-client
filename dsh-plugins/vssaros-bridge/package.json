@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-bridge",
-  "version": "0.2.51",
+  "version": "0.2.53",
   "description": "VsSaros companion plugin for DeepSeek Harness: control bridge (host half) and page-bridge client (browser half). Protocol: src/vs/sessions/contrib/dshHarness/common/dshBridgeProtocol.ts",
   "private": true,
   "type": "module",
@@ -20,6 +20,7 @@
     "lib/providerProfile.js",
     "lib/codebuddy.js",
     "lib/codebuddyRetry.js",
+    "lib/conversationPerformance.js",
     "lib/lightai.js",
     "lib/lightaiGen.js",
     "lib/client.js",

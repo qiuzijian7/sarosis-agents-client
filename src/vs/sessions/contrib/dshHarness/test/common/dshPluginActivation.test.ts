@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import {
-	DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
+	DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
 	DSH_UNDISABLABLE_BUNDLES, isBundleDisableForbidden, isBundleEnabled, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseHmrPatchState, parseProfileBundles, serializeProfilePackageJson, setBundleEnabled, setRowDisabledOverride,
 } from '../../common/dshPluginActivation.js';
 
@@ -261,5 +261,15 @@ suite('setRowDisabledOverride（行级启停的文件级通路）', () => {
 		assert.ok(text.includes('\r\n'), '不能把用户文件的换行换掉');
 		assert.ok(!/[^\r]\n/.test(text), `只应有 CRLF：${JSON.stringify(text)}`);
 		assert.strictEqual(setRowDisabledOverride(undefined, 'a', false).text, '- id: a\n  disabled: true\n');
+	});
+
+	test('默认不装配清单只含非首屏插件，且与不可禁用清单不冲突', () => {
+		for (const required of ['@vssaros/dsh-bridge', '@vssaros/dsh-agents', '@vssaros/dsh-mcp', '@vssaros/dsh-kb', '@vssaros/dsh-chat-surface']) {
+			assert.ok(!DEFAULT_OFF_BUNDLED_PLUGINS.includes(required), `${required} 在首屏链上，不能默认关闭`);
+		}
+		for (const name of DEFAULT_OFF_BUNDLED_PLUGINS) {
+			assert.ok(!DSH_UNDISABLABLE_BUNDLES.includes(name), `${name} 与不可禁用清单冲突`);
+		}
+		assert.ok(DEFAULT_OFF_BUNDLED_PLUGINS.length >= 5, '默认关闭清单不能退化成空集');
 	});
 });

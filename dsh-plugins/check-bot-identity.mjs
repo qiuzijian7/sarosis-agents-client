@@ -103,12 +103,18 @@ const CASES = [
 	[{ agentPreset: '' }, '空'],
 	[{ agentPreset: 'other-preset' }, '非 vssaros'],
 	[{ agentPreset: ' vssaros-coder ', identity: { botId: ' ', presetId: 'vssaros-coder' } }, '空白 botId ⇒ 不采信'],
+	[{ agentPreset: 'vssaros-shared' }, '共享档无记录 ⇒ 不是具体 bot（不把 shared 当名字）'],
+	[{ agentPreset: 'vssaros-shared', identity: { botId: 'coder', presetId: 'vssaros-shared', name: 'Coder', role: 'SE', icon: '🧑‍💻', color: '#123456' } }, '共享档有记录 ⇒ 归属具体 bot + 透出 v2 展示快照'],
 ];
 for (const [input, label] of CASES) {
 	const host = core.resolveSessionBot(input);
 	const pv = { agentPreset: input.agentPreset, ...(input.identity ? { 'vssaros-bot': input.identity } : {}) };
 	const cli = clientApi.sessionBotOf(pv);
-	const same = host.isBot === cli.isBot && host.source === cli.source && (host.botId ?? null) === (cli.botId ?? null);
+	const same = host.isBot === cli.isBot && host.source === cli.source && (host.botId ?? null) === (cli.botId ?? null)
+		&& (host.name ?? undefined) === (cli.name ?? undefined)
+		&& (host.role ?? undefined) === (cli.role ?? undefined)
+		&& (host.icon ?? undefined) === (cli.icon ?? undefined)
+		&& (host.color ?? undefined) === (cli.color ?? undefined);
 	check(`对拍：${label}`, same, JSON.stringify({ host, cli }));
 }
 check('Host：花名册反查兜底', core.resolveSessionBot({ agentPreset: 'vssaros-camelcase-bot' }, p => (p === 'vssaros-camelcase-bot' ? 'CamelCase.Bot' : undefined)).botId === 'CamelCase.Bot');
@@ -126,6 +132,25 @@ check('投影：无关事件返回同一引用', proj.apply(s0, other) === s0 &&
 const s1 = proj.apply(s0, rec({ botId: 'a', presetId: 'vssaros-a' }));
 check('投影：记录 ⇒ 状态', s1?.botId === 'a' && s1?.presetId === 'vssaros-a' && s1?.atSeq === 5);
 check('投影：wire 视图不带多余字段', JSON.stringify(proj.wire.view(s1)) === '{"botId":"a","presetId":"vssaros-a"}' && proj.wire.view(null) === null);
+// ★ v2（2026-11-28）：展示快照随记录折叠进投影；v1 老记录照收（无展示字段）。
+const s2 = proj.apply(s0, rec({ v: 2, botId: 'b', presetId: 'vssaros-b', name: 'B', role: 'R', icon: '🤖', color: 'hsl(1 45% 42%)' }));
+check('投影 v2：展示快照完整折进来（name/role/icon/color）',
+	s2?.v === 2 && s2?.name === 'B' && s2?.role === 'R' && s2?.icon === '🤖' && s2?.color === 'hsl(1 45% 42%)', JSON.stringify(s2));
+check('投影 v2：wire 视图带展示快照（固定顺序）',
+	JSON.stringify(proj.wire.view(s2)) === '{"botId":"b","presetId":"vssaros-b","name":"B","role":"R","icon":"🤖","color":"hsl(1 45% 42%)"}',
+	JSON.stringify(proj.wire.view(s2)));
+check('投影 v2：stateVersion 已升（wire 形状变了，缓存要失效）', core.BOT_PROJECTION_STATE_VERSION === 2 && proj.stateVersion === 2);
+check('投影 v2：v1 老记录不带 v ⇒ 按 1 解析，判据不变',
+	core.botIdentityOfEvent(rec({ botId: 'a', presetId: 'p' }))?.v === 1
+	&& JSON.stringify(core.identityView({ botId: 'a', presetId: 'p' })) === '{"botId":"a","presetId":"p"}');
+check('投影 v2：sameIdentity 只比判据 + 展示字段，空白当没写',
+	core.sameIdentity({ botId: 'a', presetId: 'p' }, { botId: 'a', presetId: 'p', name: '  ' }) === true
+	&& core.sameIdentity({ botId: 'a', presetId: 'p', name: 'A' }, { botId: 'a', presetId: 'p' }) === false
+	&& core.sameIdentity({ botId: 'a', presetId: 'p' }, { botId: 'a', presetId: 'q' }) === false);
+check('投影 v2：sameBotIdentity 忽略展示字段 / hasDisplaySnapshot 只认非空',
+	core.sameBotIdentity({ botId: 'a', presetId: 'p', name: 'A' }, { botId: 'a', presetId: 'p' }) === true
+	&& core.sameBotIdentity({ botId: 'a', presetId: 'p' }, { botId: 'b', presetId: 'p' }) === false
+	&& core.hasDisplaySnapshot({ name: '  ' }) === false && core.hasDisplaySnapshot({ icon: 'x' }) === true);
 check('lastBotIdentityOf 取最后一条', core.lastBotIdentityOf([rec({ botId: 'a', presetId: 'p' }), other, rec({ botId: 'b', presetId: 'p' })])?.botId === 'b');
 
 const fakeSession = (preset, events) => ({ meta: { agentPreset: preset }, snapshotEvents: () => events });
@@ -137,14 +162,26 @@ const fakeSession = (preset, events) => ({ meta: { agentPreset: preset }, snapsh
 	const append = (session, type, data) => { calls.push({ type, data }); return 7; };
 	const agent = { session: {} };
 	const r1 = await writer.writeBotIdentity({ append }, agent, { botId: 'a', presetId: 'vssaros-a' });
-	check('写入：类型 + 数据形状', r1.ok && r1.seq === 7 && calls[0].type === core.BOT_IDENTITY_RECORD_TYPE && JSON.stringify(calls[0].data) === '{"v":1,"botId":"a","presetId":"vssaros-a"}', JSON.stringify({ r1, calls }));
+	check('写入：类型 + 数据形状（v2；没有展示字段时不带多余键）',
+		r1.ok && r1.seq === 7 && calls[0].type === core.BOT_IDENTITY_RECORD_TYPE
+		&& JSON.stringify(calls[0].data) === '{"v":2,"botId":"a","presetId":"vssaros-a"}', JSON.stringify({ r1, calls }));
+	const r1b = await writer.writeBotIdentity({ append }, agent, { botId: 'a', presetId: 'vssaros-a', name: 'A', role: 'R', icon: '🤖' });
+	check('写入 v2：展示快照按固定字段/顺序落记录',
+		r1b.ok && JSON.stringify(calls[1].data) === '{"v":2,"botId":"a","presetId":"vssaros-a","name":"A","role":"R","icon":"🤖"}',
+		JSON.stringify(calls[1]?.data));
 	const projections = { stateOf: () => ({ botId: 'a', presetId: 'vssaros-a' }) };
 	const r2 = await writer.writeBotIdentity({ append, projections }, agent, { botId: 'a', presetId: 'vssaros-a' });
-	check('写入：已有同口径记录 ⇒ 不重复写', !r2.ok && r2.reason === 'already' && calls.length === 1);
+	check('写入：已有同口径记录 ⇒ 不重复写', !r2.ok && r2.reason === 'already' && calls.length === 2);
+	const r2b = await writer.writeBotIdentity({ append, projections }, agent, { botId: 'a', presetId: 'vssaros-a', name: 'A' });
+	check('写入 v2：老记录缺展示快照 ⇒ 下一次补写（不是永远停在 v1）', r2b.ok && calls.length === 3, JSON.stringify(r2b));
+	const withSnapshot = { stateOf: () => ({ botId: 'a', presetId: 'vssaros-a', name: 'A' }) };
+	const r2c = await writer.writeBotIdentity({ append, projections: withSnapshot }, agent, { botId: 'a', presetId: 'vssaros-a', name: 'B' });
+	check('写入 v2：已有快照时改名不重写（快照 = 会话开始时的名字，避免每次重启一条）',
+		!r2c.ok && r2c.reason === 'already' && calls.length === 3, JSON.stringify(r2c));
 	const r3 = await writer.writeBotIdentity({ append: () => { throw new TypeError('Cannot read private member'); } }, agent, { botId: 'a', presetId: 'vssaros-a' });
 	check('写入：append 抛（模块实例不一致）⇒ ok:false、不抛', !r3.ok && /private member/.test(r3.reason));
 	const r4 = await writer.writeBotIdentity({ append }, { session: {} }, { botId: '', presetId: 'vssaros-a' });
-	check('写入：缺 botId ⇒ 不写', !r4.ok && calls.length === 1);
+	check('写入：缺 botId ⇒ 不写', !r4.ok && calls.length === 3);
 }
 
 console.log('── ④ 接线 ──');
@@ -155,7 +192,8 @@ const bindingEnd = idx.indexOf('\nfunction ', bindingAt + 10);
 const binding = bindingAt >= 0 ? idx.slice(bindingAt, bindingEnd > 0 ? bindingEnd : undefined) : '';
 check('applyPersona 调 installSessionBinding', /installSessionBinding\(ctx, config\)/.test(idx));
 check('installSessionBinding 订阅 agent/created', /ctx\.on\('agent\/created'/.test(binding));
-check('身份记录推迟到 setImmediate 再写（agent/created 可能在别的 append 发布中派发，dsh 禁止重入）', /setImmediate\(\(\) => \{\s*void writeBotIdentity\(/.test(binding));
+check('身份记录推迟到 setImmediate 再写（agent/created 可能在别的 append 发布中派发，dsh 禁止重入）',
+	/setImmediate\(\(\) => \{[\s\S]{0,240}?void writeBotIdentity\(/.test(binding));
 check('身份投影注册 ≥2 处（preset 作用域 + 顶层）', (idx.match(/register\(botIdentityProjection\(\)\)/g) || []).length >= 2);
 const wsrc = strip(read('vssaros-agents/lib/botIdentityWriter.js'));
 check('appendPluginRecord 以 Host 入口 process.argv[1] 为锚解析', /createRequire\(anchor\)\.resolve\('@deepseek-ai\/dsh-session'\)/.test(wsrc) && /process\.argv\[1\]/.test(wsrc));
@@ -221,6 +259,56 @@ console.log('── ⑤ Host 侧会话归属收口（第 3 步合并 preset 的�
 		const bad = src.split('\n').filter(l => /\.presetId\b[^=!;]{0,12}\)?\s*(===|!==)/.test(l) || /presetIdOf\(a\.id\)\s*===\s*(preset|selfPreset)\b/.test(l));
 		check(`${f}：不再按 presetId 直接判会话归属`, bad.length === 0, bad.join(' | '));
 	}
+}
+
+console.log('── ⑥ Bot 会话单入口（P0 安全增量，2026-11-28）──');
+{
+	const idx = strip(read('vssaros-agents/lib/index.js'));
+	check('index.js：装配 state.createBotSession（sc + bindIdentity，带实际 preset）',
+		/state\.createBotSession = \(agent, options = \{\}\) => createBotSession\(/.test(idx)
+		&& /bindIdentity: \(sessionId, who, actualPreset\) => bindCreatedBotIdentity\(state, sessionId, who, actualPreset\)/.test(idx));
+	check('index.js：身份写入等活 agent 再写（最多 800ms），失败不抛',
+		/async function bindCreatedBotIdentity\(state, sessionId, who, presetId\)/.test(idx)
+		&& /LIVE_AGENT_WAIT_MS = 800/.test(idx)
+		&& /writeBotIdentity\(\{ projections: state\.projections \}, live, ident\)/.test(idx));
+	check('index.js：Bot 目录 / preset 路由随扫描刷新（含缓存命中路径；卸载清空）',
+		/setBotDirectory\(cache\.scan\.agents\)/.test(idx)
+		&& /setBotDirectory\(scan\.agents\)/.test(idx)
+		&& /setBotDirectory\(undefined\)/.test(idx) && /setPresetRouting\(undefined\)/.test(idx));
+	check('index.js：页面 JSON 暴露 notesByKind', /notesByKind: noteCountsOf\(/.test(idx));
+	check('installSessionBinding：身份记录带展示快照（botDisplayOf(botId)）',
+		/const ident = \{ botId, presetId, \.\.\.botDisplayOf\(botId\) \};/.test(idx));
+	for (const file of ['lib/tools.js', 'lib/agentSession.js', 'lib/assignments.js']) {
+		const text = strip(read('vssaros-agents/' + file));
+		check(`${file}：Bot 会话走单入口（不再手拼 sc.create）`,
+			/botSessionCreator\(state\)\(agent/.test(text) && !/sc\.create\(\{/.test(text));
+	}
+	const rooms = strip(read('vssaros-agents/lib/rooms.js'));
+	check('rooms.js：成员影子会话走单入口，群会话保留直连',
+		/deps\.createBotSession\(\{ id: botId \}/.test(rooms)
+		&& /const created = await sc\.create\(\{ \.\.\.place, \.\.\.\(agentPreset \? \{ agentPreset \} : \{\}\) \}\);/.test(rooms));
+	const pkg = JSON.parse(read('vssaros-agents/package.json'));
+	check('包清单含 lib/botSession.js 与 lib/core/botDirectory.js',
+		pkg.files.includes('lib/botSession.js') && pkg.files.includes('lib/core/botDirectory.js'));
+
+	// ★ 2026-11-28（P0 期 2/3）：共享档的运行期差异接线（本期只接线、不登记）。
+	check('包清单含 lib/core/presetRuntime.js', pkg.files.includes('lib/core/presetRuntime.js'));
+	check('index.js：persona 段按会话 bot 取正文（再退回静态）',
+		/runtimePersona \? runtimePersonaOf\(projections, context\)/.test(idx));
+	check('index.js：runtimeTools 也装 allowlist，名单按 bot 记录取',
+		/wanted\.length \|\| config\.runtimeTools === true/.test(idx) && /runtimeToolsOf\(projections, agent\)/.test(idx));
+	check('index.js：共享档等身份记录后绑定（1s 超时；技能按 bot 记录登记）',
+		/waitForBotId\(deps\.projections, agent, \{ timeoutMs: 1000 \}\)/.test(idx)
+		&& /runtimeSkillsOf\(deps\.projections, agent\)/.test(idx));
+	check('core/agents.js：共享档定义（SHARED_PRESET_ID + usesSharedPreset）',
+		/export const SHARED_PRESET_ID = 'vssaros-shared'/.test(strip(read('vssaros-agents/lib/core/agents.js')))
+		&& /export function usesSharedPreset\(agent\)/.test(strip(read('vssaros-agents/lib/core/agents.js'))));
+	const bots = await load('vssaros-agents/lib/botSession.js');
+	let code;
+	try { await bots.createBotSession({}, { agent: { id: 'a' } }); } catch (error) { code = error?.code; }
+	check('单入口：缺 sessionController ⇒ NO_SESSION_CONTROLLER（不静默）', code === 'NO_SESSION_CONTROLLER', String(code));
+	const created = await bots.createBotSession({ sc: { create: async ({ agentPreset }) => ({ sessionId: 's', agentPreset }) } }, { agent: { id: 'coder' } });
+	check('单入口：从 agent id 解析 preset（合组前的行为不变）', created.requestedPreset === 'vssaros-coder' && created.mismatch === false);
 }
 
 console.log(`\n${pass}/${pass + fail} passed`);

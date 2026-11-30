@@ -2,6 +2,62 @@
 
 2026-11-06 起，版本说明写在这里，不再追加到 package.json 的 description：插件管理器的 `list_bundles` 会把 description 原样交给模型，之前这段累计到 2 万多字。
 
+## 0.2.398（2026-11-28）
+
+- **P0 收口（消除 `waitForBotId` 1s 轮询与 fail-open 权限降级）**：
+  - `lib/core/presetRuntime.js` 新增两张进程内同步表：`creatingBotByPreset`（`createBotSession` 单飞 `sc.create` 在飞期间有效，`agent/created` 0ms 同步命中）与 `sessionBotHints`（`sessionId → botId` 有界缓存，在 `writeBotIdentity` 的 `setImmediate` 落盘完成前无缝桥接）。持久化投影 `vssaros-bot` 仍是最高优先级真源。
+  - `lib/botSession.js` 在单飞锁内包裹 `beginBotCreationIntent(want, botId)` 并在创建返回时登记 `rememberSessionBot(sid, botId)`。
+  - `installAllowlist` 改为 **fail-closed**：万一外部绕过单入口直调 `sc.create({ agentPreset: 'vssaros-shared' })` 导致无 bot 身份，或者花名册找不到该 bot，不再跳过 allowlist，而是传空列表 `[]` 收窄全部 host 扩展工具（只留基座官方工具）。
+  - `watchAllowlist` 新增 `tools.guard` 执行面同步拦截：在 `restrict({ deny })` 之上按 `applied` 集合在派发前同步校验，防 `tools/change` 800ms 去抖窗口内的竞态调用。
+- **8 份客户端身份副本同步 + 消费 v2 展示快照**：
+  - `botIdentity.js` 与 `preset-sync.mjs --write-registry` 生成的 8 份 `sessionBotOf` 副本同步升级：① `vssaros-shared` 无身份记录时返回 `isBot: false, source: 'none'`（绝不把 `"shared"` 切出来当 Bot 名字）；② 有记录时把 `name / role / icon / color` 透出。
+  - `client.capsule.js` 与 `client.botHistory.js` 在花名册找不到该 Bot（已删除或 API 404）时直接用 v2 展示快照兜底渲染。
+- **清理工作区既有测试红灯**：重新生成 `presetBase.generated.js` 对齐 `0.2.2-rc.5` 基座锚点；同步 `doc/*.html` 的版本快照；更新 `run-agents-check.mjs` 中 `syncSerial` / `P2` / `P0-2` 的静态守卫以兼容计时探针，全量回归 **0 failing**。
+
+## 0.2.397（2026-11-28）
+
+- **修 `refreshPresetRouting` 入参（合组此前从未生效）**：调用方传的是 `scan.agents`，函数签名却是 `(scan, config)` ⇒ `scan.agents` 恒为 undefined ⇒ `sharedIds` 永远空、共享档一次都没注册过。新增的行为测试直接抓到了它（静态守卫抓不到：字面量 `refreshPresetRouting(scan` 是匹配的）。
+- **测试补齐**：
+  - `test/plugin-source.test.mjs` 新增 2 个行为用例：① 合组注册（共享档只注册一次、可委派 / 审查族独立、成员不再有自己的 preset、路由、运行期 persona/tools、`attachmentsOf(preset, botId)`、卸载清路由）；② 合组 + **lazy 默认模式**（共享档仍在首轮注册，成员不逐个注册）。
+  - `run-agents-check` 新增：单入口按路由表请求 preset、身份绑定拿到**实际** preset（含 mismatch 场景）、共享档运行期 tools 含能力包展开。
+- 结果：`plugin-source` 24/24、`run-agents-check` 307 passing（4 项既有失败）、`rooms` 81 / `rooms-restart` 5、`check-bot-identity` 107/107。
+
+## 0.2.396（2026-11-28）
+
+- **P0 期 4 补完（仍默认关闭）**：`capabilities` 不再排除出共享档 —— 能力包展开下移到运行期（`core/presetRuntime.js` 的 `effectiveOf` 用同一份 `mergeCapabilities` + `toDshTools`）；共享档成员的诊断仍按各自声明给出"未知能力包 / 能力预算"。
+- `botDirectory` 快照增 `capabilities`（运行期展开的输入）。
+- 人格热切换在**宿主侧**补 botId 兜底：共享档会话的 `presetId` 反查不到 bot 时，用 `vssaros-bot` 记录定位 agent（chat-surface 不用改，8 份逐字副本不动）。
+- 守卫：`run-agents-check` 增 4 项（capabilities 不再排除 / 共享档诊断 / 人格兜底 / 运行期展开顺序）。
+
+## 0.2.395（2026-11-28）
+
+- **P0 期 4（默认关闭）**：`config.presetGrouping: 'shared'` 时，把"非委派、可开子代理、**未声明 capabilities**"的 bot 并入 `vssaros-shared`（只注册一份定义）；可委派 bot、审查族（`subagents: false`）、有 capability 包的 bot 保留独立 preset。不写该键 ⇒ 行为与 0.2.394 逐字一致。
+- 新增 `lib/core/presetRouting.js`：`presetIdFor(botId)` / `setPresetRouting` / 快照；`botSession`（创建）、`rooms`（成员影子会话）、身份绑定统一走它（没有路由表时等价于 `presetIdOf`）。
+- 身份记录写**实际 preset**：单入口把 `created.agentPreset` 传给 `bindIdentity`；`bindCreatedBotIdentity` 不再自算 `presetIdOf(botId)`（合组后会算错）。
+- `attachmentsOf(preset, botId)`：共享档的 preset 后缀不是 bot id ⇒ 优先用调用方给的 botId。
+- 共享档成员补诊断行（页面每个 agent 都要能显示 presetId）；共享档首启即 eager（否则每个新会话要等 10s 补齐）。
+- **vssaros-skills 0.7.87**：`botIdOfScope`（读 `vssaros-bot` 投影）+ provider `agentIdOfScope`；`attachmentsFromAgentService` 支持第 5 个 `botId`；`skillSubsetFor` 接受 agentId hint。eager 模式下 botId 与 preset 后缀一致 ⇒ 行为不变。
+- ⚠ 合组仍未真实开启（默认 off）：先按 `doc/preset-merge-migration.md` 的期 4 做一次真机灰度（共享档会话的归属/人设/工具面/技能子集四项）。
+
+## 0.2.394（2026-11-28）
+
+- **P0 期 2/3（运行期 persona / tools / skills，默认不启用）**：`toPresetDefinition(agent, { shared: true })` 生成**共享档**定义（`vssaros-shared`）——官方基座（含 delegation）+ 一条"运行期人设行"（`persona: ''` 保持角色判据、`runtimePersona/runtimeTools: true`），不再写本 bot 的 persona/tools/skills。静态分支逐字不变（零回归）。
+- **新增 `lib/core/presetRuntime.js`**：`botIdOfAgent` / `waitForBotId` / `runtimePersonaOf` / `runtimeToolsOf` / `runtimeSkillsOf`，全部"拿不到就退回静态"，不抛。
+- **`lib/core/botDirectory.js` 扩展为完整快照**（`setBotDirectory(agents)` + `botOf`）：展示字段 + `persona/tools/skills` 一份目录；身份写入与运行期差异共用同一个源，Host 每次扫描刷新（缓存命中路径也刷）。
+- **`applyPersona`**：共享档的人设段按会话（`vssaros-bot` 投影）取 bot 正文，再退回静态；静态正文为空但 `runtimePersona` 时也注册 section（否则共享档没人设段）。
+- **`installSessionBinding`**：共享档没有固定 `agentId` ⇒ 等身份记录（`waitForBotId` 最多 1s）后按 botId 写身份 v2、选会话模型、把 `skills` 登记给 `vssarosSkills`（preset 行对所有 bot 是同一份，不能静态声明）。
+- **`installAllowlist`**：`runtimeTools` 模式下名单按会话的 bot 记录取（等不到记录就不装，宁可宽也不装错）；静态模式行为逐字不变。
+- **分组判据 `usesSharedPreset(agent)`**：`subagent: true`（官方按 preset 点名）与 `subagents: false`（组不存在才是真闸）都保留独立 preset，其余可共享。`NOTE_KINDS` 增 `shared-preset` / `shared-delegation-conflict` 两类。
+- ⚠ **本期不登记 `vssaros-shared`**（`presetIdOf()` 与注册链路不变）：期 4 还需要处理 `attachmentsOf(preset)`（按 preset 反查 agent 的旧口径）与 `isBotPresetId`（共享档不能当 bot 判据），见 `doc/preset-merge-migration.md`。
+
+## 0.2.393（2026-11-28）
+
+- **P0 安全增量（不改注册链路）**：新增 `lib/botSession.js` —— Bot 会话的唯一创建入口（preset 解析 / `sc.create` / 身份绑定 / 失败归一 / 同 preset 串行）。`tools.js` 的 `agent_open_session`、`agentSession.js` 的 IM 派发、`assignments.js` 的委派、`rooms.js` 的成员影子会话全部改走它；群自己的会话（无 bot 身份）保留 `sc.create` 直连。目的：P0 合组后 preset id 不再能推出 botId，创建点不必再逐个改。
+- **身份记录 v2**：`plugin:vssaros/bot-identity` 除 `botId/presetId` 外携带 `name/role/icon/color` 展示快照（`lib/core/botDirectory.js` 由 Host 每次扫描刷新，`agentDisplayOf` 派生 `color`）⇒ 花名册删/改名后，读取方（页面 / 会话列表）有数据可兜底（当前 UI 仍优先按名册匹配，接线是后续项）。v1 老记录照收（`v` 缺省 = 1）；`writeBotIdentity` 在"同判据但缺展示快照"时补写一次，已有快照则**改名不重写**（不产生每重启一条的记录）；投影 `stateVersion` 1 → 2（wire 形状变了，缓存必须失效）。
+- **notes 指标化**：`core/agents.js` 新增 `NOTE_KINDS` / `CONVERGENCE_NOTE_KINDS` / `noteKindOf` / `noteCountsOf`；`/x/agents` 与 `/api/home` 的 JSON 多一个 `notesByKind`（`total / convergence / byKind / unclassified`）⇒ "还有多少类声明期差异"从翻日志变成可读数字，`convergence` 下降即收敛进度。
+- **守卫**：`check-bot-identity` 增加 v2 记录/投影/wire 形状 + 单入口接线（含"包清单必须含两个新文件"）；`run-agents-check` 增加单入口行为（preset 解析 / place 透传 / mismatch / 缺服务 / 串行 / 身份绑定不阻塞 / 调用面）与 notes 归类（真实 notes 全覆盖 + `notes.push` 字面前缀静态扫描 + 未归类反向自证）。
+- **P0 合组迁移清单与回滚**见 `doc/preset-merge-migration.md`（本次不动注册链路，等拍板）。
+
 ## 0.2.392（2026-11-21）
 
 - **P0-1 keepAlive 常驻**：`hostSelfWatch.js` 识别 owner 记录「未来 mtime = 优雅分离」，且只接受 `hostPid` 属于本 Host 的标记；`detachedUntil` 未过期时不因旧父进程退出而自退，过期/崩溃/别的 Host 仍按真孤儿回收。补 3 项行为测试（未来 mtime、看护放行、过期回收）。

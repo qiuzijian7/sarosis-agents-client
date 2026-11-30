@@ -26,8 +26,9 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { Worker, isMainThread } from 'node:worker_threads';
 
-import { ARTIFACT_PRODUCER, DEFAULT_MAX_FILES, GRAPH_RECIPE_VERSION, REGEX_SOURCE_EXT, buildImportGraph, collectSourceFiles, decodeGraph, encodeGraph, graphFingerprintOf, manifestOf, parseCache, serializeCache, shouldRescan } from './indexer.js';
+import { ARTIFACT_PRODUCER, DEFAULT_MAX_FILES, GRAPH_RECIPE_VERSION, REGEX_SOURCE_EXT, buildImportGraph, collectSourceFiles, decodeGraph, diskStampOf, encodeGraph, graphFingerprintOf, incrementalDiskStampOf, manifestOf, parseCache, serializeCache, shouldRescan } from './indexer.js';
 import { parseManifest } from './core/codebase.js';
 // P2：真解析（tree-sitter）—— 复用 P0 的解析器门面（资产链 + worker 池 ✓），不另起一套 ✗
 import { createParserPool, describeParser } from './parser/pool.js';
@@ -86,6 +87,12 @@ export const INDEX_MAX_FILES = DEFAULT_MAX_FILES;
 export const INDEX_MAX_FILES_CAP = 20_000;
 /** 连续增量多少次之后强制全量重扫（兜 `(size, mtimeNs)` 判定的漏改 ✓，与自证同口径）。 */
 export const INDEX_MAX_INCREMENTAL_RUNS = 10;
+/**
+ * 保鲜快路径的**最大间隔**（2026-11-29）：距上次完整建图超过它 ⇒ 不走快路径。
+ * 理由：快路径与构图同样只看 size + mtime，"同尺寸同 mtime 的漏改"要靠连续增量计数触发全量重扫来兜；
+ * 快路径不计数 ⇒ 给一个时间上限，保证兜底仍会周期性发生 ✓。
+ */
+export const INDEX_FAST_PATH_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 /**
  * "这份图**太旧了**"的判定阈值（2026-10-14 随**甲档·所有权交接**一起加的 ✓）。
@@ -113,6 +120,156 @@ function clampMaxFiles(value) {
 
 const ownerToken = () => `codebase-shadow-${process.pid}-${randomBytes(4).toString('hex')}`;
 
+/** 长驻索引 Worker 的空闲寿命（10 分钟无任务自动落盘并退出，释放 198MB 热缓存内存 ✓）。 */
+export const INDEX_WORKER_IDLE_TTL_MS = 10 * 60 * 1000;
+/** 保鲜局部构图时，最多连续暂缓多少次才强制把 `index-cache.json` 刷回磁盘。 */
+export const INDEX_CACHE_DEFER_MAX_RUNS = 5;
+
+/**
+ * 进程/线程内的**热缓存**（`placed.dir` → `{ root, parser, built, unpersistedRuns, cacheSize, cacheMtimeMs, savedAt }`）。
+ *
+ * 作用：
+ *   ① 省去每轮读取 + `JSON.parse` 198MB `index-cache.json` 的 ~2s；
+ *   ② 保留 `built._internal` 分桶状态 ⇒ 下一轮只改函数体时直接走 <50ms 的 `partialRebuild`；
+ *   ③ 校验盘上 `index-cache.json` 的 `(size, mtimeMs)` 与记录一致才命中 ⇒ 外部删/改缓存立即感知，绝不用脏状态 ✓。
+ */
+const hotIndexMemory = new Map();
+let workerSharedParserPool; // { key, pool } —— 仅在长驻 indexWorker 线程内复用，避免每轮重启解析子线程与重载 .wasm
+const normRootKey = value => {
+	const posixPath = String(value ?? '').replace(/\\/g, '/');
+	return process.platform === 'win32' ? posixPath.toLowerCase() : posixPath;
+};
+
+/** 把所有暂缓落盘的增量缓存立即写回磁盘，并回收长驻线程内的共享解析池（长驻 Worker 空闲退出前调用）。 */
+export async function flushPendingIndexCache() {
+	if (workerSharedParserPool?.pool) {
+		const p = workerSharedParserPool.pool;
+		workerSharedParserPool = undefined;
+		await p.dispose().catch(() => undefined);
+	}
+	for (const [dir, entry] of hotIndexMemory.entries()) {
+		if (!entry || !(entry.unpersistedRuns > 0) || !entry.built) { continue; }
+		try {
+			const cachePath = cachePathOf(dir);
+			const payload = JSON.stringify(serializeCache(entry.built, { savedAt: entry.savedAt ?? Date.now() }));
+			await writeFile(cachePath, payload);
+			const info = await stat(cachePath).catch(() => undefined);
+			entry.unpersistedRuns = 0;
+			if (info) {
+				entry.cacheSize = info.size;
+				entry.cacheMtimeMs = info.mtimeMs;
+			}
+		} catch { /* 退出前的尽力刷盘，失败留给下次重解析那几个文件 ✓ */ }
+	}
+}
+
+let persistentSlot; // { worker, pending: Map<id, { resolve }>, idleTimer, nextId }
+
+function scheduleWorkerIdle(slot, idleTtlMs = INDEX_WORKER_IDLE_TTL_MS) {
+	if (slot.idleTimer) {
+		clearTimeout(slot.idleTimer);
+		slot.idleTimer = undefined;
+	}
+	if (slot.pending.size > 0 || idleTtlMs <= 0) { return; }
+	slot.idleTimer = setTimeout(() => {
+		if (persistentSlot === slot && slot.pending.size === 0) {
+			void disposeShadowIndexWorker();
+		}
+	}, idleTtlMs);
+	slot.idleTimer.unref?.();
+}
+
+/** 主动回收长驻索引线程（落盘未写缓存后终止线程；插件卸载或空闲到期时调用）。 */
+export async function disposeShadowIndexWorker() {
+	const slot = persistentSlot;
+	if (!slot) { return; }
+	persistentSlot = undefined;
+	if (slot.idleTimer) {
+		clearTimeout(slot.idleTimer);
+		slot.idleTimer = undefined;
+	}
+	try {
+		if (slot.pending.size === 0) {
+			await new Promise(resolve => {
+				const id = ++slot.nextId;
+				const timer = setTimeout(resolve, 2_000);
+				timer.unref?.();
+				slot.pending.set(id, { resolve: () => { clearTimeout(timer); resolve(); } });
+				slot.worker.postMessage({ id, type: 'flush-and-exit' });
+			});
+		}
+	} catch { /* ignore */ }
+	await slot.worker.terminate().catch(() => undefined);
+}
+
+function ensurePersistentWorker() {
+	if (persistentSlot) { return persistentSlot; }
+	const worker = new Worker(new URL('./indexWorker.js', import.meta.url), {
+		workerData: { persistent: true },
+	});
+	worker.unref?.();
+	const slot = { worker, pending: new Map(), idleTimer: undefined, nextId: 0 };
+	const failAll = (kind, why) => {
+		if (persistentSlot === slot) { persistentSlot = undefined; }
+		if (slot.idleTimer) { clearTimeout(slot.idleTimer); slot.idleTimer = undefined; }
+		for (const [id, entry] of slot.pending.entries()) {
+			slot.pending.delete(id);
+			entry.resolve({ ok: false, kind, why, inWorker: true });
+		}
+	};
+	worker.on('message', message => {
+		const entry = slot.pending.get(message?.id);
+		if (!entry) { return; }
+		slot.pending.delete(message.id);
+		scheduleWorkerIdle(slot);
+		entry.resolve({ ...(message?.result ?? { ok: false, kind: 'worker-error', why: '线程没有回结果' }), inWorker: true });
+	});
+	worker.on('error', e => failAll('worker-error', String(e?.stack ?? e?.message ?? e).slice(0, 2000)));
+	worker.on('exit', code => failAll('worker-exit', `索引线程退出（code ${code}）而没有回结果`));
+	persistentSlot = slot;
+	return slot;
+}
+
+/**
+ * 在**独立长驻线程**里跑一次 {@link runShadowIndex}（2026-11-29）。入参、返回值与原函数完全一致。
+ *
+ * 为什么：
+ *   · 一轮影子索引在 Host 主线程上同步占用 1–2.4s ⇒ 移入线程后主线程 0 阻塞；
+ *   · 线程长驻（空闲 10 分钟自动回收）⇒ 线程内的 `hotIndexMemory` 跨轮次保留 198MB 解析缓存与
+ *     `_internal` 分桶，改函数体时省掉 2s 读盘解析 + 5.8s 全量构图 ✓。
+ */
+export async function runShadowIndexInWorker(config, options = {}) {
+	const root = String(options.root ?? workspaceRootOf(config) ?? '').trim();
+	const { env = process.env, now = Date.now(), ...rest } = options;
+	const workerOptions = { ...rest, root: root || undefined, now, env: { ...env } };
+	let slot;
+	try {
+		slot = ensurePersistentWorker();
+	} catch (e) {
+		const result = await runShadowIndex(config, { ...options, ...(root ? { root } : {}) });
+		return { ...result, inWorker: false, workerWhy: `起不了索引线程，已回到主线程：${String(e?.message ?? e).slice(0, 200)}` };
+	}
+	if (slot.idleTimer) {
+		clearTimeout(slot.idleTimer);
+		slot.idleTimer = undefined;
+	}
+	return new Promise(resolve => {
+		const id = ++slot.nextId;
+		slot.pending.set(id, { resolve });
+		try {
+			slot.worker.postMessage({
+				id,
+				config: JSON.parse(JSON.stringify(config ?? {})),
+				options: workerOptions,
+			});
+		} catch (e) {
+			slot.pending.delete(id);
+			scheduleWorkerIdle(slot);
+			resolve({ ok: false, kind: 'worker-error', why: String(e?.stack ?? e?.message ?? e).slice(0, 2000), inWorker: true });
+		}
+	});
+}
+
 /**
  * 跑一次影子索引（**全量或增量**）。
  * @returns `{ ok: true, dir, project, stats, manifest, graphBytes, cacheBytes?, cacheRejected?, rescanned, tookOver?, ms }`
@@ -120,6 +277,10 @@ const ownerToken = () => `codebase-shadow-${process.pid}-${randomBytes(4).toStri
  */
 export async function runShadowIndex(config, {
 	root, project, maxFiles, incremental = true, fullRescan = false, now = Date.now(), env = process.env,
+	// ★ 2026-11-29：保鲜 watcher 传 true ⇒ 扫描集无变化时直接返回 `kind: 'unchanged'`（见下面的快路径）。
+	skipIfUnchanged = false,
+	// ★ 2026-11-29：watcher 收集到的去抖窗口内变更相对路径列表（已知文件修改走 O(k) stat，新增/删除自动回退全盘扫描）。
+	changedFiles,
 	// ★ P2：`'regex'`（缺省，与从前逐字一致 ✓）| `'treesitter'`（真解析 ⇒ 符号/行号准确 + CALLS/USAGE/INHERITS/IMPLEMENTS 边 ✓）
 	parser,
 	// 资产解析的覆盖项（`{ cwd, env }`，直接交给 `resolveWasmDir` ✓）。**只给探针用**：
@@ -188,12 +349,67 @@ export async function runShadowIndex(config, {
 			degraded = { requested: 'auto', fellBackTo: 'regex', why: probeAssets.why };
 		}
 	}
-	let pool;
-	let extract;
 	// ★ P3：真解析模式的**扫描面** = 真源语言表（20 个后缀 ✓），而不是正则路径那份 TS/JS 白名单 ✗ ——
 	// 缺 grammar 的文件**照样进扫描集**（只是不产符号 + 计进 `skippedUnsupported` ✓）；
 	// 这样"语言表里有、但这份资产解析不了"会**看得见**，而不是"文件静默消失" ✗。
+	// （放在快路径之前：快路径的磁盘指纹必须与构图用**同一个**扫描面 ✓）
 	const scanExtensions = chosen === 'treesitter' ? new Set(Object.keys(EXTENSION_TO_LANGUAGE)) : undefined;
+	// ── ★ 2026-11-29 保鲜快路径：扫描集一个字节都没变 ⇒ 什么都不做 ─────────────────────────────
+	//   真机分段（2 万文件、无变化的一轮 ≈ 20s）：遍历 0.5s + 逐个 stat 1.5s + 读/解析 198MB 缓存 2s +
+	//   构图（全部复用）10s + gzip 编码 6s —— 而 `graphChanged=false`，整轮白跑。
+	//   判据 = 磁盘指纹（每个文件的 路径+size+mtimeNs，与构图的复用判据同一口径 ⇒ 指纹相同 ⇒ 构图必然
+	//   全部复用 ⇒ 图必然相同 ✓）+ 档位 / 配方版本 / 扫描上限 / 盘上产物大小都与上次成功那轮一致。
+	//   ⚠ 只对 watcher（`skipIfUnchanged: true`）生效：显式 `codebase_index` 照旧完整跑（用户要的就是"建一次"）。
+	//   ⚠ 距上次完整建图超过 `INDEX_FAST_PATH_MAX_AGE_MS` ⇒ 不走快路径（让"同尺寸同 mtime 漏改"的兜底重扫仍有机会跑 ✓）。
+	const hotEntry = hotIndexMemory.get(placed.dir);
+	let diskStamp;
+	let preScanned;
+	if (skipIfUnchanged === true && incremental !== false && fullRescan !== true) {
+		const parserUsable = chosen !== 'treesitter' || describeParser(config, { env, ...(parserOptions ?? {}) }).available;
+		const meta = parserUsable ? await readIndexMeta(placed.dir).catch(() => undefined) : undefined;
+		if (meta?.present && typeof meta.diskStamp === 'string' && meta.parser === chosen && meta.graphRecipe === GRAPH_RECIPE_VERSION
+			&& meta.maxFiles === limit && typeof meta.savedAt === 'number' && Date.now() - meta.savedAt < INDEX_FAST_PATH_MAX_AGE_MS) {
+			const [graphInfo, cacheInfo] = await Promise.all([
+				stat(join(placed.dir, GRAPH_FILE)).catch(() => undefined),
+				stat(cachePathOf(placed.dir)).catch(() => undefined),
+			]);
+			if (graphInfo && cacheInfo && (meta.graphBytes === undefined || meta.graphBytes === graphInfo.size)) {
+				const canUseIncrementalScan = Boolean(
+					hotEntry
+					&& hotEntry.cacheSize === cacheInfo.size
+					&& hotEntry.cacheMtimeMs === cacheInfo.mtimeMs
+					&& hotEntry.parser === chosen
+					&& normRootKey(hotEntry.root) === normRootKey(workspaceRoot)
+					&& hotEntry.built?._scan
+					&& Array.isArray(changedFiles)
+					&& changedFiles.length > 0
+				);
+				const probe = (canUseIncrementalScan
+					? await incrementalDiskStampOf(workspaceRoot, hotEntry.built._scan, changedFiles, { ...(scanExtensions ? { extensions: scanExtensions } : {}) })
+					: null)
+					?? await diskStampOf(workspaceRoot, { maxFiles: limit, ...(scanExtensions ? { extensions: scanExtensions } : {}) });
+				diskStamp = probe.stamp;
+				preScanned = probe._scan;
+				if (probe.stamp === meta.diskStamp) {
+					return {
+						ok: true,
+						kind: 'unchanged',
+						skipped: true,
+						why: `扫描集无变化（${probe.files} 个文件的 路径+大小+mtime 与上次建图时一致）⇒ 跳过读缓存 / 构图 / 编码`,
+						dir: placed.dir,
+						target: placed.target,
+						project: projectName,
+						parser: chosen,
+						files: probe.files,
+						ms: Date.now() - started,
+					};
+				}
+			}
+		}
+	}
+	let pool;
+	let poolOwned = false;
+	let extract;
 	if (chosen === 'treesitter') {
 		// 先问资产**在不在**（缺就**当场拒**，而不是扫一遍之后每个文件都失败 ✗ —— "看起来很慢、其实什么都没解析"是最难查的那种 ✓）
 		const described = describeParser(config, { env, ...(parserOptions ?? {}) });
@@ -201,7 +417,21 @@ export async function runShadowIndex(config, {
 			return { ok: false, kind: 'no-parser-assets', why: `要真解析但没有可用的 tree-sitter 资产：${described.why}` };
 		}
 		const available = new Set(described.languages);
-		pool = createParserPool(config, { options: { env, ...(parserOptions ?? {}) } });
+		const poolKey = !isMainThread && !parserOptions ? `${described.dir}|${described.runtime}` : '';
+		if (poolKey) {
+			if (!workerSharedParserPool || workerSharedParserPool.key !== poolKey) {
+				await workerSharedParserPool?.pool?.dispose?.().catch(() => undefined);
+				workerSharedParserPool = {
+					key: poolKey,
+					pool: createParserPool(config, { options: { env } }),
+				};
+			}
+			pool = workerSharedParserPool.pool;
+			poolOwned = false;
+		} else {
+			pool = createParserPool(config, { options: { env, ...(parserOptions ?? {}) } });
+			poolOwned = true;
+		}
 		// 每个文件：扩展名 → 语言（表照真源 ✓）→ 问池子要抽取结果。三种结果都**如实**回给索引器 ✓：
 		//   · `unsupported`：扩展名/语言不在覆盖范围（**不回落正则** —— 半张图比明确的"没覆盖"更误导 ✗）
 		//   · `error`：解析失败/超时（把原因带上，索引器计数 ✓）
@@ -226,23 +456,38 @@ export async function runShadowIndex(config, {
 		};
 	}
 
-	// ── 增量缓存（读）────────────────────────────────────────────────────────────
+	// ── 增量缓存（读：内存热缓存优先 → 磁盘 `index-cache.json`）────────────────────────────
 	let previous;
 	let cacheRejected;
 	if (incremental !== false) {
-		try {
-			const raw = await readFile(cachePathOf(placed.dir), 'utf8');
-			const parsed = parseCache(raw, { root: workspaceRoot, now });
-			if (parsed.error) {
-				cacheRejected = parsed.error; // 如实报出（拒绝是**正常**路径，不是失败 ✓）
-			} else {
-				previous = parsed.cache;
-			}
-		} catch (e) {
-			if (e?.code !== 'ENOENT') {
-				cacheRejected = `读缓存失败：${String(e?.message ?? e)}`;
+		const cacheFileStat = await stat(cachePathOf(placed.dir)).catch(() => undefined);
+		if (hotEntry
+			&& cacheFileStat
+			&& hotEntry.cacheSize === cacheFileStat.size
+			&& hotEntry.cacheMtimeMs === cacheFileStat.mtimeMs
+			&& hotEntry.parser === chosen
+			&& normRootKey(hotEntry.root) === normRootKey(workspaceRoot)) {
+			// ★ 2026-11-29（方案 1）：命中进程/Worker 内热缓存 ⇒ 0ms 跳过 198MB readFile+JSON.parse，
+			//   且 `hotEntry.built` 携带 `_internal` 分桶供局部构图直接复用 ✓。
+			previous = hotEntry.built;
+		} else {
+			hotIndexMemory.delete(placed.dir);
+			try {
+				const raw = await readFile(cachePathOf(placed.dir), 'utf8');
+				const parsed = parseCache(raw, { root: workspaceRoot, now });
+				if (parsed.error) {
+					cacheRejected = parsed.error; // 如实报出（拒绝是**正常**路径，不是失败 ✓）
+				} else {
+					previous = parsed.cache;
+				}
+			} catch (e) {
+				if (e?.code !== 'ENOENT') {
+					cacheRejected = `读缓存失败：${String(e?.message ?? e)}`;
+				}
 			}
 		}
+	} else {
+		hotIndexMemory.delete(placed.dir);
 	}
 	// 漏改兜底：连续增量太多次 ⇒ 这一次忽略缓存、全量重解析 ✓（并如实报出"这次是兜底重扫"）
 	let rescanned = false;
@@ -266,7 +511,21 @@ export async function runShadowIndex(config, {
 	});
 	let released;
 	try {
-		const built = await buildImportGraph({ root: workspaceRoot, maxFiles: limit, project: projectName, now, previous, fullRescan, extract, parser: chosen, ...(scanExtensions ? { extensions: scanExtensions } : {}) });
+		// ⚠ 指纹必须在构图**之前**取：`buildImportGraph` 开头在读任何变动文件前先做并发 `stat` 并算出 `built.diskStamp`
+		//   （若快路径刚算过 `preScanned` 则直接复用那一份，省掉重复遍历 + 重复 stat 的 ~600ms ✓）。
+		const built = await buildImportGraph({
+			root: workspaceRoot,
+			maxFiles: limit,
+			project: projectName,
+			now,
+			previous,
+			fullRescan,
+			extract,
+			parser: chosen,
+			...(scanExtensions ? { extensions: scanExtensions } : {}),
+			...(preScanned ? { preScanned } : {}),
+		});
+		const stampBeforeBuild = diskStamp ?? built.diskStamp;
 		// ★★ 2026-10-21（A 档优化）：**先判"图有没有变"，变了才编码/才写盘** ⇒ 每次空跑省掉 ~4.7s 的 gzip ✓
 		//   判据 = **内容指纹**（文件内容 hash 的聚合 + 解析档 + 配方版本 + 节点/边计数 ⇒ 图由它们完全决定 ✓）。
 		//   ⚠ 配方版本（`GRAPH_RECIPE_VERSION`）必须随"提取/构图语义"变化而 +1 —— 否则"代码变了但文件没变"
@@ -326,6 +585,8 @@ export async function runShadowIndex(config, {
 				//   （指纹相同 ⇒ 图必然相同；配方版本一变 ⇒ 指纹必变 ⇒ 强制重写 ✓）。
 				graphFingerprint: fingerprint,
 				graphRecipe: GRAPH_RECIPE_VERSION,
+				// ★ 2026-11-29：构图前的磁盘指纹（保鲜快路径的判据）。缓存写失败的那轮不记 ⇒ 下轮必走完整路径 ✓
+				...(stampBeforeBuild ? { diskStamp: stampBeforeBuild } : {}),
 				// ★ 2026-10-21（增量图设计的阶段 0）：把"这次**内容有没有变**"记进 meta/history
 				//   ⇒ 度量脚本能把"空跑耗时"与"有变更耗时"**分开**统计（混在一起看不出优化落在哪 ✓）。
 				graphChanged: graphUnchanged !== true,
@@ -333,7 +594,9 @@ export async function runShadowIndex(config, {
 				//   （`cacheUnchanged` 在 meta 写入**之后**才确定 ⇒ 不能在这里引用它 ✗，它仍在工具返回值里 ✓）
 				encodeSkipped: encodeSkipped === true,
 				// 图文件大小（用来判"盘上那份有没有被动过" ⇒ 被动过就重写 ✓）
-				...(written?.graphBytes !== undefined ? { graphBytes: written.graphBytes } : {}),
+				// ★ 2026-11-29：跳过编码的那轮也要记（取盘上实际大小）—— 以前只在真写盘时记，下一轮"编码省了"
+				//   就把它丢掉 ⇒ 之后的大小校验永远是 undefined、等于没校验 ✗。
+				...((written?.graphBytes ?? graphStat?.size) !== undefined ? { graphBytes: written?.graphBytes ?? graphStat?.size } : {}),
 			});
 		} catch (error) {
 			metaWarning = `档位记录没写成（不影响产物，但以后查不到这份图是哪一档建的）：${String(error?.message ?? error)}`;
@@ -349,20 +612,71 @@ export async function runShadowIndex(config, {
 		let cacheBytes;
 		let cacheWarning;
 		let cacheUnchanged = false;
+		let cacheDeferred = false;
 		try {
 			const cachePath = cachePathOf(placed.dir);
-			let cacheExists = false;
-			try { await stat(cachePath); cacheExists = true; } catch { cacheExists = false; }
+			const existingCacheStat = await stat(cachePath).catch(() => undefined);
+			const cacheExists = !!existingCacheStat;
+			const prevUnpersisted = hotEntry?.unpersistedRuns ?? 0;
 			if (graphUnchanged === true && cacheExists) {
 				cacheUnchanged = true;
-				cacheBytes = (await stat(cachePath)).size;
+				cacheBytes = existingCacheStat.size;
+				hotIndexMemory.set(placed.dir, {
+					root: workspaceRoot,
+					parser: chosen,
+					built,
+					unpersistedRuns: prevUnpersisted,
+					cacheSize: existingCacheStat.size,
+					cacheMtimeMs: existingCacheStat.mtimeMs,
+					savedAt: now,
+				});
+			} else if (skipIfUnchanged === true
+				&& built.stats?.partialRebuild === true
+				&& cacheExists
+				&& prevUnpersisted + 1 < INDEX_CACHE_DEFER_MAX_RUNS) {
+				// ★ 2026-11-29（方案 1）：保鲜局部构图时，图谱与 meta 已原子落盘（读侧立即可见 ✓），
+				//   198MB 的增量缓存暂缓写盘（攒满 `INDEX_CACHE_DEFER_MAX_RUNS` 次或 Worker 空闲退出前再写），省掉 ~1s I/O ✓。
+				cacheDeferred = true;
+				cacheBytes = existingCacheStat.size;
+				hotIndexMemory.set(placed.dir, {
+					root: workspaceRoot,
+					parser: chosen,
+					built,
+					unpersistedRuns: prevUnpersisted + 1,
+					cacheSize: existingCacheStat.size,
+					cacheMtimeMs: existingCacheStat.mtimeMs,
+					savedAt: now,
+				});
 			} else {
 				const payload = JSON.stringify(serializeCache(built, { savedAt: now }));
 				await writeFile(cachePath, payload);
 				cacheBytes = Buffer.byteLength(payload, 'utf8');
+				const newStat = await stat(cachePath).catch(() => undefined);
+				if (newStat) {
+					hotIndexMemory.set(placed.dir, {
+						root: workspaceRoot,
+						parser: chosen,
+						built,
+						unpersistedRuns: 0,
+						cacheSize: newStat.size,
+						cacheMtimeMs: newStat.mtimeMs,
+						savedAt: now,
+					});
+				}
 			}
 		} catch (e) {
+			hotIndexMemory.delete(placed.dir);
 			cacheWarning = `增量缓存没写成（不影响产物）：${String(e?.message ?? e)}`;
+			// 缓存与图不同步 ⇒ 撤掉磁盘指纹，下一轮不许走快路径（宁可多跑一轮完整的）
+			if (stampBeforeBuild) {
+				await readIndexMeta(placed.dir).then(async meta => {
+					if (!meta?.present || meta.diskStamp === undefined) { return; }
+					const { present: _present, diskStamp: _stamp, ...rest } = meta;
+					const tempPath = `${indexMetaPathOf(placed.dir)}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+					await writeFile(tempPath, `${JSON.stringify(rest, null, 1)}\n`, 'utf8');
+					await rename(tempPath, indexMetaPathOf(placed.dir));
+				}).catch(() => { /* 撤不掉：快路径还要求缓存文件存在，最坏是少跑一轮 */ });
+			}
 		}
 		return {
 			ok: true,
@@ -388,6 +702,7 @@ export async function runShadowIndex(config, {
 			...(encodeSkipped ? { encodeSkipped: true, graphFingerprint: fingerprint } : {}),
 			// ★ 2026-10-21：图没变 ⇒ 缓存也没重写（省掉 135MB 的写盘 ✓；"省了一次写盘"是要被看见的事实 ✓）
 			...(cacheUnchanged ? { cacheUnchanged: true } : {}),
+			...(cacheDeferred ? { cacheDeferred: true } : {}),
 			...(cacheBytes !== undefined ? { cacheBytes } : {}),
 			...(cacheRejected ? { cacheRejected } : {}),
 			...(cacheWarning ? { cacheWarning } : {}),
@@ -399,8 +714,8 @@ export async function runShadowIndex(config, {
 			ms: Date.now() - started,
 		};
 	} finally {
-		// 解析线程用完就收（`worker_threads` 不会跟着函数返回消失 ✗；Host 里长跑的进程尤其要收 ✓）
-		if (pool) {
+		// 解析线程用完就收（`worker_threads` 不会跟着函数返回消失 ✗；长驻索引线程里的共享池随线程退出时统一收 ✓）
+		if (pool && poolOwned) {
 			await pool.dispose().catch(() => { /* 收线程失败不值得把一次成功的索引说成失败 ✓ */ });
 		}
 		// 心跳**先停**再放锁（否则可能出现"锁已删、心跳又把它按 token 写回"? 不会 —— 心跳只刷 mtime ✓；

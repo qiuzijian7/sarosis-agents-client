@@ -297,9 +297,9 @@ suite('dsh preset plane（R13 ①：我们的 preset 生成物）', () => {
 		assert.match(src, /function createRegistrar\(/, '缺少跨 apply 的注册属主工厂');
 		assert.match(src, /const state = createState\(existingAgentsSvc\?\.registrar\);/, '第二次 apply 必须复用既有服务的 registrar');
 		assert.match(src, /registrar: state\.registrar,/, 'vssarosAgents 服务必须把 registrar 暴露给后续 plane');
-		const quickAt = src.indexOf('const sourceSig = await quickScanSignatureOf(config);');
-		const scanAt = src.indexOf('const scan = await scanAgentsFromConfig(config, undefined);');
-		assert.ok(quickAt > 0 && scanAt > quickAt, '廉价稳定签名必须在全量扫描之前计算');
+		const quickAt = src.indexOf("const sourceSig = await measure('source-signature', () => quickScanSignatureOf(config));");
+		const scanAt = src.indexOf("const scan = await measure('agent-scan', () => scanAgentsFromConfig(config, undefined));");
+		assert.ok(quickAt > 0 && scanAt > quickAt, '廉价稳定签名必须在全量扫描之前计算，外层计时不改变顺序');
 		assert.match(src, /r\.sourceSig === sourceSig && cache && state\.registered\.size > 0/, '必须有前置稳定签名短路');
 		assert.match(src, /mark\('跳过（扫描签名未变）'\)/, '签名未变时必须明确记录跳过');
 		assert.match(src, /r\.cache = \{/, '成功轮必须缓存 scan/diagnostics/roster');
@@ -307,7 +307,12 @@ suite('dsh preset plane（R13 ①：我们的 preset 生成物）', () => {
 		assert.ok(!/registeredKeys|eagerKeys\s*\?\s*\[|lazyFilled:/.test(src.slice(src.indexOf('const signature = sourceSig'), src.indexOf('const gate ='))),
 			'稳定签名不许再包含 registeredKeys / eagerKeys / lazyFilled 等运行期输出态');
 		assert.match(src, /const SYNC_DEBOUNCE_MS = 100;/, '页面/后台同步必须走有界 trailing debounce');
-		assert.match(src, /syncSerial\(state, state\.presets, config, \{ force: true \}\)/, 'lazy 补齐必须 force 绕过缓存');
+		assert.match(src, /syncSerial\(state, state\.presets, config, \{ force: true, reason \}\)/, 'lazy 补齐必须 force 绕过缓存并保留触发来源');
+		assert.match(src, /phase === 'phase2\/fill' \? Math\.min\(3, work\.length\) : 1/, '只有后台 fill 可有界并发，启动两阶段仍串行');
+		assert.match(src, /await Promise\.all\(Array\.from\(\{ length: concurrency \}, worker\)\)/, '并发必须等全部完成再算同步结束');
+		assert.match(src, /for \(const findings of ordered\)/, '诊断必须按原顺序归并，不能按完成顺序');
+		assert.match(src, /state\.registrar\.pendingBootSync = reason/, 'appReady 前的页面请求只能排队，不能启动 CPU 密集补齐');
+		assert.match(src, /flushPendingBootSync\(\)/, 'boot 完成后必须兑现排队的首轮补齐');
 		assert.ok(!/await syncPresets\(state, state\.presets, config\)/.test(src),
 			'写操作后不许再裸调 syncPresets（会绕过 syncing 去重，起并发全量注册）');
 		assert.match(src, /await syncSerial\(state, state\.presets, config\)/, '写操作后的刷新必须走串行同步');

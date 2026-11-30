@@ -77,33 +77,377 @@ export function validateGraph(raw) {
 	};
 }
 
+// ── ★ 2026-11-29：突破 V8 512MB 单字符串上限的分片 Buffer 图 JSON 解析器 ──────────────────
+//   背景：本仓 2 万文件真解析产出的图解压后达 **515.48 MB**，距离 V8 单字符串硬上限
+//   （`kMaxLength = 536,870,888`）仅差 4%，且主线程单次 `JSON.parse` 同步卡死 3.3s。
+//   ⇒ 对 `nodes` / `edges` / `fileHashes` 三个顶层数组直接在 UTF-8 `Buffer` 上按 ~2MB 切片解析，
+//     异步版每 `yieldEveryMs` 让出一次事件循环（Host 主线程单次阻塞从 3.3s 降到 ~40ms ✓）。
+function isJsonWsByte(b) {
+	return b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d;
+}
+
+function skipJsonValueBytes(buf, start) {
+	const n = buf.length;
+	let i = start;
+	while (i < n && isJsonWsByte(buf[i])) { i++; }
+	if (i >= n) { return i; }
+	const c = buf[i];
+	if (c === 0x22 /* " */) {
+		i++;
+		while (i < n) {
+			const ch = buf[i];
+			if (ch === 0x5c /* \ */) { i += 2; continue; }
+			if (ch === 0x22 /* " */) { return i + 1; }
+			i++;
+		}
+		return i;
+	}
+	if (c === 0x7b /* { */ || c === 0x5b /* [ */) {
+		const close = c === 0x7b ? 0x7d : 0x5d;
+		let depth = 0;
+		let inStr = false;
+		let esc = false;
+		for (; i < n; i++) {
+			const ch = buf[i];
+			if (inStr) {
+				if (esc) { esc = false; }
+				else if (ch === 0x5c /* \ */) { esc = true; }
+				else if (ch === 0x22 /* " */) { inStr = false; }
+				continue;
+			}
+			if (ch === 0x22 /* " */) { inStr = true; }
+			else if (ch === c) { depth++; }
+			else if (ch === close) {
+				depth--;
+				if (depth === 0) { return i + 1; }
+			}
+		}
+		return i;
+	}
+	while (i < n) {
+		const ch = buf[i];
+		if (ch === 0x2c || ch === 0x7d || ch === 0x5d || isJsonWsByte(ch)) { break; }
+		i++;
+	}
+	return i;
+}
+
+/** 同步分片解析图谱 UTF-8 Buffer（支持超过 512MB 的图谱 Buffer，不触发 ERR_STRING_TOO_LONG ✓）。 */
+export function parseGraphBufferSync(buf) {
+	if (!Buffer.isBuffer(buf)) {
+		buf = Buffer.from(buf);
+	}
+	if (buf.length <= 64 * 1024 * 1024) {
+		return JSON.parse(buf.toString('utf8'));
+	}
+	const n = buf.length;
+	let i = 0;
+	while (i < n && isJsonWsByte(buf[i])) { i++; }
+	if (i >= n || buf[i] !== 0x7b /* { */) {
+		return JSON.parse(buf.subarray(0, Math.min(n, 4096)).toString('utf8'));
+	}
+	i++;
+	const out = {};
+	const BATCH_BYTES = 4 * 1024 * 1024;
+	while (i < n) {
+		while (i < n && (isJsonWsByte(buf[i]) || buf[i] === 0x2c /* , */)) { i++; }
+		if (i >= n || buf[i] === 0x7d /* } */) { i++; break; }
+		const keyEnd = skipJsonValueBytes(buf, i);
+		const key = JSON.parse(buf.toString('utf8', i, keyEnd));
+		i = keyEnd;
+		while (i < n && (isJsonWsByte(buf[i]) || buf[i] === 0x3a /* : */)) { i++; }
+		while (i < n && isJsonWsByte(buf[i])) { i++; }
+		if ((key === 'nodes' || key === 'edges' || key === 'fileHashes') && buf[i] === 0x5b /* [ */) {
+			const arr = [];
+			out[key] = arr;
+			i++;
+			while (i < n && isJsonWsByte(buf[i])) { i++; }
+			if (i < n && buf[i] === 0x5d /* ] */) { i++; continue; }
+			let batchStart = i;
+			let lastElemEnd = i;
+			let depth = 0;
+			let inStr = false;
+			let esc = false;
+			for (; i < n; i++) {
+				const ch = buf[i];
+				if (inStr) {
+					if (esc) { esc = false; }
+					else if (ch === 0x5c) { esc = true; }
+					else if (ch === 0x22) { inStr = false; }
+					continue;
+				}
+				if (ch === 0x22) { inStr = true; continue; }
+				if (ch === 0x7b || ch === 0x5b) { depth++; continue; }
+				if (ch === 0x7d || ch === 0x5d) {
+					if (depth === 0 && ch === 0x5d /* ] */) {
+						if (lastElemEnd > batchStart) {
+							const items = JSON.parse(`[${buf.toString('utf8', batchStart, lastElemEnd)}]`);
+							for (let m = 0; m < items.length; m++) { arr.push(items[m]); }
+						}
+						i++;
+						break;
+					}
+					depth--;
+					if (depth === 0) {
+						lastElemEnd = i + 1;
+						if (lastElemEnd - batchStart >= BATCH_BYTES) {
+							const items = JSON.parse(`[${buf.toString('utf8', batchStart, lastElemEnd)}]`);
+							for (let m = 0; m < items.length; m++) { arr.push(items[m]); }
+							let j = i + 1;
+							while (j < n && (isJsonWsByte(buf[j]) || buf[j] === 0x2c)) { j++; }
+							if (j < n && buf[j] === 0x5d) {
+								i = j + 1;
+								batchStart = i;
+								lastElemEnd = i;
+								break;
+							}
+							batchStart = j;
+							lastElemEnd = j;
+							i = j - 1;
+						}
+					}
+				}
+			}
+			continue;
+		}
+		const valEnd = skipJsonValueBytes(buf, i);
+		out[key] = JSON.parse(buf.toString('utf8', i, valEnd));
+		i = valEnd;
+	}
+	return out;
+}
+
+/** 异步分片解析图谱 UTF-8 Buffer（每 `yieldEveryMs` 让出事件循环，避免 515MB 图谱卡住 Host 主线程 ✓）。 */
+export async function parseGraphBufferAsync(buf, { batchBytes = 2 * 1024 * 1024, yieldEveryMs = 10 } = {}) {
+	if (!Buffer.isBuffer(buf)) {
+		buf = Buffer.from(buf);
+	}
+	if (buf.length <= Math.min(2 * 1024 * 1024, batchBytes)) {
+		return JSON.parse(buf.toString('utf8'));
+	}
+	const n = buf.length;
+	let i = 0;
+	while (i < n && isJsonWsByte(buf[i])) { i++; }
+	if (i >= n || buf[i] !== 0x7b /* { */) {
+		return JSON.parse(buf.subarray(0, Math.min(n, 4096)).toString('utf8'));
+	}
+	i++;
+	const out = {};
+	let lastYield = Date.now();
+	while (i < n) {
+		while (i < n && (isJsonWsByte(buf[i]) || buf[i] === 0x2c /* , */)) { i++; }
+		if (i >= n || buf[i] === 0x7d /* } */) { i++; break; }
+		const keyEnd = skipJsonValueBytes(buf, i);
+		const key = JSON.parse(buf.toString('utf8', i, keyEnd));
+		i = keyEnd;
+		while (i < n && (isJsonWsByte(buf[i]) || buf[i] === 0x3a /* : */)) { i++; }
+		while (i < n && isJsonWsByte(buf[i])) { i++; }
+		if ((key === 'nodes' || key === 'edges' || key === 'fileHashes') && buf[i] === 0x5b /* [ */) {
+			const arr = [];
+			out[key] = arr;
+			i++;
+			while (i < n && isJsonWsByte(buf[i])) { i++; }
+			if (i < n && buf[i] === 0x5d /* ] */) { i++; continue; }
+			let batchStart = i;
+			let lastElemEnd = i;
+			let depth = 0;
+			let inStr = false;
+			let esc = false;
+			for (; i < n; i++) {
+				const ch = buf[i];
+				if (inStr) {
+					if (esc) { esc = false; }
+					else if (ch === 0x5c) { esc = true; }
+					else if (ch === 0x22) { inStr = false; }
+					continue;
+				}
+				if (ch === 0x22) { inStr = true; continue; }
+				if (ch === 0x7b || ch === 0x5b) { depth++; continue; }
+				if (ch === 0x7d || ch === 0x5d) {
+					if (depth === 0 && ch === 0x5d /* ] */) {
+						if (lastElemEnd > batchStart) {
+							const items = JSON.parse(`[${buf.toString('utf8', batchStart, lastElemEnd)}]`);
+							for (let m = 0; m < items.length; m++) { arr.push(items[m]); }
+						}
+						i++;
+						break;
+					}
+					depth--;
+					if (depth === 0) {
+						lastElemEnd = i + 1;
+						if (lastElemEnd - batchStart >= batchBytes) {
+							const items = JSON.parse(`[${buf.toString('utf8', batchStart, lastElemEnd)}]`);
+							for (let m = 0; m < items.length; m++) { arr.push(items[m]); }
+							if (Date.now() - lastYield >= yieldEveryMs) {
+								await new Promise(resolve => setImmediate(resolve));
+								lastYield = Date.now();
+							}
+							let j = i + 1;
+							while (j < n && (isJsonWsByte(buf[j]) || buf[j] === 0x2c)) { j++; }
+							if (j < n && buf[j] === 0x5d) {
+								i = j + 1;
+								batchStart = i;
+								lastElemEnd = i;
+								break;
+							}
+							batchStart = j;
+							lastElemEnd = j;
+							i = j - 1;
+						}
+					}
+				}
+			}
+			continue;
+		}
+		const valEnd = skipJsonValueBytes(buf, i);
+		out[key] = JSON.parse(buf.toString('utf8', i, valEnd));
+		i = valEnd;
+	}
+	return out;
+}
+
+// ── ★ 2026-11-29：只读查询索引（WeakMap 随 graph 生命周期自动回收，单次查询 365–754ms → <2ms ✓）──
+const graphReadIndexCache = new WeakMap();
+
+function getGraphReadIndex(graph) {
+	if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+		return null;
+	}
+	const nodesLen = graph.nodes.length;
+	const edgesLen = graph.edges.length;
+	let idx = graphReadIndexCache.get(graph);
+	if (idx && idx.nodesLen === nodesLen && idx.edgesLen === edgesLen) {
+		return idx;
+	}
+	idx = {
+		nodesLen,
+		edgesLen,
+		byId: null,
+		byFile: null,
+		byNormFile: null,
+		byQualified: null,
+		byName: null,
+		edgeIndex: null,
+		adjByTypeKey: new Map(),
+		summary: null,
+	};
+	graphReadIndexCache.set(graph, idx);
+	return idx;
+}
+
+function ensureNodeReadIndex(graph) {
+	const idx = getGraphReadIndex(graph);
+	if (!idx) { return null; }
+	if (idx.byId) { return idx; }
+	const byId = new Map();
+	const byFile = new Map();
+	const byNormFile = new Map();
+	const byQualified = new Map();
+	const byLeafSuffix = new Map();
+	const byName = new Map();
+	for (const node of graph.nodes) {
+		if (!node) { continue; }
+		byId.set(node.id, node);
+		if (typeof node.filePath === 'string' && node.filePath) {
+			let list = byFile.get(node.filePath);
+			if (!list) { list = []; byFile.set(node.filePath, list); }
+			list.push(node);
+			const norm = node.filePath.replace(/\\/g, '/');
+			let normList = byNormFile.get(norm);
+			if (!normList) { normList = []; byNormFile.set(norm, normList); }
+			normList.push(node);
+		}
+		if (typeof node.qualifiedName === 'string' && node.qualifiedName) {
+			let qList = byQualified.get(node.qualifiedName);
+			if (!qList) { qList = []; byQualified.set(node.qualifiedName, qList); }
+			qList.push(node);
+			const sepIdx = node.qualifiedName.lastIndexOf('::');
+			if (sepIdx >= 0) {
+				const leaf = node.qualifiedName.slice(sepIdx + 2);
+				let lList = byLeafSuffix.get(leaf);
+				if (!lList) { lList = []; byLeafSuffix.set(leaf, lList); }
+				lList.push(node);
+			}
+		}
+		if (typeof node.name === 'string' && node.name) {
+			let nList = byName.get(node.name);
+			if (!nList) { nList = []; byName.set(node.name, nList); }
+			nList.push(node);
+		}
+	}
+	idx.byId = byId;
+	idx.byFile = byFile;
+	idx.byNormFile = byNormFile;
+	idx.byQualified = byQualified;
+	idx.byLeafSuffix = byLeafSuffix;
+	idx.byName = byName;
+	return idx;
+}
+
+function ensureEdgeReadIndex(graph) {
+	const idx = ensureNodeReadIndex(graph);
+	if (!idx) { return null; }
+	if (idx.edgeIndex) { return idx; }
+	const outByNode = new Map();
+	const inByNode = new Map();
+	const availableTypes = new Set();
+	const edgesByType = new Map();
+	const edges = graph.edges;
+	for (let order = 0; order < edges.length; order++) {
+		const edge = edges[order];
+		if (!edge) { continue; }
+		const t = String(edge.type);
+		availableTypes.add(t);
+		let tList = edgesByType.get(t);
+		if (!tList) { tList = []; edgesByType.set(t, tList); }
+		tList.push(edge);
+
+		let oList = outByNode.get(edge.sourceId);
+		if (!oList) { oList = []; outByNode.set(edge.sourceId, oList); }
+		oList.push({ edge, order });
+
+		if (edge.targetId !== edge.sourceId) {
+			let iList = inByNode.get(edge.targetId);
+			if (!iList) { iList = []; inByNode.set(edge.targetId, iList); }
+			iList.push({ edge, order });
+		} else {
+			// 自环边在入边表里同样登记（与原全表遍历既进 out 又进 inEdges 的语义一致 ✓）
+			let iList = inByNode.get(edge.targetId);
+			if (!iList) { iList = []; inByNode.set(edge.targetId, iList); }
+			iList.push({ edge, order });
+		}
+	}
+	idx.edgeIndex = { outByNode, inByNode, availableTypes, edgesByType };
+	return idx;
+}
+
 /** 概览（纯计算；调用方决定要不要为它解压）。 */
 export function summarizeGraph(graph) {
+	const idx = getGraphReadIndex(graph);
+	if (idx?.summary) {
+		return idx.summary;
+	}
 	const labels = new Map();
+	const files = new Set();
+	const communities = new Set();
 	for (const node of graph.nodes) {
 		const key = typeof node?.label === 'string' ? node.label : '(未声明 label)';
 		labels.set(key, (labels.get(key) ?? 0) + 1);
+		if (typeof node?.filePath === 'string' && node.filePath) {
+			files.add(node.filePath);
+		}
+		if (node?.community !== undefined && node.community !== null) {
+			communities.add(node.community);
+		}
 	}
 	const edgeTypes = new Map();
 	for (const edge of graph.edges) {
 		const key = typeof edge?.type === 'string' ? edge.type : '(未声明 type)';
 		edgeTypes.set(key, (edgeTypes.get(key) ?? 0) + 1);
 	}
-	const files = new Set();
-	for (const node of graph.nodes) {
-		if (typeof node?.filePath === 'string' && node.filePath) {
-			files.add(node.filePath);
-		}
-	}
-	const communities = new Set();
-	for (const node of graph.nodes) {
-		if (node?.community !== undefined && node.community !== null) {
-			communities.add(node.community);
-		}
-	}
 	const top = (map, limit = 12) => [...map.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).slice(0, limit)
 		.map(([name, count]) => ({ name, count }));
-	return {
+	const summary = {
 		nodes: graph.nodes.length,
 		edges: graph.edges.length,
 		files: files.size,
@@ -112,6 +456,8 @@ export function summarizeGraph(graph) {
 		labels: top(labels),
 		edgeTypes: top(edgeTypes),
 	};
+	if (idx) { idx.summary = summary; }
+	return summary;
 }
 
 /**
@@ -426,6 +772,35 @@ export function architectureOf(graph, { scopePath = '', aspects = ARCHITECTURE_A
  * @returns `{ out, inn, used, available }`；`used` 为空 ⇒ 调用方应抛"边类型不存在并列可用"（见 `traceFrom` ✓）
  */
 export function indexAdjacency(graph, edgeTypes) {
+	const idx = ensureEdgeReadIndex(graph);
+	if (idx?.edgeIndex) {
+		const available = idx.edgeIndex.availableTypes;
+		const wanted = (Array.isArray(edgeTypes) ? edgeTypes : []).map(type => String(type)).filter(Boolean);
+		const used = wanted.filter(type => available.has(type));
+		if (!used.length) {
+			return { out: new Map(), inn: new Map(), used, available };
+		}
+		const cacheKey = [...new Set(used)].sort().join('\0');
+		let cached = idx.adjByTypeKey.get(cacheKey);
+		if (!cached) {
+			const out = new Map();
+			const inn = new Map();
+			for (const t of new Set(used)) {
+				for (const edge of idx.edgeIndex.edgesByType.get(t) ?? []) {
+					if (edge?.sourceId === edge?.targetId) { continue; }
+					let oSet = out.get(edge.sourceId);
+					if (!oSet) { oSet = new Set(); out.set(edge.sourceId, oSet); }
+					oSet.add(edge.targetId);
+					let iSet = inn.get(edge.targetId);
+					if (!iSet) { iSet = new Set(); inn.set(edge.targetId, iSet); }
+					iSet.add(edge.sourceId);
+				}
+			}
+			cached = { out, inn };
+			idx.adjByTypeKey.set(cacheKey, cached);
+		}
+		return { out: cached.out, inn: cached.inn, used, available };
+	}
 	const available = new Set(graph.edges.map(edge => String(edge?.type)));
 	const wanted = (Array.isArray(edgeTypes) ? edgeTypes : []).map(type => String(type)).filter(Boolean);
 	const used = wanted.filter(type => available.has(type));
@@ -435,9 +810,6 @@ export function indexAdjacency(graph, edgeTypes) {
 	const usedSet = new Set(used);
 	for (const edge of graph.edges) {
 		if (!usedSet.has(String(edge?.type))) { continue; }
-		// 自环（真图里有 `console → console` ✓）：**visited 其实已经挡得住** ✓ ⇒ 这行是**显式表达意图** ✓
-		//（不写它结果一样 ✓；写它是因为以后有人改 visited 逻辑时，自环不该悄悄混进来 ✓ —— 但我**不**声称
-		// 它"省了深度预算"✗：那话在带 visited 的 BFS 里不成立 ✓，注释也得说实话 ✓）。
 		if (edge?.sourceId === edge?.targetId) { continue; }
 		if (!out.has(edge.sourceId)) { out.set(edge.sourceId, new Set()); }
 		out.get(edge.sourceId).add(edge.targetId);
@@ -456,7 +828,7 @@ export function indexAdjacency(graph, edgeTypes) {
  */
 export function impactOf(graph, seedIds, { edgeTypes = ['CALLS'], depth = 5, maxNodes = 300 } = {}) {
 	const { inn, used, available } = indexAdjacency(graph, edgeTypes);
-	const byId = new Map(graph.nodes.map(node => [node.id, node]));
+	const byId = ensureNodeReadIndex(graph)?.byId ?? new Map(graph.nodes.map(node => [node.id, node]));
 	const seeds = [...new Set(seedIds)];
 	const seedSet = new Set(seeds);
 	const maxD = Math.max(1, Math.min(20, Math.floor(depth) || 5));
@@ -534,13 +906,16 @@ export function normalizeScope(value) {
  * 悄悄丢掉会让影响面**凭空变小**（看起来"影响很小"，其实是我们没看见 ✗）。
  */
 export function mapFilesToNodes(graph, files) {
-	const byPath = new Map();
-	for (const node of graph.nodes) {
-		const path = typeof node?.filePath === 'string' ? node.filePath.replace(/\\/g, '/') : '';
-		if (!path) { continue; }
-		if (!byPath.has(path)) { byPath.set(path, []); }
-		byPath.get(path).push(node);
-	}
+	const byPath = ensureNodeReadIndex(graph)?.byNormFile ?? (() => {
+		const m = new Map();
+		for (const node of graph.nodes) {
+			const path = typeof node?.filePath === 'string' ? node.filePath.replace(/\\/g, '/') : '';
+			if (!path) { continue; }
+			if (!m.has(path)) { m.set(path, []); }
+			m.get(path).push(node);
+		}
+		return m;
+	})();
 	const hit = [];
 	const missed = [];
 	for (const file of files) {
@@ -585,7 +960,7 @@ export function traceFrom(graph, {
 		const wanted = (Array.isArray(edgeTypes) ? edgeTypes : []).map(type => String(type)).filter(Boolean);
 		return { error: `图里没有这些边类型：${wanted.join(', ') || '(空)'} ⇒ 这个图里**实际可用**的是：${[...available].join(', ') || '(一个都没有)'} ✓（别猜边类型 ✗）` };
 	}
-	const byId = new Map(graph.nodes.map(node => [node.id, node]));
+	const byId = ensureNodeReadIndex(graph)?.byId ?? new Map(graph.nodes.map(node => [node.id, node]));
 	const describe = (id, depth, dir, via) => ({
 		id, depth, direction: dir, via,
 		label: byId.get(id)?.label,
@@ -802,17 +1177,25 @@ export function searchNodes(graph, { query = '', label = '', filePath = '', limi
 export function resolveSymbol(graph, { qualifiedName = '' } = {}) {
 	const wanted = String(qualifiedName ?? '').trim();
 	if (!wanted) { return { error: '需要 qualifiedName（例如 `src/foo.ts::bar`，也可以只给 `bar` 或 `Foo::bar`）✗' }; }
+	const idx = ensureNodeReadIndex(graph);
 	const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-	const byQualified = nodes.filter(node => node?.qualifiedName === wanted);
+	const byQualified = idx ? (idx.byQualified.get(wanted) ?? []) : nodes.filter(node => node?.qualifiedName === wanted);
 	if (byQualified.length === 1) { return { node: byQualified[0] }; }
-	const suffix = `::${wanted.split('::').pop()}`;
-	const byLeaf = nodes.filter(node => typeof node?.qualifiedName === 'string'
-		&& node.qualifiedName.endsWith(suffix)
-		&& (wanted.includes('::') ? node.qualifiedName.includes(wanted) : true));
+	const leafName = wanted.split('::').pop();
+	const suffix = `::${leafName}`;
+	const byLeaf = idx?.byLeafSuffix
+		? (wanted.includes('::')
+			? (idx.byLeafSuffix.get(leafName) ?? []).filter(node => node.qualifiedName.includes(wanted))
+			: (idx.byLeafSuffix.get(leafName) ?? []))
+		: nodes.filter(node => typeof node?.qualifiedName === 'string'
+			&& node.qualifiedName.endsWith(suffix)
+			&& (wanted.includes('::') ? node.qualifiedName.includes(wanted) : true));
 	if (byLeaf.length === 1) { return { node: byLeaf[0] }; }
-	const byName = nodes.filter(node => node?.name === wanted);
+	const byName = idx ? (idx.byName.get(wanted) ?? []) : nodes.filter(node => node?.name === wanted);
 	if (byName.length === 1) { return { node: byName[0] }; }
-	const loose = nodes.filter(node => typeof node?.name === 'string' && node.name.includes(wanted));
+	const loose = (byQualified.length || byLeaf.length || byName.length)
+		? []
+		: nodes.filter(node => typeof node?.name === 'string' && node.name.includes(wanted));
 	if (loose.length === 1) { return { node: loose[0] }; }
 	const pool = (byQualified.length ? byQualified : byLeaf.length ? byLeaf : byName.length ? byName : loose);
 	if (!pool.length) { return { error: `图谱里没有匹配「${wanted}」的符号（先用 codebase_search 按名字找 ✓；不要猜它的位置 ✗）` }; }
@@ -859,10 +1242,8 @@ export function topNodes(graph, { by = 'inDegree', label = '', limit = 20 } = {}
  * 只算**两端都存在**的边；指不到的边计入 `dangling`（不静默丢数据）。
  */
 export function dependenciesOf(graph, { nodeId, filePath, limit = 50 } = {}) {
-	const byId = new Map();
-	for (const node of graph.nodes) {
-		byId.set(node.id, node);
-	}
+	const idx = ensureEdgeReadIndex(graph);
+	const byId = idx?.byId ?? new Map(graph.nodes.map(node => [node.id, node]));
 	let targets;
 	if (nodeId !== undefined) {
 		const node = byId.get(nodeId);
@@ -871,7 +1252,7 @@ export function dependenciesOf(graph, { nodeId, filePath, limit = 50 } = {}) {
 		}
 		targets = [node];
 	} else if (filePath) {
-		targets = graph.nodes.filter(node => node?.filePath === filePath);
+		targets = idx?.byFile ? (idx.byFile.get(filePath) ?? []) : graph.nodes.filter(node => node?.filePath === filePath);
 		if (!targets.length) {
 			return { error: `图里没有 filePath=${filePath} 的节点` };
 		}
@@ -882,23 +1263,63 @@ export function dependenciesOf(graph, { nodeId, filePath, limit = 50 } = {}) {
 	const out = [];
 	const inEdges = [];
 	let dangling = 0;
-	for (const edge of graph.edges) {
-		if (!edge) {
-			continue;
-		}
-		const from = byId.get(edge.sourceId);
-		const to = byId.get(edge.targetId);
-		if (!from || !to) {
-			if (ids.has(edge.sourceId) || ids.has(edge.targetId)) {
-				dangling++;
+	if (idx?.edgeIndex) {
+		const { outByNode, inByNode } = idx.edgeIndex;
+		// 收集与 targets 相连的全部边（按原 graph.edges 下标 order 去重升序排列 ⇒ 与全表遍历顺序逐一相同 ✓）
+		const seenOrders = new Set();
+		const touched = [];
+		for (const tNode of targets) {
+			for (const item of outByNode.get(tNode.id) ?? []) {
+				if (!seenOrders.has(item.order)) {
+					seenOrders.add(item.order);
+					touched.push(item);
+				}
 			}
-			continue;
+			for (const item of inByNode.get(tNode.id) ?? []) {
+				if (!seenOrders.has(item.order)) {
+					seenOrders.add(item.order);
+					touched.push(item);
+				}
+			}
 		}
-		if (ids.has(edge.sourceId)) {
-			out.push({ type: edge.type, node: to });
+		if (targets.length > 1) {
+			touched.sort((a, b) => a.order - b.order);
 		}
-		if (ids.has(edge.targetId)) {
-			inEdges.push({ type: edge.type, node: from });
+		for (const { edge } of touched) {
+			const from = byId.get(edge.sourceId);
+			const to = byId.get(edge.targetId);
+			if (!from || !to) {
+				if (ids.has(edge.sourceId) || ids.has(edge.targetId)) {
+					dangling++;
+				}
+				continue;
+			}
+			if (ids.has(edge.sourceId)) {
+				out.push({ type: edge.type, node: to });
+			}
+			if (ids.has(edge.targetId)) {
+				inEdges.push({ type: edge.type, node: from });
+			}
+		}
+	} else {
+		for (const edge of graph.edges) {
+			if (!edge) {
+				continue;
+			}
+			const from = byId.get(edge.sourceId);
+			const to = byId.get(edge.targetId);
+			if (!from || !to) {
+				if (ids.has(edge.sourceId) || ids.has(edge.targetId)) {
+					dangling++;
+				}
+				continue;
+			}
+			if (ids.has(edge.sourceId)) {
+				out.push({ type: edge.type, node: to });
+			}
+			if (ids.has(edge.targetId)) {
+				inEdges.push({ type: edge.type, node: from });
+			}
 		}
 	}
 	const simplify = entries => entries

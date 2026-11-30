@@ -16,6 +16,7 @@
 
 // 2026-10-28：`dialog` + `ipcMain` + `BrowserWindow`（值）—— 页面「本地载入文件夹」需要原生目录选择器
 import { session as electronSession, shell, webContents, WebContentsView, BrowserWindow, dialog, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type Session } from 'electron';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -388,6 +389,10 @@ interface IViewSlot {
 	 * 这三个点能一次拆开：did-start-loading（导航真的开始）/ dom-ready / did-finish-load。
 	 */
 	loadMarks?: Record<string, number>;
+	/** 视图第一次 `setVisible(true)` 的时间（= 用户看到占位撤除）。 */
+	firstShownAt?: number;
+	/** `VSSAROS_PAGE_TRACE=1` 时的页面资源采样定时器（默认 undefined ⇒ 零开销）。 */
+	pageTraceTimer?: ReturnType<typeof setInterval>;
 	/** 「会话已到屏」是否已报过一次（防 15s 一轮的快照把同一条耗时刷屏 ✓）。 */
 	openReported?: boolean;
 	/** `surface=plugin-page` 的插件路由（方案 6.3）；其他 surface 为空。 */
@@ -904,8 +909,12 @@ export class DshViewHost extends Disposable {
 			this._appUpdateSuspended = false;
 			this._authTimer = setInterval(() => void this._refreshAuth(), AUTH_REFRESH_INTERVAL_MS);
 			(this._authTimer as { unref?: () => void } | undefined)?.unref?.();
-			// P0-3：即使早 auth 事件没赶上，也在 setConnection 时先发起交换，_load 复用 in-flight。
-			this.prefetchAuth(connection);
+			// ★ 2026-11-28（真机：桌面首屏 `auth warmup exchange 5091ms / 8055ms` 与页面加载同时发生）：
+			//   根路径视图现在直接用 `authUrl` 导航（官方 Web Server 对 `/?token=…` 原子返回 303 + Set-Cookie），
+			//   ⇒ 这里再把每个分区都 `ses.fetch(authUrl)` 预热一遍**没有收益**，只是和页面主文档/ chunk
+			//   抢同一个 HTTP/1.1 连接池（Chromium 同源上限 6 条），把首屏拖慢。
+			//   仍保留：定时续期（`_refreshAuth`）与 `_load` 里对非根路由的按需 `_ensureAuth`。
+
 		}
 		if (!changed) {
 			return;
@@ -1017,6 +1026,8 @@ export class DshViewHost extends Disposable {
 				sandbox: true,
 				webviewTag: false,
 				spellcheck: false,
+				// ⚠ 2026-11-28：曾试过 `backgroundThrottling: false` 来验证"不可见视图被降频"假设，
+				//   真机 A/B 未支持（did-finish-load 反而由 98s 变 108s）⇒ 已回退，不要不加验证地重加。
 				preload: this._preloadPath,
 				additionalArguments: [`${DSH_PAGE_SURFACE_ARG}${surface}`, `${DSH_PAGE_CHAT_ONLY_ARG}${chatOnlyUi ? '1' : '0'}`, `${DSH_PAGE_SESSION_ARG}${sessionId ?? ''}`, `${DSH_PAGE_VIEW_ARG}${viewId}`,
 					// 'workbench'：模块路由只能经参数给页面（视图加载的是 dsh 客户端根路径 `/`）
@@ -1102,6 +1113,11 @@ export class DshViewHost extends Disposable {
 		slot.view.setVisible(visible);
 		if (!visible) {
 			slot.view.setBounds(OFFSCREEN);
+		} else if (!slot.firstShownAt) {
+			// ★ 2026-11-28：用户眼里的"加载界面结束" = 视图第一次显示（贡献侧随即撤占位）。
+			//   与 did-start-loading 等同一基准（相对视图创建），便于拆分是谁在拖。
+			slot.firstShownAt = Date.now();
+			this._logService.info(`[dshHarness] view ${slot.id} first shown @ +${slot.firstShownAt - slot.createdAt}ms（相对视图创建）`);
 		}
 	}
 
@@ -1122,19 +1138,47 @@ export class DshViewHost extends Disposable {
 		}
 		// 选择器来自调用方的常量 ⇒ 只做一次 JSON 转义，不拼进模板做二次求值
 		const script = `!!document.querySelector(${JSON.stringify(selector)})`;
-		const deadline = Date.now() + Math.max(0, timeoutMs);
+		const startedAt = Date.now();
+		const deadline = startedAt + Math.max(0, timeoutMs);
+		// ★ 2026-11-28（真机打点：锚点等待的结束时刻与 did-finish-load 重合到毫秒级 —— 冷启动 5s 预算
+		//   实际挂了约 9s）：`webContents.executeJavaScript` 在主框架加载完之前会**挂起**（Electron 等
+		//   did-stop-loading 才执行）⇒ 换皮锚点再早出现也看不见，占位只能等整页 115 个模块全部加载完。
+		//   `webContents.mainFrame.executeJavaScript`（WebFrameMain）**立即**在当前文档执行 ⇒ 皮肤一生效
+		//   就能看到。只用于**长等待**（≥1s，即桌面换皮锚点）：200/500ms 的短探测（分屏健康巡检、
+		//   诊断探针）依赖"加载中先挂起"的旧语义 —— 改成立即 false 会让重载中的页面被误判失活。
+		const eager = timeoutMs >= 1_000;
+		const query = (): Promise<unknown> => {
+			const frame = eager ? slot.view.webContents.mainFrame : undefined;
+			return frame ? frame.executeJavaScript(script, true) : slot.view.webContents.executeJavaScript(script, true);
+		};
 		for (;;) {
 			try {
-				if (await slot.view.webContents.executeJavaScript(script, true)) {
+				if (await query()) {
+					if (timeoutMs >= 1_000) {
+						this._logService.info(`[dshHarness] view ${slot.id} selector ready @ +${Date.now() - slot.createdAt}ms（等了 ${Date.now() - startedAt}ms）: ${selector.slice(0, 80)}`);
+					}
 					return true;
 				}
 			} catch {
 				// 导航中 / 渲染进程刚重建：这一刻执行不了是正常的，继续轮询
 			}
+			const timedOut = Date.now() >= deadline;
+			if (timedOut && eager) {
+				// 提前探测在预算内没等到 ⇒ 退回旧语义再查**一次**：`webContents.executeJavaScript` 会等主框架
+				// 加载完才执行 ⇒ 最坏情况与改前一致（不早于页面加载完成显示 ⇒ 不会把官方默认样式闪出来）。
+				const late = await slot.view.webContents.executeJavaScript(script, true).catch(() => false);
+				this._logService.info(`[dshHarness] view ${slot.id} selector ${late ? 'ready (after load)' : 'timeout'} @ +${Date.now() - slot.createdAt}ms: ${selector.slice(0, 80)}`);
+				if (late) {
+					return true;
+				}
+			}
 			if (Date.now() >= deadline) {
 				return false;
 			}
-			await new Promise<void>(resolve => setTimeout(resolve, 120));
+			// ★ 2026-11-28（桌面首帧实测：换皮就绪前后差 100ms 量级，而轮询间隔 120ms 会把收益吃掉）：
+			//   前 2 秒加密到 40ms（首帧窗口期），之后回落到 120ms（长时间等待不烧 CPU）。
+			const elapsed = Date.now() - startedAt;
+			await new Promise<void>(resolve => setTimeout(resolve, elapsed < 2_000 ? 40 : 120));
 		}
 	}
 
@@ -1615,6 +1659,7 @@ export class DshViewHost extends Disposable {
 			throw new Error(message);
 		}
 		slot.sessionId = sessionId;
+		this._logService.info(`[dshHarness] view ${slot.id} session rebind @ +${Date.now() - slot.createdAt}ms（相对视图创建）`);
 		if (!slot.view.webContents.isDestroyed()) {
 			slot.view.webContents.send(DSH_PAGE_IPC_REBIND, { sessionId });
 		}
@@ -1888,10 +1933,18 @@ export class DshViewHost extends Disposable {
 			return;
 		}
 		// 401/白屏强制交换；普通导航复用本分区的预热或短期成功证明。
+		// ★ 2026-11-28（真机：Host ready 后 `auth cookie exchange took 4656~5192 ms` 发生在页面导航之前）：
+		//   对于加载根路径 `/` 的主窗口/聊天/工作台视图，官方 Web Server 对 `authUrl`（`/?token=…`）本身就原子
+		//   返回 `303 Location: ./` + `Set-Cookie: dsh-auth-*`。若此时分区尚未完成预热且非 `retriedAuth` 强制刷新，
+		//   不必先阻塞等待一次完整的 `ses.fetch(authUrl)`（会把 `did-start-loading` 白白推迟 ~5s），
+		//   直接用 `authUrl` 发起导航即可一次性完成建连、种 Cookie 与加载首页；已有缓存证明时才走 `_ensureAuth`
+		//   校验 Cookie 并用裸 `origin` 省掉 303。非 `/` 插件子路由仍走 `_ensureAuth` 先种根 Cookie。
 		const viewSession = slot.session ?? this.session;
 		const epoch = this._authWarmup.epoch;
+		const effectiveRoute = slot.surface === 'workbench' ? '/' : (slot.route ?? '/');
+		const mustAwaitExchange = slot.retry.retriedAuth === true || effectiveRoute !== '/' || this._authWarmup.hasValidProof(viewSession, conn);
 		const tAuth = Date.now();
-		const hasAuth = await this._ensureAuth(viewSession, conn, slot.retry.retriedAuth === true);
+		const hasAuth = mustAwaitExchange ? await this._ensureAuth(viewSession, conn, slot.retry.retriedAuth === true) : false;
 		if (!this._authWarmup.isCurrent(conn, epoch) || this._views.get(slot.id) !== slot || slot.view.webContents.isDestroyed()) {
 			return;
 		}
@@ -1903,7 +1956,7 @@ export class DshViewHost extends Disposable {
 			origin: conn.origin,
 			authUrl: conn.authUrl,
 			// 'workbench' 加载 dsh 客户端根路径（模块路由经 preload 参数给页面）⇒ URL 逐字符同官方 Web Client ✓
-			route: slot.surface === 'workbench' ? '/' : (slot.route ?? '/'),
+			route: effectiveRoute,
 			// `retriedAuth` 的链上面已用 fetch 重建过 cookie ⇒ 这里直接按"cookie 是否在"选：在就裸
 			// origin（省一跳重定向），不在（fetch 也失败）才回退带 token 的 authUrl。
 			hasAuth,
@@ -2269,7 +2322,41 @@ export class DshViewHost extends Disposable {
 			slot.loadMarks[name] = ms;
 			this._logService.info(`[dshHarness] view ${slot.id} ${name} @ +${ms}ms（相对视图创建）${extra ?? ''}`);
 		};
-		wc.on('did-start-loading', () => markLoad('did-start-loading'));
+		wc.on('did-start-loading', () => {
+			markLoad('did-start-loading');
+			// ★ 2026-11-28（真机：dom-ready → did-finish-load 稳定 28s，只有两个时间点无法判断"卡在哪"）：
+			//   采样页面自己的资源计时 —— 是"资源逐条很慢"还是"资源都到齐了却不 finish"，一眼可分。
+			//   默认关闭（`VSSAROS_PAGE_TRACE=1` 才跑），只读 performance，不改页面行为。
+			if (process.env['VSSAROS_PAGE_TRACE'] !== '1' || slot.pageTraceTimer) {
+				return;
+			}
+			const startedAt = Date.now();
+			// 同时采主进程事件循环延迟：若峰值到秒级，说明 `did-finish-load` 迟到是**主进程被卡住**
+			// 而不是页面问题（页面侧早已 pending=0 / complete）。
+			const loop = monitorEventLoopDelay({ resolution: 20 });
+			loop.enable();
+			let lastLoopMaxMs = 0;
+			slot.pageTraceTimer = setInterval(() => {
+				lastLoopMaxMs = Math.round(loop.max / 1e6);
+				loop.reset();
+				if (wc.isDestroyed()) {
+					clearInterval(slot.pageTraceTimer);
+					slot.pageTraceTimer = undefined;
+					return;
+				}
+				void wc.executeJavaScript(
+					`(() => { const rs = performance.getEntriesByType('resource'); const pending = rs.filter(e => e.responseEnd === 0).length;
+						const slow = rs.slice().sort((a, b) => b.duration - a.duration).slice(0, 3)
+							.map(e => (e.name.split('/').pop() || e.name).slice(0, 40) + '=' + Math.round(e.duration));
+						return { t: Math.round(performance.now()), ready: document.readyState, total: rs.length, pending, slow }; })()`,
+					true,
+				).then((r: { t: number; ready: string; total: number; pending: number; slow: string[] }) => {
+					this._logService.info(`[dshHarness] page-trace ${slot.id} +${Date.now() - startedAt}ms loopMax=${lastLoopMaxMs}ms page=${r.t}ms ready=${r.ready} res=${r.total} pending=${r.pending} slow=${r.slow.join(' | ')}`);
+				}).catch(() => undefined);
+			}, 3_000);
+			(slot.pageTraceTimer as { unref?: () => void } | undefined)?.unref?.();
+			wc.once('did-finish-load', () => { clearInterval(slot.pageTraceTimer); slot.pageTraceTimer = undefined; });
+		});
 		wc.on('dom-ready', () => markLoad('dom-ready'));
 		wc.on('did-finish-load', () => markLoad('did-finish-load'));
 		wc.on('did-fail-load', (_e: unknown, code: number, desc: string) =>
@@ -2595,7 +2682,8 @@ export class DshViewHost extends Disposable {
 
 		// 页面桥：IPC 作用域限于该视图的 webContents；再校验来自顶层 frame 且 origin 等于当前 Host。
 		wc.ipc.handle(DSH_PAGE_IPC_INVOKE, async (event, raw) => {
-			if (!this._isTrustedSender(event)) {
+			if (!this._isTrustedPageSender(event)) {
+				this._logService.warn(`[dshHarness] view ${slot.id} rejected page command from untrusted sender (origin=${event.senderFrame?.origin ?? 'unknown'})`);
 				throw new Error('vssarosDsh: untrusted sender');
 			}
 			const command = validatePageCommand(raw);
@@ -2614,7 +2702,7 @@ export class DshViewHost extends Disposable {
 			return true;
 		});
 		wc.ipc.on(DSH_PAGE_IPC_KEYDOWN, (event, raw) => {
-			const key = this._isTrustedSender(event) ? validateKeyEvent(raw) : undefined;
+			const key = this._isTrustedPageSender(event) ? validateKeyEvent(raw) : undefined;
 			if (key) {
 				this._onDidPageEvent.fire({ viewId: slot.id, kind: 'keydown', event: key });
 			}
@@ -2624,7 +2712,7 @@ export class DshViewHost extends Disposable {
 		//   再 fire 成页面事件（带 viewId）⇒ 渲染进程的订阅者能对回是哪一次。
 		//   ⚠ 只承载展示文本（title / error），且统一截断（与 channel 侧同一口径）。
 		wc.ipc.on(DSH_PAGE_IPC_RENAMED, (event, raw) => {
-			if (!this._isTrustedSender(event)) {
+			if (!this._isTrustedPageSender(event)) {
 				return;
 			}
 			if (typeof raw !== 'object' || raw === null) {
@@ -2647,6 +2735,19 @@ export class DshViewHost extends Disposable {
 	private _isTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 		const frame = event.senderFrame;
 		return !!frame && !!this._connection && frame.parent === null && frame.origin === this._connection.origin;
+	}
+
+	/**
+	 * 页面命令的信托边界：正常仍要求当前 Host；后台安装时 Host 已停，顶层页面却还是它，
+	 * `_pageOrigin()` 仅在 `_appUpdateSuspended` 时回退到最后一次 Host origin。
+	 * 只接受同一 origin 的顶层 frame，子帧、其它 origin 与恢复后的旧页面仍拒绝 ✓。
+	 * ★ 2026-11-30（真机「重新启动并安装」点击无反应）：安装前 `releaseHost` 把 `_connection`
+	 *   清空后，旧判断直接拒绝 `appUpdateInstall`，而卡片又吞掉 IPC 异常 ⇒ 按钮看似失灵 ✗。
+	 */
+	private _isTrustedPageSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+		const frame = event.senderFrame;
+		const origin = this._pageOrigin();
+		return !!frame && !!origin && frame.parent === null && frame.origin === origin;
 	}
 
 	/** 窗口关闭时回收挂在它上面的视图（aux 窗口关闭不会经过 renderer 的 clearInput）。 */

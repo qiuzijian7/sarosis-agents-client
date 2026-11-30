@@ -71,7 +71,16 @@ export async function loadMcpClient({ loader, mcpClientUrl } = {}) {
 
 /** `parseMcpServers` 的归一化结果 → mcp-client 的 config（与 `renderMcpOverlay` 同形）。 */
 export function configFor(server) {
-	const base = { transport: server.transport, serverName: server.serverName, failOnStartupError: true };
+	// ★ 2026-11-28（真机：桌面"加载界面"卡住，Host 日志同一窗口内出现
+	//   `connection failed; retrying in 500ms (attempt 1/10)` × 多个连不上的 server +
+	//   `web-server: Error: read ECONNRESET`）：官方默认会重试 10 次、退避到数秒，
+	//   这些后台失败项会和首屏 chunk 抢连接与 CPU。自动挂载改为有界短重试（2 次、封顶 2s），
+	//   失败即如实标记；用户在设置里改动 mcp.json 仍会触发显式 reconcile 重新尝试。
+	const base = {
+		transport: server.transport, serverName: server.serverName,
+		failOnStartupError: true, startupTimeoutMs: 20_000,
+		reconnect: { enabled: true, initialDelayMs: 500, maxDelayMs: 2_000, maxAttempts: 2 },
+	};
 	if (server.transport === 'stdio') {
 		return {
 			...base,

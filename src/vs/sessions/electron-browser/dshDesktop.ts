@@ -82,8 +82,11 @@ let bootTimer: number | undefined;
 
 /** 伴生插件直装能刷出十几条进度，只留最近几条，否则面板会顶出屏幕。 */
 const BOOT_VISIBLE_STEPS = 5;
-/** 启动够慢时，完成汇总停留一小会儿再显示视图（原生 WebContentsView 会盖住 DOM 覆盖层）。 */
-const BOOT_SUMMARY_HOLD_MS = 1_200;
+/**
+ * ★ 2026-11-29：界面与换皮锚点就绪后立即展现（0ms），不再人为额外停留 1.2s
+ *   （真机日志确认每次 `selector ready/timeout → first shown` 都固定白等 1.25s；阶段耗时已由 `logBootSummary` 落盘）。
+ */
+const BOOT_SUMMARY_HOLD_MS = 0;
 
 function el(tag: string, className: string): HTMLElement {
 	const node = document.createElement(tag);
@@ -412,7 +415,10 @@ async function main(): Promise<void> {
 
 	// 两个换皮锚点用一次 querySelector 并集等待：旧版页签条 / 新版 guide 根节点谁先出现都算就绪。
 	// 旧壳串行 1.5s + 7.5s；这里单次 5s 有界等待，超时照常显示，避免白屏。
-	const skinSelector = '[data-vssaros-wb-tabstrip],[data-vssaros-guide-root]';
+	// ★ 2026-11-28（真机打点：`selector timeout`，占位每次靠 5s 超时才撤）：桌面默认是**聊天视图**，
+	//   上面这两个锚点**都不会出现** ⇒ 再认 `client.skin.js` 注入的 `<style data-vssaros-skin>`：
+	//   由我们渲染、与皮肤生效同一时刻 ⇒ 不会闪官方默认样式。
+	const skinSelector = '[data-vssaros-wb-tabstrip],[data-vssaros-guide-root],style[data-vssaros-skin]';
 	beginStage('ui');
 	showBooting('正在加载 dsh 桌面界面…');
 	const vssarosReady = await channel.call<boolean>(DshHarnessChannelCommand.WaitViewSelector, { viewId, selector: skinSelector, timeoutMs: 5000 }).catch(() => false);

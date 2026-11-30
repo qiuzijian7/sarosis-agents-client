@@ -25,7 +25,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { presetIdOf } from './core/agents.js';
+import { botSessionCreator } from './botSession.js';
 import { checkCwdGrant } from './grants.js';
 import { aggregateByPreset, liveForAgents, rowAgentOf, rowBelongsTo } from './core/live.js';
 import { lastBotIdentityOf, resolveSessionBot } from './core/botIdentity.js';
@@ -187,12 +187,19 @@ export function registerAgentTools(ctx, config, state) {
 				// Workspace Grant 闸（2026-10-16 二期）：显式 cwd 必须在 .agent.md 的 workspaces-read 里 ✓
 				const refusal = checkCwdGrant(agent, cwd);
 				if (refusal) { return refusal; }
-				const want = presetIdOf(agent.id);
-				const created = await sc.create({ ...(cwd ? { cwd } : {}), agentPreset: want });
-				if (created?.agentPreset && created.agentPreset !== want) {
-					return `会话已建（id ${created.sessionId}），但实际跑的是 preset ${created.agentPreset} 而不是 ${want}——该 agent 的 preset 可能没注册成功（看 /x/agents 页的诊断）。`;
+				// ★ 2026-11-28：走 Bot 会话单入口（preset 解析 + 身份记录 v2 + 合组后仍带对 botId）。
+				let created;
+				try {
+					created = await botSessionCreator(state)(agent, { place: cwd ? { cwd } : {} });
+				} catch (error) {
+					// 只有单入口自己判定的问题转成人话返回；`sessionController.create` 的失败仍按错误抛（别吞成普通结果）。
+					if (error?.name === 'BotSessionError') { return `开不了会话：${String(error.message)}`; }
+					throw error;
 				}
-				return `已为 ${agent.name} 开好新会话（id ${created?.sessionId}，preset ${created?.agentPreset ?? want}）。到会话列表里找它。`;
+				if (created.mismatch) {
+					return `会话已建（id ${created.sessionId}），但实际跑的是 preset ${created.agentPreset} 而不是 ${created.requestedPreset}——该 agent 的 preset 可能没注册成功（看 /x/agents 页的诊断）。`;
+				}
+				return `已为 ${agent.name} 开好新会话（id ${created.sessionId}，preset ${created.agentPreset}）。到会话列表里找它。`;
 			},
 		},
 		{

@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import * as tar from 'tar';
 
-export const SEED_GENERATOR_REVISION = 4;
+/** Revision 5: cache identity includes entry JS content, not only package versions. */
+export const SEED_GENERATOR_REVISION = 5;
 export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar']);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 
@@ -25,6 +27,36 @@ export function relativizeSeedPaths(profileDir) {
 
 export function isRepoSeedPlugin(name) {
 	return typeof name === 'string' && (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_SEED_PLUGINS.includes(name));
+}
+
+/**
+ * Same entry snapshot as dshHostSupervisor._readEntryFile: package main plus every JS module
+ * below its directory, sorted by relative path and normalized for BOM / CRLF.
+ * Version-only cache identity misses same-version plugin fixes and makes installed-app startup
+ * refresh stale plugins again; an unreadable entry gets a stable sentinel instead of hiding it.
+ */
+export function pluginEntryFingerprint(source) {
+	try {
+		const manifest = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+		const main = typeof manifest.main === 'string' && manifest.main ? manifest.main : path.join('lib', 'index.js');
+		const rel = main.replace(/\\/g, '/').replace(/^\.\//, '');
+		const files = new Set([rel]);
+		const devWorkspace = fs.existsSync(path.join(source, 'dev', 'package.json'));
+		const walk = subdir => {
+			for (const entry of fs.readdirSync(path.join(source, subdir), { withFileTypes: true })) {
+				if (entry.name === 'node_modules' || entry.name.startsWith('.') || (devWorkspace && subdir === '.' && entry.name === 'dev')) { continue; }
+				const file = subdir === '.' ? entry.name : `${subdir}/${entry.name}`;
+				if (entry.isDirectory()) { walk(file); }
+				else if ((entry.isFile() || entry.isSymbolicLink()) && /\.[cm]?js$/.test(entry.name)) { files.add(file); }
+			}
+		};
+		walk(path.dirname(rel));
+		const snapshot = JSON.stringify([...files].sort().map(file => [file,
+			fs.readFileSync(path.join(source, file), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')]));
+		return crypto.createHash('sha1').update(snapshot).digest('hex').slice(0, 8);
+	} catch {
+		return 'unreadable';
+	}
 }
 
 /** Keep the directory's complete payload, not npm's publish whitelist; skip only development node_modules. */

@@ -88,7 +88,9 @@ console.log('check-skill-write-service：17.1 P1 技能声明链路')
 		!/import \{[^}]*ownedSkillsText/.test(agentsIndex)
 		&& !/ownedSkillsOf\(config/.test(agentsIndex)
 		&& !/refreshSkills\(|skillsTextFor\(|setInterval\(\(\) => \{ void refreshSkills/.test(agentsIndex)
-		&& /text: \(context\) => switchedPersonaText\(projections, context\) \?\? staticPersona/.test(agentsIndex))
+		// ★ 2026-11-28：人设段文本多了一层"共享档按会话取"的三元（`runtimePersona ? … : undefined`），
+		//   但仍必须：热切换 > 运行期 > 静态，且静态兜底仍是 `staticPersona`。
+		&& /text: \(context\) => switchedPersonaText\(projections, context\)[\s\S]{0,200}?\?\? staticPersona,/.test(agentsIndex))
 	ok('④ ownedSkillsText 保留导出但标 @deprecated（兼容既有测试）',
 		/@deprecated/.test(stepMemory) && /export function ownedSkillsText\(/.test(stepMemory))
 }

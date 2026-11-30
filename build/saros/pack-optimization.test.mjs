@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
 import policy from './pack-policy.cjs';
 import * as tar from 'tar';
-import { SEED_GENERATOR_REVISION, archiveSeedPlugin, SEED_PATH_FILES, relativizeSeedPaths } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, archiveSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, relativizeSeedPaths } from './seed-package.mjs';
 import { compressionSettings, compareInstallerReports } from './pack-comparison.mjs';
 import { scanFiles, auditStaging, cleanStaging, recordInstallers, verifyInstallers, recordStaging, verifyStaging, invalidateStaging, stageWhisperModel, checkStagedWhisperModel, checkBundledSeed } from './pack-optimization.mjs';
 
@@ -628,8 +628,8 @@ test('CI only publishes standard/user and archives JSON reports', () => {
 test('prepack pins compatible official tools, disables optional peer auto-install, and keeps final config portable', () => {
 	const source = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
 	const seed = fs.readFileSync(path.join(ROOT, 'build/saros/seed-package.mjs'), 'utf8');
-	assert.equal(SEED_GENERATOR_REVISION, 4);
-	assert.match(seed, /SEED_GENERATOR_REVISION = 4/);
+	assert.equal(SEED_GENERATOR_REVISION, 5);
+	assert.match(seed, /SEED_GENERATOR_REVISION = 5/);
 	assert.match(source, /pnpm_config_package_import_method: 'copy'/);
 	assert.match(source, /pnpm_config_node_linker: 'hoisted'/);
 	assert.match(source, /pnpm_config_auto_install_peers: 'false'/);
@@ -651,6 +651,34 @@ test('prepack pins compatible official tools, disables optional peer auto-instal
 	assert.match(finalBlock, /'autoInstallPeers: false'/);
 	assert.match(finalBlock, /'overrides:'/);
 	assert.match(finalBlock, /@deepseek-ai\/dsh-tools/);
+});
+
+test('seed cache invalidates on entry JS changes even when plugin version is unchanged', t => {
+	const f = fixture(t);
+	const plugin = path.join(f.root, 'plugin');
+	f.write('plugin/package.json', JSON.stringify({ name: '@vssaros/demo', version: '1.0.0', main: 'lib/index.js' }));
+	f.write('plugin/lib/index.js', 'export { value } from "./value.js";\n');
+	f.write('plugin/lib/value.js', 'export const value = 1;\n');
+	const before = pluginEntryFingerprint(plugin);
+	f.write('plugin/lib/value.js', 'export const value = 2;\n');
+	const changed = pluginEntryFingerprint(plugin);
+	assert.notEqual(changed, before, 'same-version entry JS edits must invalidate the cached seed');
+	f.write('plugin/lib/value.js', '\uFEFFexport const value = 2;\r\n');
+	assert.equal(pluginEntryFingerprint(plugin), changed, 'BOM and CRLF must not cause a false cache miss');
+	f.write('plugin/README.md', 'documentation only');
+	assert.equal(pluginEntryFingerprint(plugin), changed, 'non-JS resources do not affect the entry fingerprint');
+	f.write('plugin/dev/package.json', '{}');
+	f.write('plugin/dev/ignored.js', 'development only');
+	assert.equal(pluginEntryFingerprint(plugin), changed, 'development workspace stays excluded');
+	f.write('plugin/root.js', 'outside the main module directory');
+	assert.equal(pluginEntryFingerprint(plugin), changed, 'fingerprint follows the runtime entry snapshot scope');
+	assert.equal(pluginEntryFingerprint(path.join(f.root, 'missing')), 'unreadable');
+
+	const prepack = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
+	assert.match(prepack, /JSON\.stringify\(marker\.fingerprints\) === JSON\.stringify\(wantFingerprints\)/,
+		'cache hit must compare entry fingerprints');
+	assert.match(prepack, /plugins: wantPlugins, fingerprints: wantFingerprints/,
+		'new seed marker must persist the fingerprints used by the cache check');
 });
 
 test('seed preflight rejects partial/mismatched seeds and checks every registered plugin', t => {

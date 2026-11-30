@@ -40,7 +40,7 @@ import { DEFAULT_MAX_FILES, flatSelfCheck, selfCheck, summarizeSelfCheck } from 
 import { PROOF_SNIPPET, createParserPool, describeParser } from './parser/pool.js';
 
 // P1（2026-10-12）：影子索引 v0（编排 + 落点/锁/原子写）。见 lib/indexService.js / lib/shadow.js 的文件头。
-import { DELETE_WHICH_VALUES, GRAPH_STALE_AFTER_MS, INDEX_MAX_FILES, INDEX_MAX_FILES_CAP, coverageOf, deleteIndexArtifacts, exportIndexArtifacts, handoverNeedsInitialBuild, importIndexArtifacts, runShadowIndex, shadowStatus, workspaceArtifactDirOf } from './indexService.js';
+import { DELETE_WHICH_VALUES, GRAPH_STALE_AFTER_MS, INDEX_MAX_FILES, INDEX_MAX_FILES_CAP, coverageOf, deleteIndexArtifacts, disposeShadowIndexWorker, exportIndexArtifacts, handoverNeedsInitialBuild, importIndexArtifacts, runShadowIndex, runShadowIndexInWorker, shadowStatus, workspaceArtifactDirOf } from './indexService.js';
 
 // P4（2026-10-12）：影子保鲜 watcher（缺省不启用；见 lib/watcher.js 文件头的五条纪律）。
 import { createShadowWatcher, watchSummaryOf } from './watcher.js';
@@ -2466,7 +2466,7 @@ function toolDefinitions(ctx, state, config) {
 		// 拿锁 + 写盘 ⇒ **不是**并发安全（两个索引并排跑只会互相等锁 ✓）
 		isConcurrencySafe: () => false,
 		execute: async (params) => {
-			const got = await runShadowIndex(config, {
+			const got = await runShadowIndexInWorker(config, {
 				maxFiles: params?.maxFiles,
 				incremental: params?.incremental !== false,
 				fullRescan: params?.fullRescan === true,
@@ -2633,6 +2633,21 @@ function toolDefinitions(ctx, state, config) {
 	}];
 }
 
+/**
+ * 影子保鲜的**启动保持**时长（2026-11-29，懒加载）：Host 起来后这段时间内只监听、不重算，
+ * 首次用到 codebase 或到期后再补一轮。`config.indexHoldMs` 可改，`0` = 旧行为（立即重算）。
+ */
+export const INDEX_HOLD_MS = 120_000;
+const INDEX_HOLD_REGISTRY_KEY = Symbol.for('vssaros.codebase.indexHolds');
+function holdRegistry() {
+	return (globalThis[INDEX_HOLD_REGISTRY_KEY] ??= new Set());
+}
+function releaseAllIndexHolds() {
+	for (const watcher of holdRegistry()) {
+		try { watcher.release?.(); } catch { /* 解除失败只是晚点重算 ✓ */ }
+	}
+}
+
 export function apply(ctx, config = {}) {
 	// 启动耗时探针（2026-11-02）：apply 进入时刻 —— 与相邻插件的这一行相减就是"谁把时间花掉了"。
 	console.log('[vssaros-codebase] apply 进入（进程启动后 ' + Math.round(process.uptime() * 1000) + 'ms）');
@@ -2672,11 +2687,20 @@ export function apply(ctx, config = {}) {
 	// ⚠ `toolDefinitions` 是**模块级**函数（不在 apply 的词法作用域里 ✗）⇒ 这个取值器要挂在 `state` 上 ✓
 	//（挂 state 而不是新增参数：屏`state` 本来就是"apply 与工具共享的活状态" ✓）
 	state.watchStateOf = watchStateOf;
-	// 卸载时把解析线程收掉（`worker_threads` 不会跟着插件一起消失 ✗）
+	/**
+	 * 首次用到 codebase（工具 / 页面 API）⇒ 解除影子保鲜的启动保持（幂等；没开保鲜就什么都不做）。
+	 * ⚠ 进程级：本包会被挂**两次**（host plane 跑 watcher + 页面；preset plane 注册工具，见 R13）⇒
+	 *   工具那一份的 `state` 里没有 watcher ⇒ 必须经进程级登记表通知到 host 那一份 ✓。
+	 */
+	state.releaseIndexHold = releaseAllIndexHolds;
+	// 卸载时把解析线程与长驻索引线程收掉（`worker_threads` 不会跟着插件一起消失 ✗）
 	ctx.effect(() => () => {
 		const pool = state.parser;
 		state.parser = null;
 		Promise.resolve(pool?.dispose?.()).catch(() => { /* 卸载期的失败不值得打扰用户 ✓ */ });
+		if (hostHalf) {
+			void disposeShadowIndexWorker().catch(() => { /* 卸载期的失败不值得打扰用户 ✓ */ });
+		}
 	});
 	// ★ P4：**影子保鲜**（缺省关 ✓）。三条前置不满足时**不静默**：把原因写进 `watchWhy`，页面/状态工具照实说 ✓。
 	// 为什么不放在 `apply` 里直接 `fs.watch`：常驻监听是资源 + 会让"装上来就动盘"发生 ⇒ 必须**显式**开 ✓
@@ -2699,7 +2723,7 @@ export function apply(ctx, config = {}) {
 		 *      ⇒ 由 `config.indexMaxFiles` 给（覆盖层写 20000；不写就沿用旧默认，行为不变 ✓）。
 		 *   ② 首次交接安全闸：工作区里还是 **IDE 产**的图时**不写**（见 `handoverNeedsInitialBuild`）✓。
 		 */
-		const runOnce = async (root) => {
+		const runOnce = async (root, hint) => {
 			const asked = Number(config.indexMaxFiles);
 			const maxFiles = Number.isFinite(asked) ? Math.min(INDEX_MAX_FILES_CAP, Math.max(1, Math.floor(asked))) : undefined;
 			const blocked = await handoverNeedsInitialBuild(root);
@@ -2710,9 +2734,16 @@ export function apply(ctx, config = {}) {
 				}
 				return { ok: false, reason: blocked };
 			}
-			return runShadowIndex(config, { root, ...(maxFiles !== undefined ? { maxFiles } : {}) });
+			// 2026-11-29：在独立线程里跑（见 runShadowIndexInWorker）⇒ 保鲜重算不再占住 Host 主线程。
+			return runShadowIndexInWorker(config, {
+				root,
+				skipIfUnchanged: true,
+				...(Array.isArray(hint?.changedFiles) ? { changedFiles: hint.changedFiles } : {}),
+				...(maxFiles !== undefined ? { maxFiles } : {}),
+			});
 		};
 		const stopCurrent = () => {
+			if (current?.watcher) { holdRegistry().delete(current.watcher); }
 			current?.watcher.stop();
 			current = undefined;
 			state.watch = null;
@@ -2730,7 +2761,7 @@ export function apply(ctx, config = {}) {
 			}
 			const watcher = createShadowWatcher(config, {
 				root,
-				run: () => runOnce(root),
+				run: hint => runOnce(root, hint),
 				// ★ 2026-10-21：防抖**可配**（`config.debounceMs`）—— 多人并发编辑的仓库里 5s 会让 watcher
 				//   变成"每 5 秒醒一次"，而单次索引本身要十几秒 ⇒ 几乎一直忙。给 15s 更合理
 				//   （上限仍是 60s，`watcher.js` 的 `maxDebounceMs` ✓；不配则保持原值 5s，行为不变 ✓）。
@@ -2738,9 +2769,14 @@ export function apply(ctx, config = {}) {
 					? { debounceMs: Math.min(60_000, Math.max(1_000, Math.floor(Number(config.debounceMs)))) }
 					: {}),
 				onLog: message => { try { ctx.logger?.info?.(message); } catch { /* 日志不可用无所谓 ✓ */ } },
+				// ★ 2026-11-29（懒加载）：Host 启动后先只监听不重算（见 watcher.js 的 `holdMs`）。
+				//   真机：保鲜每 20–60s 跑一轮、每轮 8–12s CPU 且 `graphChanged=false`，恰好落在启动 / 桌面首屏窗口里。
+				//   首次用到 codebase（工具 / 页面 API）即 `release()`；`config.indexHoldMs: 0` 恢复旧行为。
+				holdMs: Number.isFinite(Number(config.indexHoldMs)) ? Math.max(0, Math.floor(Number(config.indexHoldMs))) : INDEX_HOLD_MS,
 			});
 			watcher.start();
 			current = { root, watcher };
+			holdRegistry().add(watcher);
 			state.watch = watcher;
 			state.watchWhy = undefined;
 		};
@@ -2786,7 +2822,10 @@ export function apply(ctx, config = {}) {
 
 	ctx.effect(() => {
 		if (hostHalf) { return undefined; }
-		const disposers = toolDefinitions(ctx, state, config).map(definition => ctx.tools.register(definition));
+		const disposers = toolDefinitions(ctx, state, config).map(definition => ctx.tools.register(
+			typeof definition?.execute === 'function'
+				? { ...definition, execute: (...args) => { state.releaseIndexHold?.(); return definition.execute(...args); } }
+				: definition));
 		state.tools = ctx.tools;
 		return () => {
 			state.tools = null;
@@ -2937,6 +2976,7 @@ export function apply(ctx, config = {}) {
 				res.end(String(rejected));
 				return;
 			}
+			state.releaseIndexHold?.();
 			try {
 				const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 				if (url.pathname === `${ROUTE_PREFIX}/api/open`) {

@@ -118,6 +118,25 @@ function fnBody(signature: string, fallbackLen = 2000): string {
  */
 suite('dshHarness / 已装副本的内容校验（版本相同也要复查）', () => {
 
+	test('所有安装重试结束后同步全量随包插件，并校验非 wants 插件的内容', () => {
+		const body = stripComments(src);
+		const retry = body.indexOf('const versionMissed = missed.filter(');
+		const restore = body.indexOf("trace.measure('bundled-source-sync-after-install'", retry);
+		const end = body.indexOf("trace.mark('plugin-install.end')", retry);
+		const verify = body.indexOf('for (const [name, dir] of plugins)', end);
+		const ready = body.indexOf('const bridgeVersion:', verify);
+		assert.ok(retry >= 0 && restore > retry && end > restore && verify > end && ready > verify);
+		assert.match(body.slice(restore, end), /this\._syncBundledPluginDirs\(plugins, pluginProfileDir\)/);
+		assert.match(body.slice(restore, end), /this\._pluginsStale = true/);
+		assert.match(body.slice(restore, end), /restored\.synced\.join/);
+		const verification = body.slice(verify, ready);
+		assert.match(verification, /installedVersionOf\(name\) !== want/);
+		assert.match(verification, /this\._installedEntryMatches\(dir, join\(pluginProfileDir, 'node_modules', \.\.\.name\.split/);
+		assert.doesNotMatch(verification, /for \(const w of wants\)/);
+		assert.match(verification, /this\._startupPluginProblems\.push\(problem\)/);
+		assert.match(verification, /this\._appendLog\(problem\)/);
+	});
+
 	test('★ 计划阶段：`installed === bundled` 必须再过一次**入口内容**比对', () => {
 		const body = fnBody('private _planPluginInstall(');
 		const versionEqual = body.indexOf('if (installed === bundled) {');

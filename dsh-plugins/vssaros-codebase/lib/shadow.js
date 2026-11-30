@@ -252,9 +252,13 @@ export async function writeShadowArtifact(dir, { graphBytes, manifest }) {
 	//   否则"今天刚验证过、内容没变"会被变旧判决误报成"旧" ✗）。
 	let graphUnchanged = false;
 	try {
-		const existing = await readFile(graphPathOf(dir));
-		if (existing.length === graphBytes.length && existing.equals(graphBytes)) {
-			graphUnchanged = true;
+		const graphPath = graphPathOf(dir);
+		const existingStat = await stat(graphPath);
+		if (existingStat.size === graphBytes.length) {
+			const existing = await readFile(graphPath);
+			if (existing.length === graphBytes.length && existing.equals(graphBytes)) {
+				graphUnchanged = true;
+			}
 		}
 	} catch { /* 没有 / 读不动 ⇒ 照常写 ✓ */ }
 	if (!graphUnchanged) {

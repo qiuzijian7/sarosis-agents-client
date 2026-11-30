@@ -30,6 +30,7 @@ import { homedir, tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { localize } from '../../../../nls.js';
 import { assertIdleForUpdate, prepareDshHostForUpdate } from '../common/dshUpdatePreparation.js';
 import { DSH_PLUGIN_PATCH_LOCK, runPluginPatchTransaction } from './dshPluginPatchTransaction.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -42,16 +43,19 @@ import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgrad
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, hostRunOwnershipFileName, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
 import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
-import { DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, mergeMissingBundles, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
+import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, mergeMissingBundles, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
 import { DshStartupTrace } from '../common/dshStartupTrace.js';
 import { renderSessionSearchCompatPreload } from '../common/dshSessionSearchCompat.js';
+import { renderPluginMetaCachePreload } from '../common/dshPluginMetaCache.js';
+import { renderEgoBrowserLazyPreload } from '../common/dshEgoBrowserLazy.js';
 import { renderWorktreeLongPathsPreload } from '../common/dshWorktreeLongPaths.js';
 import { hostLeaseBlocker, IDshHostLease, staleHostByPluginFiles } from '../common/dshHostLease.js';
 import { SANDBOX_FALLBACK_MODE, SANDBOX_FALLBACK_ROOT } from '../common/dshSandboxCompat.js';
 import { probeLabelWriteOnce } from './dshSandboxProbe.js';
-import { DshBridgeClient } from './dshBridgeClient.js';
+import { DshBridgeClient, DshBridgeError } from './dshBridgeClient.js';
 import { IStartupDeadline, createStartupDeadline, startupExpiryMessage } from './dshStartupDeadline.js';
+import { connectStartupBridge } from './dshStartupBridge.js';
 import { normalizeExistingPath, readStoreMetadataValue, repairStoreMetadataContent } from './dshStoreMetadata.js';
 import { DshHostLeaseStore, pidAlive } from './dshHostLeaseStore.js';
 import { stagePluginDir } from './dshPluginStaging.js';
@@ -268,6 +272,51 @@ export function supportsCompileCache(version: string | undefined): boolean {
 export function normalizeEntryText(text: string): string {
 	return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 }
+
+/**
+ * 运行时解析结果的**落盘缓存**（2026-11-28）。
+ *
+ * 为什么：`resolveNode` 要 675ms、`resolveDsh` 要 198ms，而这两步的结果在一台机器上几乎不变
+ * （除非换运行时/升级）。Host 会反复冷启动 ⇒ 每次都重付这近 1 秒。
+ *
+ * 安全边界（宁可慢，不可跑错解释器）：
+ *  · 缓存里记录的 `nodePath` 与 `dshBin` **必须仍然存在**，否则当未命中、回退真实探测；
+ *  · 缓存带 `key`（`nodePath|runtimePath`），入参一变即失效；
+ *  · 缓存文件损坏 / 读不动 ⇒ 当未命中（永不因为缓存而阻断启动）。
+ */
+export async function readRuntimeResolveCache(
+	file: string,
+	key: string,
+): Promise<{ node: IResolvedNode; dsh: IResolvedDsh } | undefined> {
+	try {
+		const raw = JSON.parse(await fsp.readFile(file, 'utf8')) as {
+			key?: unknown; node?: IResolvedNode; dsh?: IResolvedDsh;
+		};
+		if (raw?.key !== key || !raw.node || !raw.dsh) {
+			return undefined;
+		}
+		if (!raw.node.path || !existsSync(raw.node.path)) {
+			return undefined;
+		}
+		if (!raw.dsh.bin || !existsSync(raw.dsh.bin)) {
+			return undefined;
+		}
+		return { node: raw.node, dsh: raw.dsh };
+	} catch {
+		return undefined;
+	}
+}
+
+/** 写落盘缓存；失败不影响启动（`runDir` 不可写时静默降级为纯内存缓存）。 */
+export async function writeRuntimeResolveCache(
+	file: string,
+	key: string,
+	node: IResolvedNode,
+	dsh: IResolvedDsh,
+): Promise<void> {
+	await fsp.mkdir(dirname(file), { recursive: true });
+	await fsp.writeFile(file, JSON.stringify({ key, node, dsh }), { mode: 0o600 });
+}
 /** 另一个实例正在启动 Host 时，等它写出租约的最长时间。 */
 const START_LOCK_WAIT_MS = 30_000;
 /** 复用中桥断开后，等拥有者重启并写新租约的时间。 */
@@ -459,6 +508,17 @@ export class DshHostSupervisor extends Disposable {
 	private _muxProbeStarted = false;
 	private _muxReadyPublished = false;
 	private _readyAt = 0;
+	/** 单轮 `_doStart` 内随包源目录的入口内容缓存（只缓存只读源 `bundledDir`，绝不缓存会被写入的 `installedDir`）。 */
+	private _bundledEntryCache: Map<string, string | undefined> | undefined;
+	/**
+	 * 运行时解析结果缓存（2026-11-28）。
+	 *
+	 * `resolveNode` / `resolveDsh` 每次冷启动要 1.1s + 0.5s（真机 `resolve-node=1111ms`、
+	 * `resolve-dsh=490ms`），而 Host 在一次 app 生命周期里会被反复重启（改插件、崩了重拉）。
+	 * 同一组入参在同一进程内的解析结果不会变 ⇒ 按入参缓存，第二次起这两步近乎 0。
+	 * ⚠ 入参变化（换 nodePath/runtimePath）时 key 不同，自然重新解析，不会拿到旧结果。
+	 */
+	private _runtimeCache = new Map<string, { node?: IResolvedNode; dsh?: IResolvedDsh }>();
 
 	private _status: IDshHostStatus = { state: 'stopped', bridge: 'none' };
 	private _child: ChildProcess | undefined;
@@ -1029,6 +1089,75 @@ export class DshHostSupervisor extends Disposable {
 		}
 	}
 
+	/** 安装前查询必须来自当前 Host；临时断开或超时最多重试一次，未知状态仍阻断安装。 */
+	private async _getActivityForUpdate(token: CancellationToken): Promise<IHostActivity> {
+		const generation = this._generation;
+		const assertCurrent = () => {
+			if (token.isCancellationRequested || generation !== this._generation) {
+				throw new Error(localize('updateActivityCancelled', "stop-failed: 安装准备已取消"));
+			}
+			if (this._status.state !== 'running') {
+				throw new Error(localize('updateActivityHostUnavailable', "tasks-unavailable: 会话服务未运行，无法查询任务状态"));
+			}
+		};
+		for (let attempt = 0; ; attempt++) {
+			assertCurrent();
+			try {
+				const bridge = this.bridge ?? await this._reconnectActivityBridge(token);
+				assertCurrent();
+				const activity = await bridge.call<IHostActivity>(DshBridgeMethod.HostActivity, undefined, 4_000);
+				assertCurrent();
+				assertIdleForUpdate(activity);
+				return activity;
+			} catch (error) {
+				assertCurrent();
+				const message = redactSecrets(String((error as Error)?.message ?? error));
+				this._appendLog(`host.activity update check failed: ${message}`);
+				if (attempt === 0 && error instanceof DshBridgeError && (error.code === -1 || error.code === -2)) {
+					continue;
+				}
+				if (message.startsWith('tasks-') || message.startsWith('stop-failed:')) { throw error; }
+				throw new Error(localize('updateActivityFailed', "tasks-unavailable: 无法查询运行任务状态：{0}", message));
+			}
+		}
+	}
+
+	/** 仅重连本实例仍存活的 Host，不接管其它实例或重启会话服务。 */
+	private async _reconnectActivityBridge(token: CancellationToken): Promise<DshBridgeClient> {
+		const generation = this._generation;
+		const child = this._child;
+		const connection = this._connection;
+		const lease = this._leaseStore?.read();
+		if (!child?.pid || !pidAlive(child.pid) || this._reused || !connection || !lease?.pipe || !lease.bridgeToken
+			|| lease.pid !== child.pid || lease.origin !== connection.origin || lease.instanceId !== this._opts.instanceId) {
+			throw new Error(localize('updateActivityBridgeUnavailable', "tasks-unavailable: 控制桥不可用，无法安全重连，请重新启动应用后重试"));
+		}
+		const isCancelled = () => token.isCancellationRequested || generation !== this._generation || child !== this._child || this._status.state !== 'running';
+		const bridge = await DshBridgeClient.connect(lease.pipe, 3_000, isCancelled, this._opts.log);
+		try {
+			if (isCancelled()) { throw new Error(localize('updateActivityCancelled', "stop-failed: 安装准备已取消")); }
+			const hello = await bridge.register({ token: lease.bridgeToken, instanceId: this._opts.instanceId, ownerRecord: this._ownershipFile }, 3_000);
+			if (isCancelled() || hello.pid !== child.pid || hello.host.origin !== connection.origin) {
+				throw new Error(localize('updateActivityHostChanged', "stop-failed: 控制桥对应的 Host 已变化，安装已中止"));
+			}
+			const existing = this.bridge;
+			if (existing) { bridge.dispose(); return existing; }
+			this._bridge = bridge;
+			this._registerReverseHandler(bridge);
+			this._runDisposables.add(bridge.onDidClose(() => {
+				if (this._bridge === bridge && this._status.state === 'running') {
+					this._setStatus({ ...this._status, bridge: 'fallback' });
+				}
+			}));
+			this._setStatus({ ...this._status, bridge: 'connected' });
+			this._appendLog('host.activity: reconnected the current Host control bridge before update');
+			return bridge;
+		} catch (error) {
+			bridge.dispose();
+			throw error;
+		}
+	}
+
 	/**
 	 * 把**运行期工作区上下文**推给 Host（2026-10-17：切工作区不必重启 Host 的落点）。
 	 *
@@ -1248,11 +1377,29 @@ export class DshHostSupervisor extends Disposable {
 		this._muxProbeStarted = false;
 		this._muxReadyPublished = false;
 		this._readyAt = 0;
+		this._bundledEntryCache = new Map();
 		this._setStatus({ state: 'starting', bridge: 'none', profile, dshHome });
 
 		try {
-			const node = await trace.measure('resolve-node', () => this._opts.runtime.resolveNode(options.nodePath));
-			const dsh = await trace.measure('resolve-dsh', () => this._opts.runtime.resolveDsh(options.runtimePath, node));
+			// 运行时解析按入参缓存：同一进程内重复启动（改插件/崩溃重拉）不必再探一次。
+			const runtimeKey = `${options.nodePath ?? ''}|${options.runtimePath ?? ''}`;
+			let cached = this._runtimeCache.get(runtimeKey);
+			if (!cached) {
+				cached = {};
+				this._runtimeCache.set(runtimeKey, cached);
+			}
+			// ★ 2026-11-28（复用路径实测 `resolve-node=675ms / resolve-dsh=198ms`，每个新进程都要付一次）：
+			//   把解析结果**落盘缓存**，下次直接读；命中前提是"缓存里的 node 可执行文件与 dsh bin
+			//   仍然存在"，否则一律回退真实探测（绝不因为缓存而跑一个不存在的解释器 ✗）。
+			const cacheFile = join(this._opts.runDir || tmpdir(), 'runtime-resolve.json');
+			const persisted = await readRuntimeResolveCache(cacheFile, runtimeKey);
+			const node = cached.node ?? persisted?.node ?? await trace.measure('resolve-node', () => this._opts.runtime.resolveNode(options.nodePath));
+			cached.node = node;
+			const dsh = cached.dsh ?? persisted?.dsh ?? await trace.measure('resolve-dsh', () => this._opts.runtime.resolveDsh(options.runtimePath, node));
+			cached.dsh = dsh;
+			if (!persisted) {
+				void writeRuntimeResolveCache(cacheFile, runtimeKey, node, dsh).catch(() => undefined);
+			}
 			this._appendLog(`node ${node.version} (${node.source}: ${node.path})`);
 			this._appendLog(`dsh ${dsh.version} (${dsh.source}: ${dsh.bin})`);
 			// ⚠ 2026-10-12：这里必须把**数据根**交给 Host 的**子进程 env** ✓ —— 三条理由（都实测过）：
@@ -1492,9 +1639,14 @@ export class DshHostSupervisor extends Disposable {
 			}
 			trace.mark('plugin-plan.begin');
 			const wants: { name: string; dir: string; label: string; bundled: string; installed?: string; fingerprint?: string }[] = [];
+			let lastPlanProgressAt = 0;
 			for (let i = 0; i < plugins.length; i++) {
 				const [name, dir, label] = plugins[i];
-				this._progress(`正在检查伴生插件（${i + 1}/${plugins.length}）…`);
+				const nowPlan = Date.now();
+				if (i === 0 || i === plugins.length - 1 || nowPlan - lastPlanProgressAt >= 120) {
+					lastPlanProgressAt = nowPlan;
+					this._progress(`正在检查伴生插件（${i + 1}/${plugins.length}）…`);
+				}
 				const want = this._planPluginInstall(name, dir, label, profile, env, options.skipPluginInstall === true);
 				if (want) {
 					wants.push(want);
@@ -1505,6 +1657,7 @@ export class DshHostSupervisor extends Disposable {
 			// ★ 2026-10-21：版本错配自检（profile 已装 vs 随包）—— 漏装/不同代要**在日志里点名**。
 			this._auditBundledVersions(plugins, pluginProfileDir);
 			trace.mark('plugin-plan.end');
+			const hadPlannedWants = wants.length > 0;
 			this._appendLog(`plugin plan: checked ${plugins.length}, changed ${wants.length}`);
 			if (wants.length) {
 				const home = this.effectiveDshHome(options.dshHome);
@@ -1636,29 +1789,36 @@ export class DshHostSupervisor extends Disposable {
 						await this._ensurePlugin(w.name, w.dir, node, dsh, profile, env, w.label, false);
 					}
 				}
+				const restored = await trace.measure('bundled-source-sync-after-install', () => this._syncBundledPluginDirs(plugins, pluginProfileDir));
+				if (restored.changed) {
+					this._pluginsStale = true;
+					this._appendLog(`bundled plugin sync: restored after install: ${restored.synced.join(', ')}; existing Host must not be reused`);
+				}
+				this._auditBundledVersions(plugins, pluginProfileDir);
 				trace.mark('plugin-install.end');
 			}
 			// 收敛结果：谁最终没到位就记一笔（交给启动失败文案，见 `_startupPluginProblems`）。
 			// 口径与 `_ensurePlugin` 的返回契约一致：装上了 = 随包版本；不等于随包版本就是没装上
 			// （`skipPluginInstall` 主动跳过升级时也会命中 ✓ 合理）。
-			for (const [name, dir] of plugins) {
-				const want = dir ? this._readPkgVersion(join(dir, 'package.json')) : undefined;
-				if (want && installedVersionOf(name) !== want) {
-					this._startupPluginProblems.push(`${name}（应 ${want}，实为 ${installedVersionOf(name) ?? '未装'}）`);
-				}
-			}
-			// ★ 内容口径的收敛检查（2026-10-14）：版本对得上**不足以**说明这份副本就是随包那一份 ——
-			//   "同版本内容变了但 pnpm 没替换"时，上面那条会把**两天前的旧代码**当成到位，而 Host 启动失败时
-			//   给出的原因列表里也就没有它（最难查的一类：明明在报别的错，真因是插件陈旧 ✗）。
-			//   只查**本次计划装过**的那几项：其余插件在判定阶段刚做过同一份内容比对（通过 ⇒ 不必重复读盘 ✓）。
-			for (const w of wants) {
-				if (installedVersionOf(w.name) === w.bundled && !this._installedEntryMatches(w.dir, join(pluginProfileDir, 'node_modules', ...w.name.split('/')))) {
-					this._startupPluginProblems.push(`${w.name}（版本 ${w.bundled} 但入口内容仍与随包不一致 ⇒ 跑的是陈旧副本）`);
+			// ★ 2026-11-28：若 plan 阶段 `hadPlannedWants === false` 且未开启 `skipPluginInstall`，
+			//   上面刚逐项验证过 49 个包的"版本 === 随包 && 入口内容一致"，中间零写入 ⇒ 不再二次全量读盘。
+			if (hadPlannedWants || options.skipPluginInstall === true) {
+				for (const [name, dir] of plugins) {
+					const want = dir ? this._readPkgVersion(join(dir, 'package.json')) : undefined;
+					if (want && installedVersionOf(name) !== want) {
+						this._startupPluginProblems.push(`${name}（应 ${want}，实为 ${installedVersionOf(name) ?? '未装'}）`);
+					} else if (want && dir && !this._installedEntryMatches(dir, join(pluginProfileDir, 'node_modules', ...name.split('/')))) {
+						const problem = `${name}（版本 ${want} 但入口内容仍与随包不一致 ⇒ 跑的是陈旧副本）`;
+						this._startupPluginProblems.push(problem);
+						this._appendLog(problem);
+					}
 				}
 			}
 			const bridgeVersion: string | undefined = installedVersionOf(DSH_BRIDGE_PLUGIN_NAME);
 			// 收敛"必须与运行时同一模块实例"的 dsh 包——不同实例会让**实时启停永远失败**（见该方法注释）。
-			await trace.measure('shared-package-dedupe', () => this._dedupeSharedPackages(dsh, profile, env));
+			trace.mark('shared-package-dedupe.begin');
+			await this._dedupeSharedPackages(dsh, profile, env);
+			trace.mark('shared-package-dedupe.end');
 			// ★★ 2026-11-02（真机：F5 起不来；Host 自己的日志是
 			//   `Error: UNKNOWN: unknown error, realpath …\profiles\vssaros\node_modules\@deepseek-ai\dsh-app-boot`
 			//   抛在 `composeProfile → createRuntimeResolution → linkedProfileRoots` ⇒ Host code 1 退出）：
@@ -1666,7 +1826,9 @@ export class DshHostSupervisor extends Disposable {
 			//   `existsSync` 对断链返回 **false**（它跟随链接），所以"文件都在"的检查全是绿的 ✗。
 			//   ⇒ 每次启动前沿 `node_modules/@scope/<名字>` 扫一层：`lstat` 判定是链接后 `realpath` 试一下，
 			//     失败就地**用真实副本替换**（源优先取链接指向的目标，其次取运行时同版本包）。
-			await trace.measure('broken-link-repair', () => this._repairBrokenProfileLinks(dsh, profile, env));
+			trace.mark('broken-link-repair.begin');
+			await this._repairBrokenProfileLinks(dsh, profile, env);
+			trace.mark('broken-link-repair.end');
 			// ★★ 2026-10-30（外部机器 P0：**窗口开了，但界面是 dsh 原生的**，没有侧栏「主页」/没有我们的页面）：
 			//   现场 `profile/package.json` 里 `dependencies` 全在、profile 的 node_modules 里
 			//   那批 `@vssaros` 插件文件也全在，
@@ -1679,9 +1841,11 @@ export class DshHostSupervisor extends Disposable {
 			//     · 插件早已装好时 `wants` 为空 ⇒ **连装都不装** ⇒ bundles 永远停在模板那 3 项。
 			//   ⇒ 这里**无条件**补登记：以随包种子（构建期校验过的权威清单）为准，
 			//     保留已有顺序、只追加缺的 ⇒ 幂等，不碰用户手工启停（停用=移出 bundles，我们只补**随包**那些）。
-			await trace.measure('profile-bundles', () => this._ensureProfileBundles(profile, dsh, env, plugins, pluginProfileDir));
+			trace.mark('profile-bundles.begin');
+			await this._ensureProfileBundles(profile, dsh, env, plugins, pluginProfileDir);
+			trace.mark('profile-bundles.end');
 			const sessionIdentityPreload = join(this._opts.runDir, `session-identity-${dsh.version}.mjs`);
-			const identitySource = renderSessionIdentityPreload(dsh.bin) + renderWorktreeLongPathsPreload(dsh.version, process.platform) + renderSessionSearchCompatPreload(dsh.version);
+			const identitySource = renderSessionIdentityPreload(dsh.bin) + renderWorktreeLongPathsPreload(dsh.version, process.platform) + renderSessionSearchCompatPreload(dsh.version) + renderPluginMetaCachePreload(dsh.version) + renderEgoBrowserLazyPreload();
 			const previousIdentitySource = await fsp.readFile(sessionIdentityPreload, 'utf8').catch(() => undefined);
 			if (previousIdentitySource !== identitySource) {
 				await fsp.mkdir(this._opts.runDir, { recursive: true });
@@ -1729,6 +1893,12 @@ export class DshHostSupervisor extends Disposable {
 				const blocker = hostLeaseBlocker(existing, { dshVersion: dsh.version, profile });
 				if (blocker) {
 					this._appendLog(`not reusing the running Host: ${blocker}`);
+				} else if (!pidAlive(existing.pid)) {
+					// ★ 2026-11-28（真机计时：`lease-probe` 白等 3019ms）：租约里那个 Host 进程**已经没了**，
+					//   再去握手/发 HTTP 只会等满超时。先按 pid 存活快速判死，把 3 秒省下来；
+					//   进程活着但连不上时仍走原来的探测口径（不误杀、不提前判不可用）。
+					this._appendLog(`not reusing the running Host (pid ${existing.pid}): 进程已退出（租约过期）`);
+					await leases.removeIfStale();
 				} else {
 					const unreachable = await trace.measure('lease-probe', () => leases.probe(existing));
 					if (!unreachable && await trace.measure('lease-adopt', () => this._adoptLease(existing, generation, profile, dshHome, t0, options))) {
@@ -1764,7 +1934,9 @@ export class DshHostSupervisor extends Disposable {
 				//   不这么做的话，`keepAlive` 的旧 Host 会一直活着攥着会话写句柄 ✗ ⇒ 用户端现象是
 				//   `SessionAlreadyOwnedError: session "…" is already owned by an active write handle`
 				//   （斜杠命令目录预热失败 ✗；2026-10-13 实测 ✗）。
-				await reapOrphanHosts({
+				// ★ 2026-11-28（启动耗时归因）：这段以前没有计时，spawn 前的空白说不清是"回收旧 Host"
+				//   还是"覆盖层/内置 agent 生成"。实测冷启动里它可能占 1–3s，必须单独成段。
+				await trace.measure('orphan-reap', () => reapOrphanHosts({
 					runDir: this._opts.runDir || tmpdir(),
 					selfAppPid: process.pid,
 					log: line => this._appendLog(line),
@@ -1779,7 +1951,7 @@ export class DshHostSupervisor extends Disposable {
 						selfAppPid: process.pid,
 						isAlive: pidAlive,
 					}),
-				});
+				}));
 
 				const overlays: string[] = [];
 				let pipe: string | undefined;
@@ -1827,7 +1999,9 @@ export class DshHostSupervisor extends Disposable {
 				//   ⇒ 与 dsh 实际要写的路径不是同一个（假阳性/假阴性都可能 ✗）；更糟的是降级覆盖层因为
 				//   缺 `workspaceRoot` 索性**不发** ⇒ 降级**静默失效** ⇒ 每条 `pwsh` 都被问一次 ✗✗。
 				const sandboxProbeRoot = workspaceRoot ?? SANDBOX_FALLBACK_ROOT;
-				const sandboxProbe = await probeLabelWriteOnce(sandboxProbeRoot);
+				// ★ 2026-11-28（spawn 前有 ~3.1s 无计时黑盒）：本机 `icacls` 探测每次都要真跑一遍
+				//   （进程内已按路径缓存），单独成段才能知道它占多少。
+				const sandboxProbe = await trace.measure('sandbox-probe', () => probeLabelWriteOnce(sandboxProbeRoot));
 				const sandboxFallback = !sandboxProbe.ok;
 				if (sandboxFallback && !this._sandboxProbeLogged) {
 					this._sandboxProbeLogged = true;   // 只 warn 一次（Host 会被反复重启）
@@ -1842,7 +2016,7 @@ export class DshHostSupervisor extends Disposable {
 				const forceEmptyBuiltinAgents = process.env.VSSAROS_DSH_EMPTY_BUILTIN_AGENTS === '1';
 				const agentsBuiltinRoot = forceEmptyBuiltinAgents
 					? undefined
-					: await this._writeBuiltinAgentsDir(options.agentsBuiltinSrc?.trim() || undefined);
+					: await trace.measure('agents-overlay', () => this._writeBuiltinAgentsDir(options.agentsBuiltinSrc?.trim() || undefined));
 				// ★ Office 运行时（2026-11-02）：Python 负载（`primary-runtime/`）与 7 个 office 技能
 				//   （`office-skills/`）同在一个基目录下 —— dev 是 `<仓库根>/.build/office-runtime`
 				//   （`build/prepare-office-runtime.mjs` 产出），打包是 `<appPath>/office-runtime`
@@ -1949,7 +2123,7 @@ export class DshHostSupervisor extends Disposable {
 				// `@vssaros/dsh-mcp-rows` 时两条路不能并存，否则同一台服务器挂两遍 ✗）。渲染器仍是同一个。
 				const mcpConfigPath = options.mcpConfigPath?.trim();
 				const mcpOverlay = mcpConfigPath
-					? await this._writeMcpOverlay(mcpConfigPath, this._profileManifest(profile, env))
+					? await trace.measure('mcp-overlay', () => this._writeMcpOverlay(mcpConfigPath, this._profileManifest(profile, env)))
 					: undefined;
 
 				// 渲染 + 写盘（各条的目的、行 id 约束与"不注入会怎样"都写在 `common/dshHostConfig.ts` /
@@ -2043,6 +2217,35 @@ export class DshHostSupervisor extends Disposable {
 					if (hostPort) { this._appendLog(`allocated explicit Host port ${hostPort} for stable webserver reloads`); }
 				}
 				const args = ['--import', pathToFileURL(sessionIdentityPreload).href, ...buildHostArgs(dsh.bin, profile, overlays, hostPort)];
+				// ★ 2026-11-28（诊断开关，默认关）：`VSSAROS_HOST_CPU_PROF=<毫秒>` ⇒ Host 启动后前 N 毫秒
+				//   用 inspector 采样 CPU，结束写 `<runDir>/host-boot-<ts>.cpuprofile`。
+				//   用途：Host 内装配 14s 到底花在哪个包（编译 / apply / fs），不再靠猜。只读、不改装配顺序。
+				const cpuProfMs = Number(process.env['VSSAROS_HOST_CPU_PROF'] ?? '0');
+				if (Number.isFinite(cpuProfMs) && cpuProfMs > 0) {
+					try {
+						const out = join(this._opts.runDir, `host-boot-${Date.now()}.cpuprofile`);
+						const preload = join(this._opts.runDir, 'host-cpu-prof.mjs');
+						await fsp.writeFile(preload, [
+							`import { Session } from 'node:inspector/promises';`,
+							`import { writeFileSync } from 'node:fs';`,
+							// Host 派生的 node 子进程会继承 execArgv 里的 --import ⇒ 也会跑到这里并用同一路径覆盖结果
+							// （实测：Host 的 5.6MB 采样被子进程的 280KB 覆盖）。用环境标记只让第一个进程采样。
+							`if (!process.env.VSSAROS_HOST_CPU_PROF_TAKEN) {`,
+							`process.env.VSSAROS_HOST_CPU_PROF_TAKEN = String(process.pid);`,
+							`const s = new Session(); s.connect();`,
+							`await s.post('Profiler.enable');`,
+							`await s.post('Profiler.setSamplingInterval', { interval: 500 });`,
+							`await s.post('Profiler.start');`,
+							`const t = setTimeout(async () => { try { const { profile } = await s.post('Profiler.stop'); writeFileSync(${JSON.stringify(out)}, JSON.stringify(profile)); console.log('[host-cpu-prof] wrote ' + ${JSON.stringify(out)}); } catch (e) { console.log('[host-cpu-prof] failed ' + e); } }, ${Math.round(cpuProfMs)});`,
+							`t.unref?.();`,
+							`}`,
+						].join('\n'), { mode: 0o600 });
+						args.unshift('--import', pathToFileURL(preload).href);
+						this._appendLog(`host cpu profiling enabled for ${Math.round(cpuProfMs)}ms → ${out}`);
+					} catch (e) {
+						this._appendLog(`host cpu profiling setup failed（忽略）：${String((e as Error)?.message ?? e)}`);
+					}
+				}
 				// ★★ 2026-10-29（真机：装完最新版本起不来 ⇒ 桌面窗口报「控制桥不可用（Host 未运行）」）：
 				//   Host 侧日志给出了真因：
 				//     dsh: startup failed: 3 required plugins did not activate
@@ -2235,6 +2438,7 @@ export class DshHostSupervisor extends Disposable {
 			}
 			return this._status;
 		} finally {
+			this._bundledEntryCache = undefined;
 			await pluginWriteLeases?.releaseStartLock();
 			trace.finish(generation === this._generation ? this._status.state : 'superseded');
 		}
@@ -2643,9 +2847,9 @@ export class DshHostSupervisor extends Disposable {
 		this._progress('首次启动：正在准备后台服务，可能需要几分钟，请勿关闭窗口');
 		if (plan.seedDir) {
 			const t0 = Date.now();
-			// 2026-11-23：默认仍是完整复制（`copyProfileSeed`，已换并发实现）；
-			// `VSSAROS_PROFILE_SHARED=1` 走共享首启 —— 只复制可写层，依赖树用指向随包种子的只读
-			// junction，首启不再复制 3 万多个文件。shared 失败先退回完整复制，再不行才走 web 模板。
+			// 2026-11-30：默认走共享首启 —— 只复制可写层，依赖树用指向随包种子的只读
+			// junction，首启不再复制 3 万多个文件；显式 `VSSAROS_PROFILE_SHARED=0` 回退完整复制。
+			// shared 失败先退回完整复制，再不行才走 web 模板。
 			// 同树才允许 shared：跨树会让 `@deepseek-ai` 作用域下的包出现两份模块实例（`instanceof` 失效）。
 			const sharedAllowed = sharedProfileEnabled() && await isSharedSeedInRuntimeTree(plan.seedDir, dsh.bin);
 			if (sharedProfileEnabled() && !sharedAllowed) {
@@ -2863,28 +3067,28 @@ export class DshHostSupervisor extends Disposable {
 			return;
 		}
 		let repaired = 0;
-		for (const scope of scopes) {
+		await Promise.all(scopes.map(async scope => {
 			const scopeDir = join(nodeModules, scope);
 			let names: string[];
 			try {
 				names = await fsp.readdir(scopeDir);
 			} catch {
-				continue;
+				return;
 			}
-			for (const name of names) {
+			await Promise.all(names.map(async name => {
 				const p = join(scopeDir, name);
 				let st;
 				try {
 					st = await fsp.lstat(p);
 				} catch {
-					continue;
+					return;
 				}
 				if (!st.isSymbolicLink()) {
-					continue;
+					return;
 				}
 				try {
 					await fsp.realpath(p);
-					continue;   // 链接是好的
+					return;   // 链接是好的
 				} catch { /* 断链 ⇒ 往下修 */ }
 				const pkg = `${scope}/${name}`;
 				let source = '';
@@ -2914,8 +3118,8 @@ export class DshHostSupervisor extends Disposable {
 				} catch (e) {
 					this._appendLog(`profile 联接修复失败：${pkg} ⇒ ${String((e as Error)?.message ?? e).slice(0, 160)}`);
 				}
-			}
-		}
+			}));
+		}));
 		if (repaired) {
 			this._appendLog(`profile 联接体检：修复 ${repaired} 个失效联接`
 				+ '（断链会让 dsh 组装 profile 时 realpath 失败 ⇒ Host 直接退出、F5 起不来）');
@@ -2975,6 +3179,8 @@ export class DshHostSupervisor extends Disposable {
 		const pkgFile = this._profileManifest(profile, env);
 		try {
 			const json = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as { dsh?: { profile?: { bundles?: unknown } } };
+			/** 本轮要从 profile 现有列表里摘掉的"默认关闭"项（见下面那段注释：merge 只加不减）。 */
+			let optionalOffBundles: readonly string[] = [];
 			// 期望清单：优先随包种子（权威、且顺序是构建期校验过的）
 			let desired: string[] = [];
 			let source = 'seed';
@@ -3000,22 +3206,38 @@ export class DshHostSupervisor extends Disposable {
 			if (!desired.includes(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE)) {
 				desired.push(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE);
 			}
+			// ★ 2026-11-28：对标官方 OPTIONAL_BUNDLES，将非首屏随包插件默认关闭（可用 VSSAROS_ENABLE_OPTIONAL_PLUGINS 恢复）
+			{
+				const enabled = new Set((process.env['VSSAROS_ENABLE_OPTIONAL_PLUGINS'] ?? '')
+					.split(',').map(name => name.trim()).filter(Boolean));
+				const off = DEFAULT_OFF_BUNDLED_PLUGINS.filter(name => !enabled.has(name));
+				if (off.length) {
+					const before = desired.length;
+					desired = desired.filter(name => !off.includes(name));
+					if (desired.length !== before) {
+						this._appendLog(`optional plugins off by default (${before - desired.length}): ${off.join(', ')}`);
+					}
+				}
+				optionalOffBundles = off;
+			}
 			const current = parseProfileBundles(json);
 			const merged = mergeMissingBundles(json, desired);
-			// ★ 2026-11-17：官方 Forge 组合与独立 tool-worktree 互斥 ⇒ 旧 profile 一次性迁移。
-			//   两份 patch 同时生效会插出重复的 `worktree` / `tool-worktree` id（官方升级指南）。
 			const worktreeMigrated = migrateOfficialWorktreeBundles(merged.next);
-			// ★ 2026-11-19：内置 `dsh-ego-browser` 后，旧 profile 里残留的 `@vssaros/dsh-ego` bundle
-			//   必须摘掉 —— 两个插件都注册 `ego_status`，dsh 里同名工具会让整条 entry 失效。
 			const egoMigrated = migrateRetiredEgoBundles(worktreeMigrated.next);
 			const migrated = {
 				next: egoMigrated.next,
 				removed: [...worktreeMigrated.removed, ...egoMigrated.removed],
 			};
-			const finalBundles = migrated.next;
-			// ★ 2026-10-30（用户要求「增加日志」）：**每次启动都打一行**（不只补登记时）——
-			//   现场诊断"界面是 dsh 原生形态"时，第一个要看的就是这三个数：现有 / 随包 / 缺几个。
-			//   以前只在"真的补了"时打一行，于是"bundles 已经是全的、问题在别处"这种情况完全看不出来 ✗。
+			const removedOptional: string[] = [];
+			const finalBundles = optionalOffBundles.length
+				? migrated.next.filter(name => {
+					if (optionalOffBundles.includes(name)) { removedOptional.push(name); return false; }
+					return true;
+				})
+				: migrated.next;
+			if (removedOptional.length) {
+				this._appendLog(`optional plugins removed from profile (${removedOptional.length}): ${removedOptional.join(', ')}`);
+			}
 			this._profileBundlesStats = {
 				existing: current.length,
 				desired: desired.length,
@@ -3032,8 +3254,12 @@ export class DshHostSupervisor extends Disposable {
 			// （老 profile 的 cordis.patch.yml 可能还残留上一轮修复写下的 disabled 覆盖）。
 			const legacySessionSearch = this._requestedOptions?.legacySessionSearch === true;
 			await this._syncOfficialSessionSearchRows(pkgFile, finalBundles, legacySessionSearch);
-			if (!merged.changed && !migrated.removed.length) {
-				return;
+			// ★ 2026-11-28：`removedOptional` 也必须触发写盘 —— 否则"默认关闭"只改了内存里的
+			//   `finalBundles`（日志显示 39 项），磁盘上仍是 52 项，下一轮又原样装回来。
+			if (!merged.changed) {
+				if (!migrated.removed.length && !removedOptional.length) {
+					return;
+				}
 			}
 			json.dsh = json.dsh ?? {};
 			json.dsh.profile = json.dsh.profile ?? {};
@@ -3403,7 +3629,7 @@ export class DshHostSupervisor extends Disposable {
 			await prepareDshHostForUpdate({
 				hasHost: () => this._status.state === 'running' || !!child?.pid && pidAlive(child.pid) || !!lease && pidAlive(lease.pid),
 				ownsHost: () => !!child && !this._reused,
-				getActivity: () => this.getActivity(),
+				getActivity: () => this._getActivityForUpdate(token),
 				stopHost: () => this.releaseHost(),
 				hostStopped: () => !child?.pid || !pidAlive(child.pid),
 			}, token);
@@ -3519,15 +3745,19 @@ export class DshHostSupervisor extends Disposable {
 	/**
 	 * 每 200 ms 探一次 mux 路由，第一次可用就发布 `onMuxReady`。
 	 * P0-3：`early=true` 时允许在 starting 阶段并行探测，结果暂存到 `_muxProbePending`；
-	 * 仍最多探 60 s，Host 换代立即放弃。
+	 * starting 阶段受启动总预算约束；running 后另有 60 s 路由预算，Host 换代立即放弃。
 	 */
 	private async _probeMuxAfterReady(origin: string, generation: number, early = false): Promise<void> {
 		const t0 = Date.now();
-		for (let i = 1; Date.now() - t0 < 60_000; i++) {
-			if (generation !== this._generation || (!early && this._status.state !== 'running')) {
+		for (let i = 1; ; i++) {
+			const state = this._status.state;
+			if (generation !== this._generation || this._muxReadyPublished || (state !== 'running' && !(early && state === 'starting'))) {
 				return;
 			}
-			const status = await probeMuxRouteOnce(origin, 1500);
+			const deadline = state === 'running' ? (this._readyAt || t0) + 60_000 : t0 + STARTUP_MAX_MS;
+			if (Date.now() >= deadline) { break; }
+			const status = await probeMuxRouteOnce(origin, Math.max(1, Math.min(1500, deadline - Date.now())));
+			if (generation !== this._generation || this._muxReadyPublished || (this._status.state !== 'running' && !(early && this._status.state === 'starting'))) { return; }
 			if (status !== undefined) {
 				const afterReadyMs = this._readyAt ? Math.max(0, Date.now() - this._readyAt) : 0;
 				const result = { generation, afterReadyMs, probes: i, status };
@@ -3722,9 +3952,14 @@ export class DshHostSupervisor extends Disposable {
 			child.once('error', err => finish(() => reject(err)));
 
 			if (pipe && token) {
-				DshBridgeClient.connect(pipe, STARTUP_TIMEOUT_MS, () => settled || generation !== this._generation, this._opts.log).then(async bridge => {
+				connectStartupBridge({
+					connect: (timeoutMs, cancelled) => DshBridgeClient.connect(pipe, timeoutMs, cancelled, this._opts.log),
+					params: { token, instanceId: this._opts.instanceId, ownerRecord: this._ownershipFile },
+					timeoutMs: STARTUP_MAX_MS,
+					isCancelled: () => settled || generation !== this._generation || child.exitCode !== null,
+					log: line => this._appendLog(line),
+				}).then(({ bridge, hello }) => {
 					try {
-						const hello = await bridge.register({ token, instanceId: this._opts.instanceId, ownerRecord: this._ownershipFile });
 						if (settled) {
 							bridge.dispose();
 							return;
@@ -4217,6 +4452,11 @@ export class DshHostSupervisor extends Disposable {
 	 * 任一文件读不到返回 undefined；内容比对与暂存指纹共用这份快照。
 	 */
 	private _readEntryFile(dir: string): string | undefined {
+		const cache = this._bundledEntryCache;
+		const isBundledSource = cache !== undefined && !/[\\/]node_modules[\\/]/.test(dir) && !/\.staging-|\.stale-/.test(dir);
+		if (isBundledSource && cache.has(dir)) {
+			return cache.get(dir);
+		}
 		try {
 			const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 			const main = typeof pkg?.main === 'string' && pkg.main ? pkg.main : join('lib', 'index.js');
@@ -4237,8 +4477,15 @@ export class DshHostSupervisor extends Disposable {
 				}
 			};
 			walk(dirname(rel));
-			return JSON.stringify([...files].sort().map(file => [file, normalizeEntryText(readFileSync(join(dir, file), 'utf8'))]));
+			const res = JSON.stringify([...files].sort().map(file => [file, normalizeEntryText(readFileSync(join(dir, file), 'utf8'))]));
+			if (isBundledSource) {
+				cache.set(dir, res);
+			}
+			return res;
 		} catch {
+			if (isBundledSource) {
+				cache.set(dir, undefined);
+			}
 			return undefined;
 		}
 	}

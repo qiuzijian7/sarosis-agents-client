@@ -12,6 +12,7 @@ import { apply } from '../lib/index.js';
 import { MARKET_JWT_REF } from '../lib/marketClient.js';
 import { readInstalled } from '../lib/installedLedger.js';
 import { publishPluginVersion } from '../lib/publisher.js';
+import { subscribeStartupReconcile } from '../lib/installedReconcile.js';
 
 function packageOf(mask = 0, version = '1.0.0') {
 	const resources = { bots: [{ id: 'helper', path: 'bots/helper/.agent.md' }] };
@@ -138,7 +139,7 @@ test('marketplace real action uploads, installs, upgrades and removes Bot plugin
 	assert.equal(first.ok, true, first.error);
 	assert.equal(first.packageName, '@demo/bot-plugin');
 	assert.equal(installCount, 1);
-	const map = await action('installed', {});
+	const map = await action('installed', { checkUpdates: true });
 	assert.equal(map.ok, true, map.error);
 	assert.equal(map.items.find(row => row.storeId === 'demo-bot' || row.slug === 'demo-bot').upgradable, true);
 	const updated = await action('upgrade', { kind: 'agent', slug: 'demo-bot', version: '1.1.0' });
@@ -166,4 +167,89 @@ test('marketplace real action uploads, installs, upgrades and removes Bot plugin
 	assert.equal(viaTool.ok, true, JSON.stringify(viaTool));
 	assert.equal(installCount, 3);
 	assert.equal((await action('uninstall', { kind: 'agent', slug: 'demo-bot' })).ok, true);
+});
+
+test('startup market agent requests background rescan, not blocking explicit activation on agents list', async t => {
+	const root = await mkdtemp(join(tmpdir(), 'vssaros-market-startup-'));
+	const cleanups = [];
+	let requested = 0, explicit = 0, resolve;
+	const requestedPromise = new Promise(done => { resolve = done; });
+	const agents = { requestRescan() { requested++; resolve(); return { scheduled: true }; }, async rescan() { explicit++; throw new Error('startup must not call blocking rescan'); } };
+	const ctx = {
+		effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') { cleanups.push(cleanup); } return cleanup; },
+		on: () => () => {}, get: () => undefined,
+		inject(names, fn) { if (names.join(',') === 'vssarosAgents') { const cleanup = fn({ vssarosAgents: agents }); if (cleanup) { cleanups.push(cleanup); } } },
+	};
+	t.after(async () => { for (const cleanup of cleanups.reverse()) { await cleanup(); } await rm(root, { recursive: true, force: true }); });
+	await apply(ctx, { dataRoot: root });
+	await requestedPromise;
+	assert.equal(requested, 1);
+	assert.equal(explicit, 0);
+});
+
+test('startup ledger scan waits until after appReady, shares across planes, isolates snapshots and drops unloaded listeners', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const root = {};
+	const callbacks = new Set();
+	const ready = { onReady(fn) { callbacks.add(fn); return () => callbacks.delete(fn); } };
+	let scans = 0, complete;
+	const reports = [[], [], []];
+	const task = new Promise(resolve => { complete = resolve; });
+	const stops = reports.map((rows, index) => subscribeStartupReconcile({ root, dataRoot: 'test-startup-root', ready,
+		run: async () => { scans++; return task; }, onReport: report => { rows.push(report); if (index === 0) { report.ghosts.push('changed-by-consumer'); } } }));
+	t.after(() => stops.forEach(stop => stop()));
+	t.mock.timers.tick(60_000); await Promise.resolve(); assert.equal(scans, 0);
+	for (const callback of callbacks) { callback(); }
+	t.mock.timers.tick(14_999); await Promise.resolve(); assert.equal(scans, 0);
+	t.mock.timers.tick(1); await Promise.resolve(); assert.equal(scans, 1);
+	stops[2]();
+	complete({ scanned: 127, ghostCount: 127, ghosts: ['original'] });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(reports[0].length, 1);
+	assert.deepEqual(reports[1][0].ghosts, ['original']);
+	assert.equal(reports[2].length, 0);
+	const cached = [];
+	const stop = subscribeStartupReconcile({ root, dataRoot: 'test-startup-root', ready, run: () => assert.fail('must share completed report'), onReport: report => cached.push(report) });
+	t.after(stop);
+	assert.deepEqual(cached[0].ghosts, ['original']);
+});
+
+test('last subscriber cancels queued scan; late result cannot resurrect and roots do not share diagnostics', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let scans = 0;
+	const reports = [];
+	const root = {};
+	const stop = subscribeStartupReconcile({ root, dataRoot: 'cancel-root', run: async () => { scans++; return {}; }, onReport: report => reports.push(report) });
+	stop(); t.mock.timers.tick(20_000); await Promise.resolve(); assert.equal(scans, 0);
+	let complete;
+	const late = new Promise(resolve => { complete = resolve; });
+	const pending = subscribeStartupReconcile({ root, dataRoot: 'cancel-root', run: () => late, onReport: report => reports.push(report) });
+	t.mock.timers.tick(15_000); await Promise.resolve(); pending();
+	complete({ scanned: 1 }); await new Promise(resolve => setImmediate(resolve)); assert.equal(reports.length, 0);
+	const cleanups = ['first-root', 'second-root'].map(dataRoot => subscribeStartupReconcile({ root, dataRoot, run: async () => { scans++; return { scanned: 2 }; }, onReport: report => reports.push(report) }));
+	t.after(() => cleanups.forEach(cleanup => cleanup()));
+	t.mock.timers.tick(15_000); await new Promise(resolve => setImmediate(resolve));
+	assert.equal(scans, 2); assert.equal(reports.length, 2);
+});
+
+test('real marketplace apply shares one post-ready readonly ledger scan across three planes', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const dataRoot = await mkdtemp(join(tmpdir(), 'vssaros-market-reconcile-'));
+	const cleanups = [], readyListeners = new Set(), logs = [];
+	let complete;
+	const completed = new Promise(resolve => { complete = resolve; });
+	t.mock.method(console, 'info', line => { logs.push(String(line)); if (String(line).includes('startup reconcile')) { complete(); } });
+	const root = {};
+	for (let i = 0; i < 3; i++) {
+		const ctx = { root, on: () => () => {}, inject() {}, get: name => name === 'appReady' ? { onReady(fn) { readyListeners.add(fn); return () => readyListeners.delete(fn); } } : undefined,
+			effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') { cleanups.push(cleanup); } } };
+		await apply(ctx, { dataRoot });
+	}
+	t.after(async () => { for (const cleanup of cleanups.reverse()) { await cleanup(); } await rm(dataRoot, { recursive: true, force: true }); });
+	t.mock.timers.tick(60_000); await new Promise(resolve => setImmediate(resolve));
+	assert.equal(logs.filter(line => line.includes('startup reconcile')).length, 0);
+	for (const callback of readyListeners) { callback(); }
+	t.mock.timers.tick(15_000);
+	await completed;
+	assert.equal(logs.filter(line => line.includes('startup reconcile')).length, 1);
 });

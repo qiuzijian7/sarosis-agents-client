@@ -73,6 +73,23 @@ export function apply(ctx) {
 	// 日志桥放在最前：foundation 是最早加载的 @vssaros 插件，越早挂上，漏掉的 warn 越少
 	// （理由与机制见 lib/logBridge.js；失败不抛，不拖垮底座）。
 	installLogBridge(ctx);
+	// 启动尾巴诊断（默认关闭，只有 VSSAROS_BOOT_TRACE=1 才跑）：每秒列出**仍在激活中**的 entry。
+	// 放在 foundation 是因为它是最早加载的 @vssaros 插件 ⇒ 能看到 Host 中段那几秒空档由谁占着。
+	// 只报带在飞任务/inertia 的行，长期 inactive 的官方工具行不算（否则会把设计上的禁用误报成卡顿）。
+	if (process.env.VSSAROS_BOOT_TRACE === '1') {
+		const loader = (() => { try { return ctx.get?.('loader'); } catch { return undefined; } })();
+		const timer = setInterval(() => {
+			try {
+				const pending = [...(loader?.entries?.() ?? [])]
+					.filter(entry => entry?._initTask || entry?.fiber?.inertia)
+					.map(entry => entry?.options?.id ?? '?');
+				console.log(`[vssaros-foundation] boot-trace t=${Math.round(process.uptime() * 1000)}ms pending(${pending.length}): ${pending.slice(0, 10).join(', ')}`);
+				if (!pending.length) { clearInterval(timer); }
+			} catch { /* 诊断永不抛 */ }
+		}, 1000);
+		timer?.unref?.();
+		ctx.effect(() => () => clearInterval(timer));
+	}
 	const service = createFoundationService();
 	// tracker 约定与 bridge 一致（cordis 注入时挂上真实 ctx）。
 	Object.defineProperty(service, Symbol.for('cordis.tracker'), {
@@ -89,3 +106,4 @@ export function apply(ctx) {
 	// ★ 本机已降 danger-full-access，看不出差别 ⇒ 验收靠 check-host-config.mjs 的 A5 夹具断言。
 	installMultiRootFs(ctx, service);
 }
+

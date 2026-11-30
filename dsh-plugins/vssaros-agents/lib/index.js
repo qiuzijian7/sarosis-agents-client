@@ -30,9 +30,14 @@ import { join } from 'node:path';
 import { askAssignment, cancelAssignment, createAssignment, installAssignmentTracker, listAssignments } from './assignments.js';
 import { installOfficialTeamAdapter } from './officialTeamAdapter.js';
 import { createLazyPresetFill } from './lazyPresetFill.js';
-import { allowlistDenyOf, pickLazyEagerKeys, avatarColorOf, isDelegatableAgent, isShownAgent, presetIdOf, summarizeAgents, toPresetDefinition } from './core/agents.js';
+import { agentDisplayOf, allowlistDenyOf, noteCountsOf, pickLazyEagerKeys, avatarColorOf, isDelegatableAgent, isShownAgent, presetIdOf, SHARED_PRESET_ID, summarizeAgents, toPresetDefinition, usesSharedPreset } from './core/agents.js';
+import { presetIdFor, setPresetRouting } from './core/presetRouting.js';
+import { mergeCapabilities, toolBudgetProblems } from './core/packs.js';
 import { agentModelRouteOf, applyModelSelection, prevalidateRoutes, setAgentModelRoutes } from './modelSelection.js';
 import { botIdentityProjection } from './core/botIdentity.js';
+import { botDisplayOf, setBotDirectory } from './core/botDirectory.js';
+import { clearSessionBotHints, runtimePersonaOf, runtimeSkillsOf, runtimeToolsOf, waitForBotId } from './core/presetRuntime.js';
+import { createBotSession } from './botSession.js';
 import { writeBotIdentity } from './botIdentityWriter.js';
 import { createAgentFromDraft, deleteAgent, previewAgentDraft, readAgentDraft, resetAgentModel, resetAgentOverrides, setAgentMemoryLimits, setAgentSubagent, updateAgentFromDraft } from './create.js';
 import { draftFromAgentMd, modelCandidatesOf } from './core/create.js';
@@ -191,18 +196,45 @@ function scheduleLazyFill(state, config, total) {
 	console.warn(`[vssaros-agents] lazy 注册：启动注册 ${state.registered.size} 个 preset，其余 ${Math.max(0, total - state.registered.size)} 个按需补齐，兜底等待 appReady 后 ${Math.round(LAZY_FILL_DELAY_MS / 1000)}s`);
 }
 
-/** lazy 窗口内要用一个还没注册的 preset 建会话 ⇒ 先补齐（否则 session.create 会报未知 preset）。 */
+/**
+ * lazy 窗口内要用一个还没注册的 preset 建会话 ⇒ 只等**它自己**注册完。
+ *
+ * ★ 2026-11-28：原来 `await fillNow()` 会等整轮 28 个补齐（实测 16.4s，串行时 21s）——
+ *   用户点"新建会话"就得陪着等完与自己无关的 27 个。现在把目标 preset 标成优先项
+ *   （applyDesired 的 worker 会先取它），然后只轮询"目标是否已注册"；其余项继续后台补齐。
+ *   超时后仍然返回，让 `session.create` 用它自己的错误口径说话（不无限挂住）。
+ */
 async function ensureLazyPreset(presetId) {
 	const state = lazyPresetHooks.state;
 	if (!state?.lazyFill || typeof presetId !== 'string' || !presetId) {
 		return;
 	}
-	for (const entry of state.registered.values()) {
-		if (entry.presetId === presetId) {
+	const registered = () => {
+		for (const entry of state.registered.values()) {
+			if (entry.presetId === presetId) {
+				return true;
+			}
+		}
+		return false;
+	};
+	if (registered()) {
+		return;
+	}
+	state.priorityPresets ??= new Set();
+	state.priorityPresets.add(presetId);
+	void state.lazyFill.fillNow().catch(() => undefined);
+	const deadline = Date.now() + 10_000;
+	while (Date.now() < deadline) {
+		await new Promise(resolve => setTimeout(resolve, 25));
+		if (!state.lazyFill) {
+			return;
+		}
+		if (registered()) {
+			state.priorityPresets.delete(presetId);
 			return;
 		}
 	}
-	await state.lazyFill.fillNow();
+	console.warn(`[vssaros-agents] 优先补齐 preset 超时（10s）：${presetId}`);
 }
 
 /** 已经探测过的 preset（每个只打一行，避免刷屏）。 */
@@ -241,6 +273,41 @@ export function probeToolScope(toolsOf, presetId, created) {
 			+ ` ⇒ pwsh=${has('pwsh')} read=${has('read')} write=${has('write')} run_code=${has('run_code')}`
 			+ `（shell 类里还有：${names.filter((n) => /pwsh|bash|shell|exec/.test(n)).slice(0, 6).join(',') || '无'}）`);
 	} catch { /* 诊断永不抛 */ }
+}
+
+/** `/agent/created` 之后活 agent 出现的等待窗口（ms）：`sc.create` 返回时运行注册表可能还没登记。 */
+const LIVE_AGENT_WAIT_MS = 800;
+/** 等待窗口内的轮询间隔（ms）。 */
+const LIVE_AGENT_POLL_MS = 25;
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * 创建链路的身份绑定（`lib/botSession.js` 的单入口调它）。
+ *
+ * 为什么不在创建返回时立刻写：`agent/created` 可能在 `create` 返回之前/之后派发，
+ * 而 `appendPluginRecord` 必须拿到**活的 agent**（要 `agent.session`）⇒ 这里等它出现再写，
+ * 最多等 `LIVE_AGENT_WAIT_MS`；等不到就放弃（preset 作用域那条仍会写，判据可退回 preset 推断）。
+ *
+ * 为什么可以与 preset 作用域那条**并存**：两条写的是同一份 `botId/presetId/展示快照`
+ *（展示都来自 `botDirectory`）⇒ `writeBotIdentity` 按 `sameBotIdentity` + "已有快照就不重写"判重，
+ * 先到的那条胜出，后到的返回 `already`。合组后 preset 作用域那条会因为拿不到 `agentId` 而停写，这里成为唯一来源。
+ */
+async function bindCreatedBotIdentity(state, sessionId, who, presetId) {
+	const botId = String(typeof who === 'string' ? who : who?.id ?? '').trim();
+	if (!botId) { return { ok: false, reason: 'no-bot' }; }
+	const deadline = Date.now() + LIVE_AGENT_WAIT_MS;
+	let live;
+	while (!(live = state?.agents?.get?.(sessionId)) && Date.now() < deadline) {
+		await sleep(LIVE_AGENT_POLL_MS);
+	}
+	if (!live) { return { ok: false, reason: 'no-live-agent' }; }
+	// 调用方给了完整定义就以它为准（IM / 群成员可能只给 `{ id }` ⇒ 退回目录）。
+	const fromCaller = typeof who === 'object' && who ? agentDisplayOf(who) : {};
+	// ★ 期 4：身份记录写**实际跑的 preset**（单入口从 create 结果拿到）；没给就按路由表/纯函数推。
+	const actual = String(presetId ?? '').trim() || presetIdFor(botId);
+	const ident = { botId, presetId: actual, ...botDisplayOf(botId), ...fromCaller };
+	return writeBotIdentity({ projections: state.projections }, live, ident);
 }
 
 /** 给 sessionController 套一层：`create({ agentPreset })` 之前先确保那个 preset 已注册。 */
@@ -303,6 +370,8 @@ function sectionOrderOf(child) {
 /** 角色 2：preset 内的人设注入 + 工具 allowlist（无状态、无页面）。 */
 function applyPersona(ctx, config) {
 	const staticPersona = String(config.persona);
+	// ★ 2026-11-28（P0 期 2）：共享档 —— 人设正文按会话的 bot 记录取，静态声明只是兜底。
+	const runtimePersona = config.runtimePersona === true;
 	/** 会话投影服务（装配时读当前人格；未注入则退回 preset 自带人设）。 */
 	let projections;
 	// 人设段的动态文本要读投影，而 section 必须注册在 **preset 作用域**（作用域遮蔽才是 dsh 的覆盖机制），
@@ -341,14 +410,17 @@ function applyPersona(ctx, config) {
 
 	// 人设正文与记忆快照**都为空**时不注册这条 section（空段没有信息，只是给系统提示塞一个空块）。
 	// 工具 allowlist 在下面独立注册，不受这个条件影响 ✓。
-	const hasSectionText = Boolean(staticPersona.trim());
+	// 共享档即使静态正文为空也要注册这条 section（正文运行时按会话取）。
+	const hasSectionText = Boolean(staticPersona.trim()) || runtimePersona;
 	if (hasSectionText) {
 		ctx.inject(['systemPrompt'], child => child.effect(() => child.systemPrompt.section({
 			name: PERSONA_SECTION_NAME,
 			order: sectionOrderOf(child),
 			// **函数形式**：每次装配按 `context.agent` 取该会话的当前人格（会话内切换过就是新的）；
-			// 没切换过 / 取不到 → 退回 preset 自带人设，行为与从前完全一致。有记忆快照就追加 ✓。
-			text: (context) => switchedPersonaText(projections, context) ?? staticPersona,
+			// 没切换过 / 取不到 → 共享档按 bot 记录取 → 再退回 preset 自带人设，行为与从前完全一致。
+			text: (context) => switchedPersonaText(projections, context)
+				?? (runtimePersona ? runtimePersonaOf(projections, context) : undefined)
+				?? staticPersona,
 		})));
 	}
 
@@ -362,7 +434,8 @@ function applyPersona(ctx, config) {
 	//   ⇒ 只要 tools 里有一个全局名，agent 就只剩那几个（saroasis-studio=skill；coder/tester=codebase_*）。
 	// 新做法：口径不变（只收窄 host 层全局工具、基座官方工具始终可用），实现搬到 **agent 作用域**，用 deny。
 	const wanted = Array.isArray(config.tools) ? config.tools.filter(t => typeof t === 'string' && t.trim()) : [];
-	if (wanted.length) {
+	// 共享档没有静态 tools（按会话的 bot 记录取）⇒ 名单为空也要装，否则 allowlist 静默失效。
+	if (wanted.length || config.runtimeTools === true) {
 		installAllowlist(ctx, config, wanted);
 	}
 	// ★ 2026-11-03：会话绑定 = ① 身份记录（这个会话属于哪个 bot）② `.agent.md` 的 `model:` 会话级选择
@@ -372,7 +445,8 @@ function applyPersona(ctx, config) {
 /**
  * 本 preset 的会话（新建 / 恢复都会触发 `agent/created`）：
  *   ① 写 Bot 身份记录（plugin record，见 core/botIdentity.js / lib/botIdentityWriter.js；已写过不重复；
- *      恢复的老会话会被**补写**一条 ⇒ 老会话也逐步有记录）；
+ *      恢复的老会话会被**补写**一条 ⇒ 老会话也逐步有记录；★ v2 起带 name / role / icon / color 展示快照，
+ *      花名册被删/改名后历史会话仍能显示当时的名字与头像底色）；
  *   ② 按 `.agent.md` 的 `model:` 选模型（见 lib/modelSelection.js 头注释的四条规则）。
  *
  * · 与 `installAllowlist` 同一挂法：preset 作用域订阅 `agent/created`，再核一次会话的 agentPreset 防误伤。
@@ -385,7 +459,9 @@ function applyPersona(ctx, config) {
 function installSessionBinding(ctx, config) {
 	const agentId = typeof config.agentId === 'string' ? config.agentId : '';
 	const presetId = typeof config.presetId === 'string' ? config.presetId : '';
-	if (!agentId) {
+	// ★ 2026-11-28（P0 期 2/3）：共享档的人设行没有固定 `agentId` ⇒ botId 按会话的身份记录取。
+	const runtime = config.runtimePersona === true || config.runtimeTools === true;
+	if (!agentId && !runtime) {
 		return;
 	}
 	const deps = { sc: undefined, llm: undefined, projections: undefined };
@@ -403,6 +479,39 @@ function installSessionBinding(ctx, config) {
 	}));
 	const seen = new WeakSet();
 	try {
+		// 一个 bot 的会话绑定：身份记录（v2）+ 会话级模型 + 共享档技能置顶。
+		const bind = (agent, botId) => {
+			if (presetId) {
+				setImmediate(() => {
+					// v2：展示快照由 botDirectory（Host 每次扫描刷新）提供；拿不到就退回"只有判据字段"。
+					const ident = { botId, presetId, ...botDisplayOf(botId) };
+					void writeBotIdentity({ projections: deps.projections }, agent, ident).then((result) => {
+						if (!result.ok && result.reason !== 'already') {
+							console.warn(`[vssaros-agents] agent ${botId} 会话 ${agent.session?.header?.id ?? '?'} 身份记录没写上（${result.reason}）⇒ 按 preset 推断`);
+						}
+					});
+				});
+			}
+			if (runtime) {
+				// 共享档的 skills 不在 preset 声明里（那一行对所有 bot 是同一份）⇒ 按 bot 记录登记给技能服务。
+				const skills = runtimeSkillsOf(deps.projections, agent);
+				if (skills?.length) {
+					try {
+						const svc = ctx.get?.('vssarosSkills') ?? ctx.vssarosSkills ?? null;
+						if (svc && typeof svc.pin === 'function') { svc.pin(botId, [...skills]); }
+					} catch { /* 登记失败不影响会话 */ }
+				}
+			}
+			const route = agentModelRouteOf(botId, 'main');
+			if (!route) { return; }
+			void applyModelSelection(deps, agent, route, { onlyIfBlank: true }).then((result) => {
+				if (result.ok) {
+					console.log(`[vssaros-agents] agent ${botId} 新会话 ${agent.session?.header?.id ?? '?'} 模型 → ${result.selected.provider}/${result.selected.model}`);
+				} else if (result.reason !== 'not-blank' && result.reason !== 'subagent') {
+					console.warn(`[vssaros-agents] agent ${botId} 的模型没选上（${result.reason}）⇒ 该会话跟随默认模型`);
+				}
+			});
+		};
 		ctx.on('agent/created', ({ agent }) => {
 			if (!agent?.session || seen.has(agent)) { return; }
 			if (presetId && deps.projections) {
@@ -411,23 +520,14 @@ function installSessionBinding(ctx, config) {
 				if (typeof current === 'string' && current && current !== presetId) { return; }
 			}
 			seen.add(agent);
-			if (presetId) {
-				setImmediate(() => {
-					void writeBotIdentity({ projections: deps.projections }, agent, { botId: agentId, presetId }).then((result) => {
-						if (!result.ok && result.reason !== 'already') {
-							console.warn(`[vssaros-agents] agent ${agentId} 会话 ${agent.session?.header?.id ?? '?'} 身份记录没写上（${result.reason}）⇒ 按 preset 推断`);
-						}
-					});
-				});
-			}
-			const route = agentModelRouteOf(agentId, 'main');
-			if (!route) { return; }
-			void applyModelSelection(deps, agent, route, { onlyIfBlank: true }).then((result) => {
-				if (result.ok) {
-					console.log(`[vssaros-agents] agent ${agentId} 新会话 ${agent.session?.header?.id ?? '?'} 模型 → ${result.selected.provider}/${result.selected.model}`);
-				} else if (result.reason !== 'not-blank' && result.reason !== 'subagent') {
-					console.warn(`[vssaros-agents] agent ${agentId} 的模型没选上（${result.reason}）⇒ 该会话跟随默认模型`);
+			if (agentId) { bind(agent, agentId); return; }
+			// 共享档：身份记录由创建入口异步写 ⇒ 等它出现（最多 1s）；等不到就只跳过（不猜 bot）。
+			void waitForBotId(deps.projections, agent, { timeoutMs: 1000 }).then((botId) => {
+				if (!botId) {
+					console.warn(`[vssaros-agents] 共享档会话 ${agent.session?.header?.id ?? '?'} 没有 bot 身份记录 ⇒ 跳过身份/模型/技能绑定`);
+					return;
 				}
+				bind(agent, botId);
 			});
 		});
 	} catch (error) {
@@ -455,6 +555,20 @@ function installAllowlist(ctx, config, wanted) {
 		return () => { projections = undefined; };
 	}));
 	const attached = new WeakSet();
+	// ★ 2026-11-28（P0 期 3 + 收口）：共享档没有静态 `tools`，名单按会话的 bot 记录取。
+	//   `createBotSession` 在单飞锁内登记 `beginBotCreationIntent` + `rememberSessionBot` ⇒
+	//   `waitForBotId` 正常 0ms 同步命中；万一外部绕过单入口直调 `sc.create({ agentPreset: 'vssaros-shared' })`
+	//   导致没有身份，**fail-closed** 传空列表 `[]`（收窄全部 host 扩展工具，只留基座官方工具），绝不放开全部。
+	const runtime = config.runtimeTools === true;
+	const staticAgentId = typeof config.agentId === 'string' ? config.agentId.trim() : '';
+	const install = (agent, list, who, forceEmpty = false) => {
+		if (!list?.length && !forceEmpty) { return; }
+		try {
+			agent.ctx.inject(['tools'], scope => scope.effect(() => watchAllowlist(scope, agent, who, list ?? [])));
+		} catch (error) {
+			console.warn(`[vssaros-agents] agent ${who} 的工具白名单没装上（${String(error?.message ?? error)}）`);
+		}
+	};
 	const attach = (agent) => {
 		if (!agent?.ctx || attached.has(agent)) { return; }
 		if (presetId && projections && agent.session) {
@@ -462,12 +576,27 @@ function installAllowlist(ctx, config, wanted) {
 			try { current = projections.stateOf(agent.session, 'agentPreset'); } catch { current = undefined; }
 			if (typeof current === 'string' && current && current !== presetId) { return; }
 		}
-		attached.add(agent);
-		try {
-			agent.ctx.inject(['tools'], runtime => runtime.effect(() => watchAllowlist(runtime, agent, label, wanted)));
-		} catch (error) {
-			console.warn(`[vssaros-agents] agent ${label} 的工具白名单没装上（${String(error?.message ?? error)}）`);
+		if (!runtime) {
+			attached.add(agent);
+			install(agent, wanted, label);
+			return;
 		}
+		attached.add(agent);
+		void (async () => {
+			const botId = staticAgentId || await waitForBotId(projections, agent, { timeoutMs: 1000 });
+			if (!botId) {
+				console.warn(`[vssaros-agents] agent ${label}：共享档会话没有 bot 身份记录 ⇒ fail-closed 收窄全部 host 扩展工具`);
+				install(agent, [], `${label}:unidentified`, true);
+				return;
+			}
+			const tools = runtimeToolsOf(projections, agent);
+			if (!tools) {
+				console.warn(`[vssaros-agents] agent ${botId}：花名册里没有这个 bot ⇒ fail-closed 收窄全部 host 扩展工具`);
+				install(agent, [], `${botId}:missing`, true);
+				return;
+			}
+			install(agent, tools, botId);
+		})();
 	};
 	try {
 		ctx.on('agent/created', ({ agent }) => { attach(agent); });
@@ -541,6 +670,22 @@ function watchAllowlist(runtime, agent, label, wanted) {
 		if (rerun) { rerun = false; schedule(); }
 	};
 	sync();
+	// ★ 2026-11-28（P0 收口：执行面兜底 `tools.guard`）：
+	//   `tools.restrict({ deny })` 依赖 `tools/change` 异步去抖刷新（默认 800ms）；万一新全局工具刚注册、
+	//   模型在同一窗口内发起调用，或者工具绕过了继承层掩码，`tools.guard` 在派发前同步按 `applied`
+	//   再核一次，被拒工具直接返回可理解的原因。
+	let offGuard;
+	try {
+		if (typeof tools.guard === 'function') {
+			offGuard = tools.guard((exec) => {
+				const name = String(exec?.name ?? '').trim();
+				if (name && applied.has(name)) {
+					return `工具 "${name}" 不在当前 Agent（${label}）的允许列表中`;
+				}
+				return undefined;
+			});
+		}
+	} catch { offGuard = undefined; }
 	let off;
 	try {
 		// 工具注册/撤销 ⇒ 可见集变了 ⇒ 快照作废（否则新工具会漏藏，且没有下一次事件来补 ✗）。
@@ -548,9 +693,11 @@ function watchAllowlist(runtime, agent, label, wanted) {
 	} catch { off = undefined; }
 	return () => {
 		try { off?.(); } catch { /* 退订失败不影响收尾 */ }
+		try { offGuard?.(); } catch { /* 同上 */ }
 		try { if (timer) { clearTimeout(timer); timer = undefined; } } catch { /* 同上 */ }
 		try { dispose?.(); } catch { /* 同上 */ }
 		dispose = undefined;
+		offGuard = undefined;
 		applied = new Set();
 	};
 }
@@ -585,6 +732,11 @@ function createRegistrar() {
 		cache: null,
 		/** trailing debounce 定时器（跨 apply 共享，避免两个 plane 各排一轮）。 */
 		syncTimer: null,
+		appReady: false,
+		pendingRescan: false,
+		rosterRevision: 0,
+		rosterPending: false,
+		rosterTask: null,
 	};
 }
 
@@ -611,7 +763,7 @@ function createState(registrar = createRegistrar()) {
 		get lazyFill() { return registrar.lazyFill; }, set lazyFill(value) { registrar.lazyFill = value; },
 		/** 每个 agent 的注册结果与映射缺口（页面显示，用户可见） */
 		diagnostics: [],
-		/** `ctx.agentPresets.list()` 的快照（证明真的进了花名册） */
+		/** 已成功注册的 id；应用就绪后由官方花名册诊断刷新。 */
 		roster: [],
 		/** 本轮扫描的错误 */
 		errors: [],
@@ -650,6 +802,10 @@ async function disposeAllPresets(state) {
 	r.cache = null;
 	r.dirty = true;
 	r.lazyFill = null;
+	r.appReady = false;
+	r.pendingRescan = false;
+	r.rosterPending = false;
+	r.rosterRevision++;
 	for (const entry of entries) {
 		try {
 			await entry.dispose();
@@ -657,6 +813,76 @@ async function disposeAllPresets(state) {
 			/* 已失效即目标 */
 		}
 	}
+}
+
+function refreshPresetRoster(state) {
+	const r = state.registrar;
+	if (!r.appReady || !r.rosterPending || r.rosterTask || !state.presets) { return; }
+	const presets = state.presets;
+	const revision = r.rosterRevision;
+	r.rosterPending = false;
+	r.rosterTask = Promise.resolve().then(async () => {
+		if (!r.appReady || state.presets !== presets || revision !== r.rosterRevision) { return; }
+		const started = performance.now();
+		let outcome = 'error';
+		try {
+			const roster = await presets.list();
+			if (!r.appReady || state.presets !== presets || revision !== r.rosterRevision) { return; }
+			state.roster = roster.map(p => p.id).filter(id => typeof id === 'string').sort();
+			if (r.cache) { r.cache.roster = [...state.roster]; }
+			outcome = 'ok';
+		} catch {
+			if (r.appReady && state.presets === presets && revision === r.rosterRevision) {
+				console.warn('[vssaros-agents] 后台花名册诊断失败，保留已确认注册；下次同步重试');
+			}
+		} finally {
+			console.log(`[vssaros-agents] sync phase=preset-roster reason=post-ready outcome=${outcome} durationMs=${Math.round(performance.now() - started)}`);
+		}
+	}).finally(() => { r.rosterTask = null; refreshPresetRoster(state); });
+}
+
+function flushStartupRescan(state, config) {
+	const r = state.registrar;
+	if (!r.appReady || !r.pendingRescan || !state.presets) { return; }
+	r.pendingRescan = false;
+	void syncOnce(state, state.presets, config, { reason: 'startup-rescan' }).catch(() => {
+		console.warn('[vssaros-agents] 就绪后自动重扫失败，显式重扫仍可重试');
+	});
+}
+
+/** 共享档在 `state.registered` 里的 key（不是 bot id；`planned` 的 key 仍用 bot id）。 */
+const SHARED_KEY = '\u0000shared';
+/** 共享档定义用的代表声明（persona/tools/skills 都空 ⇒ 与"谁当代表"无关）。 */
+const SHARED_REPRESENTATIVE = Object.freeze({ id: 'shared', name: '共享档', persona: '', tools: [], skills: [], capabilities: [] });
+
+/**
+ * 合组开关（默认 off）：`config.presetGrouping === 'shared'` 才把"非委派、不是审查族"的 bot 并入共享档。
+ * ★ 2026-11-28：`capabilities` 不再排除 —— 能力包展开已下移到运行期
+ *   （`core/presetRuntime.js` 用同一份 `mergeCapabilities`），共享档成员的工具/技能与 eager 一致。
+ */
+function groupedAgentsOf(scan, config) {
+	const enabled = String(config?.presetGrouping ?? '').trim().toLowerCase() === 'shared';
+	if (!enabled) { return undefined; }
+	const shared = new Set();
+	for (const agent of scan.agents ?? []) {
+			if (usesSharedPreset(agent)) { shared.add(agent.id); }
+	}
+	return shared;
+}
+
+/** 扫描结果 → 路由表（eager 模式清空）。返回共享成员集合（合组关闭 ⇒ undefined）。 */
+function refreshPresetRouting(scan, config) {
+	const shared = groupedAgentsOf(scan, config);
+	if (!shared) {
+		setPresetRouting(undefined);
+		return undefined;
+	}
+	const map = new Map();
+	for (const agent of scan.agents ?? []) {
+		map.set(agent.id, shared.has(agent.id) ? SHARED_PRESET_ID : presetIdOf(agent.id));
+	}
+	setPresetRouting(map);
+	return shared;
 }
 
 /**
@@ -687,11 +913,19 @@ async function syncPresets(state, presets, config, options = {}) {
 		state.roster = [...cache.roster];
 		state.subagentListSig = cache.subagentListSig;
 		setAgentModelRoutes(cache.scan.agents, provider);
+		// 身份记录 v2 的展示快照 + 共享档的运行期 persona/tools/skills：命中缓存时也要刷新。
+		setBotDirectory(cache.scan.agents);
+		refreshPresetRouting(cache.scan, config);
 		mark('跳过（扫描签名未变）');
 		return cache.scan;
 	}
 	const scan = await measure('agent-scan', () => scanAgentsFromConfig(config, undefined));
 	mark(`扫描完成（${scan.agents.length} 个 agent）`);
+	// 身份记录 v2 的展示快照 + 共享档运行期差异（persona / tools / skills）都从这份扫描结果来；
+	// 写入方与 agent 作用域都无需再各查一遍盘。
+	setBotDirectory(scan.agents);
+	// ★ 期 4：路由表（bot → 实际 preset）。合组关闭 ⇒ 清空 ⇒ `presetIdFor` 等价于 `presetIdOf`。
+	const sharedIds = refreshPresetRouting(scan, config);
 	const errors = [...scan.errors];
 	const diagnostics = [];
 	// ★ 2026-11-03：一个 agent **只对应一个** preset。原来写了 `model-assignment` 的 agent 还会派生一条
@@ -706,14 +940,23 @@ async function syncPresets(state, presets, config, options = {}) {
 	 * @param allowedAgentPresets `null` = 不挂 `tool-subagent`（第一阶段）；数组 = 挂上动态清单。
 	 */
 	const buildDesired = (allowedAgentPresets) => {
-		const desired = scan.agents.map((agent) => ({
-			key: agent.id,
-			agent,
-			...toPresetDefinition(agent, {
-				provider,
-				...(allowedAgentPresets ? { allowedAgentPresets } : {}),
-			}),
-		}));
+		const options = { provider, ...(allowedAgentPresets ? { allowedAgentPresets } : {}) };
+		const desired = scan.agents
+			.filter(agent => !sharedIds?.has(agent.id))
+			.map(agent => ({
+				key: agent.id,
+				agent,
+				...toPresetDefinition(agent, options),
+			}));
+		// ★ 期 4：共享档只注册一次（一份行列表、一个 Loader 树），代表声明的 persona/tools/skills 都空。
+		if (sharedIds?.size) {
+			desired.push({
+				key: SHARED_KEY,
+				agent: SHARED_REPRESENTATIVE,
+				shared: true,
+				...toPresetDefinition(SHARED_REPRESENTATIVE, { ...options, shared: true }),
+			});
+		}
 		return desired;
 	};
 
@@ -759,18 +1002,35 @@ async function syncPresets(state, presets, config, options = {}) {
 		let dispCount = 0;
 		let dispMs = 0;
 		const uptimeMs = () => Math.round(process.uptime() * 1000);
-		for (const { key, agent, definition, notes } of buildDesired(allowedAgentPresets)) {
-			if (only && !only.has(key)) {
-				continue;
+		const work = [...buildDesired(allowedAgentPresets)].filter(entry => !only || only.has(entry.key));
+		// 后台补齐（phase2/fill）是用户在等"新建会话"的那一轮：注册彼此独立，
+		// 有界并发把 28 个 × ~650ms 的串行尾巴压下来；启动两阶段仍严格串行。
+		const concurrency = phase === 'phase2/fill' ? Math.min(3, work.length) : 1;
+		const ordered = new Array(work.length);
+		const indexOf = new Map(work.map((entry, index) => [entry, index]));
+		// 有优先项（用户在等它建会话）就先取它；其余仍按扫描顺序。
+		const remaining = [...work];
+		const takeNext = () => {
+			const priority = state.priorityPresets;
+			if (priority?.size) {
+				const hit = remaining.findIndex(entry => priority.has(entry.definition.id));
+				if (hit >= 0) {
+					return remaining.splice(hit, 1)[0];
+				}
 			}
+			return remaining.shift();
+		};
+		const runOne = async ({ key, agent, definition, notes }) => {
+			const findings = [];
+			const diagnostic = entry => { findings.push(entry); };
 			// 指纹直接取定义本身（含子代理清单）——比手写字段清单更不容易漏
 			const fingerprint = JSON.stringify(definition);
 			const existing = state.registered.get(key);
 			if (existing && existing.fingerprint === fingerprint) {
 				if (record) {
-					diagnostics.push({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes, changed: false });
+					diagnostic({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes, changed: false });
 				}
-				continue;
+				return findings;
 			}
 			if (existing) {
 				// 定义变了：先撤旧的再注册（`register` 对重名会失败，不能直接覆盖）
@@ -795,7 +1055,7 @@ async function syncPresets(state, presets, config, options = {}) {
 				console.log(`[vssaros-agents] register ${definition.id} 用时 ${registerTook}ms（${phase}；进程启动后 ${uptimeMs()}ms）`);
 				state.registered.set(key, { presetId: definition.id, fingerprint, dispose });
 				if (record) {
-					diagnostics.push({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes, changed: true });
+					diagnostic({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes, changed: true });
 				}
 			} catch (e) {
 				const registerTook = Date.now() - registerT0;
@@ -805,9 +1065,19 @@ async function syncPresets(state, presets, config, options = {}) {
 				// 注册失败要看得见（dsh 侧自己的花名册也会留一条带诊断的失败行，但那是它的口径）
 				errors.push(`注册 preset 失败（${definition.id}）：${String(e?.message ?? e)}`);
 				if (record) {
-					diagnostics.push({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes: [...notes, '注册失败'], changed: true });
+					diagnostic({ agentId: agent.id, presetId: definition.id, rows: definition.plugins.length, notes: [...notes, '注册失败'], changed: true });
 				}
 			}
+			return findings;
+		};
+		const worker = async () => {
+			for (let entry = takeNext(); entry; entry = takeNext()) {
+				ordered[indexOf.get(entry)] = await runOne(entry);
+			}
+		};
+		await Promise.all(Array.from({ length: concurrency }, worker));
+		for (const findings of ordered) {
+			for (const entry of findings ?? []) { diagnostics.push(entry); }
 		}
 		if (regCount || dispCount) {
 			console.log(`[vssaros-agents] applyDesired(${phase}) 合计 ${Date.now() - phaseT0}ms：`
@@ -851,6 +1121,8 @@ async function syncPresets(state, presets, config, options = {}) {
 		: undefined;
 	const sourceKeys = new Set(scan.sourceAgentIds ?? []);
 	for (const key of sourceKeys) { eagerKeys?.add(key); }
+	// 共享档是一份被多 bot 复用的 preset ⇒ 首启就该在（否则每个新建会话都要等 10s 补齐）。
+	if (sharedIds?.size) { eagerKeys?.add(SHARED_KEY); }
 	// ★ P0-2：稳定签名只包含输入态；registeredKeys / eagerKeys / lazyFilled 等运行期输出态
 	// 不再进签名，改由 quickScanSignatureOf 的内容变化 + 显式 markDirty 驱动。
 	const signature = sourceSig
@@ -895,18 +1167,43 @@ async function syncPresets(state, presets, config, options = {}) {
 			/* 已失效即目标 */
 		}
 		state.registered.delete(key);
-		diagnostics.push({ agentId: key, presetId: entry.presetId, rows: 0, notes: ['源文件已消失 → 已注销该 preset'], changed: true });
+		diagnostics.push({
+			// 共享档的 key 不是 bot id ⇒ 诊断里留空（页面按 agentId 渲染）。
+			agentId: key === SHARED_KEY ? '' : key,
+			presetId: entry.presetId,
+			rows: 0,
+			notes: ['源文件已消失 → 已注销该 preset'],
+			changed: true,
+		});
 	}
-	try {
-		const roster = await measure('preset-roster', () => presets.list());
-		state.roster = roster.map(p => p.id).filter(id => typeof id === 'string').sort();
-	} catch (e) {
-		errors.push(`读取花名册失败：${String(e?.message ?? e)}`);
+	// ★ 期 4：共享档成员没有自己的 registered key ⇒ 补一行诊断（页面对每个 agent 都要能显示 presetId）。
+	if (sharedIds?.size) {
+		const sharedRows = toPresetDefinition(SHARED_REPRESENTATIVE, { provider, shared: true }).definition.plugins.length;
+		for (const agent of scan.agents ?? []) {
+			if (!sharedIds.has(agent.id) || diagnostics.some(entry => entry.agentId === agent.id)) { continue; }
+			// ★ 能力包在运行期展开（见 core/presetRuntime.js）⇒ 诊断仍按本 agent 自己的声明算，
+			//   否则共享档成员会看不到"未知能力包 / 能力预算"这两类提示。
+			const merged = mergeCapabilities(agent.tools, agent.skills, agent.capabilities);
+			const notes = ['共享档：persona / tools / skills 按会话运行期取（P0 合组目标）'];
+			if (merged.unknown.length) { notes.push(`未知能力包：${merged.unknown.join(', ')}（已忽略，检查 .agent.md 的 capabilities）`); }
+			for (const problem of toolBudgetProblems(merged.tools)) { notes.push(`能力预算：${problem}`); }
+			diagnostics.push({
+				agentId: agent.id,
+				presetId: SHARED_PRESET_ID,
+				rows: sharedRows,
+				notes,
+				changed: false,
+			});
+		}
 	}
-	mark('结束（含撤销消失的 preset + 读花名册）');
+	state.roster = [...state.registered.values()].map(entry => entry.presetId).sort();
+	r.rosterRevision++;
+	r.rosterPending = true;
+	refreshPresetRoster(state);
+	mark('结束（已确认注册；完整花名册诊断后台刷新）');
 	state.diagnostics = diagnostics;
 	state.errors = errors;
-	// 只有整轮无错才记账：注册失败/花名册读失败时下一轮仍要重试，不能被签名短路掉。
+	// 只缓存无错的注册结果；后台诊断失败不触发全量重注册，下一次变更后再诊断。
 	if (signature && errors.length === 0) {
 		r.signature = signature;
 		r.sourceSig = sourceSig;
@@ -951,7 +1248,10 @@ function syncOnce(state, presets, config, options = {}) {
  * 看不到它在飞 ⇒ 并发再起一轮 ⇒ 实测 lazy 下首批 7 个 preset 被注册了 4 遍（多花 ~5s）。
  */
 async function syncSerial(state, presets, config, options = {}) {
+	const started = performance.now();
 	try { await state.syncing; } catch { /* 上一轮失败不影响这一轮 */ }
+	const reason = /^[a-z-]{1,40}$/.test(options.reason ?? '') ? options.reason : 'internal';
+	console.log(`[vssaros-agents] sync phase=queue reason=${reason} durationMs=${Math.round(performance.now() - started)}`);
 	return syncOnce(state, presets, config, options);
 }
 
@@ -1109,6 +1409,16 @@ async function switchPersona(state, config, body) {
 	}
 	if (!target && !personaId) {
 		target = scan.agents.find(a => presetIdOf(a.id) === presetId);
+	}
+	if (!target && !personaId && presetId) {
+		// ★ 2026-11-28（P0 合组）：共享档的 preset id 反查不到 bot ⇒ 用这条会话的身份记录拿 botId。
+		//   （chat-surface 只传 presetId，改客户端要同步 8 份逐字副本 ⇒ 把兜底放在宿主侧。）
+		let botId = '';
+		try {
+			const ident = state.projections?.stateOf?.(agent.session, 'vssaros-bot');
+			botId = typeof ident?.botId === 'string' ? ident.botId.trim() : '';
+		} catch { botId = ''; }
+		if (botId) { target = scan.agents.find(a => a.id === botId); }
 	}
 	if (!target) {
 		// 报错时**把可选名单一起给出来**（模型据此自我纠正；否则它只会反复试同一个名字 ✗）
@@ -1400,11 +1710,25 @@ function applyTopLevel(ctx, config) {
 		});
 		// 会话级模型选择要用官方内部入口 `agents.selectForNextRequest`（见 lib/modelSelection.js）
 		state.rawSessionController = child.sessionController;
+		// ★ 2026-11-28（P0 安全增量）：Bot 会话的**唯一创建入口**（lib/botSession.js）。
+		//   今天 preset id 就是 bot 身份 ⇒ 入口只做"解析 + 创建 + 身份绑定"；
+		//   合组后（多个 bot 共用一个能力 preset）preset id 不再能推出 botId，入口是唯一能带 botId 的地方。
+		state.createBotSession = (agent, options = {}) => createBotSession({
+			sc: state.sessionController,
+			bindIdentity: (sessionId, who, actualPreset) => bindCreatedBotIdentity(state, sessionId, who, actualPreset),
+		}, { agent, ...options });
 		return () => {
 			state.sessionController = undefined;
 			state.rawSessionController = undefined;
+			state.createBotSession = undefined;
 		};
 	}));
+	// Bot 展示目录、preset 路由与进程内会话提示随本挂载的卸载清空（同进程另一份挂载会重新设置）。
+	ctx.effect(() => () => {
+		setBotDirectory(undefined);
+		setPresetRouting(undefined);
+		clearSessionBotHints();
+	});
 	// 模型校验（与官方 selectModel 同口径：`llm.resolveCallConfig`）；到位后预热一次校验缓存
 	ctx.inject(['llm'], child => child.effect(() => {
 		state.llm = child.llm;
@@ -1484,7 +1808,8 @@ function applyTopLevel(ctx, config) {
 		file: join(dataRootOf(config), 'agent-rooms.json'),
 		fallbackCwd: dataRootOf(config),
 		roster: async () => (await scanAgentsFromConfig(config)).agents.filter(isShownAgent).map(a => ({ id: a.id, name: a.name ?? a.id })),
-		presetOf: presetIdOf,
+		// ★ 期 4：合组后成员的实际 preset 由路由表给（`presetIdFor`）；eager 模式等价于 `presetIdOf`。
+		presetOf: presetIdFor,
 		// P1-7：群聊现开会话要过 Workspace Grant ⇒ 按 preset 反查 bot 的 .agent.md 定义
 		//（含 workspaces-read/write）。拿不到定义时由 rooms.js fail-closed，不静默绕过 ✓。
 		agentOfPreset: async (presetId) => {
@@ -1495,6 +1820,12 @@ function applyTopLevel(ctx, config) {
 			} catch { return null; }
 		},
 		sessions: () => state.sessionController,
+		// ★ 2026-11-28：成员影子会话也走 Bot 会话单入口（身份记录 v2 + 合组后仍是正确 botId）。
+		//   懒取（`state.createBotSession` 由 sessionController 的 inject 装上）⇒ 没装就返回 undefined，
+		//   rooms 退回旧的 `sc.create` 直连（精简组合/老版本行为不变）。
+		createBotSession: (agent, options) => (typeof state.createBotSession === 'function'
+			? state.createBotSession(agent, options)
+			: undefined),
 		agents: () => state.agents,
 		workspaces: () => state.workspaceRegistry,
 		append: () => loadAppendPluginRecord(),
@@ -1532,15 +1863,62 @@ function applyTopLevel(ctx, config) {
 		scheduleLazyFill(state, config, 0);
 		const fill = state.lazyFill;
 		const ready = child.get?.('appReady');
-		const stopReady = ready?.onReady ? ready.onReady(() => fill.arm()) : undefined;
-		if (!ready?.onReady) { fill.arm(); }
+		state.registrar.appReady = false;
+		let backgroundTimer;
+		let closing = false;
+		/** 页面在 appReady 之前就来过 ⇒ 等 boot 完成再补（别和官方装配尾巴抢同一个事件循环）。 */
+		const flushPendingBootSync = () => {
+			const reason = state.registrar.pendingBootSync;
+			if (!reason || closing) { return; }
+			state.registrar.pendingBootSync = undefined;
+			console.log(`[vssaros-agents] 就绪后开始首轮 preset 补齐（${reason}）`);
+			void state.lazyFill?.fillNow(reason)?.catch(() => undefined);
+		};
+		const onReady = () => {
+			if (closing) { return; }
+			fill.arm();
+			if (backgroundTimer || state.registrar.appReady) { return; }
+			backgroundTimer = setTimeout(() => {
+				backgroundTimer = undefined;
+				if (closing) { return; }
+				state.registrar.appReady = true;
+				refreshPresetRoster(state);
+				flushStartupRescan(state, config);
+				flushPendingBootSync();
+			}, 0);
+		};
+		const stopReady = ready?.onReady ? ready.onReady(onReady) : undefined;
+		if (!ready?.onReady) { onReady(); }
 		agentsBootSyncHook = (reason) => {
-			console.log(`[vssaros-agents] 延后首轮 preset 同步开始（${reason}）`);
+			// ★ 2026-11-28（实验开关，默认 0 = 零行为变化）：真机 page-trace 显示页面资源在 18.4s 就
+			//   全部到齐（pending=0）、readyState=complete，却要等到 22.2s 才 did-finish-load，且单个
+			//   `client.workspaces.js`(404KB) 在回环上耗时 9.8s ⇒ 不是带宽，是 Host 主线程被占。
+			//   这里给一个可测量开关：把首轮补齐推迟 N 毫秒，用来验证"补齐 vs 首屏"是否互相拖累。
+			const fillDelayMs = Math.max(0, Number(process.env.VSSAROS_AGENTS_FILL_DELAY_MS ?? '0') || 0);
+			if (fillDelayMs > 0) {
+				const timer = setTimeout(() => { void state.lazyFill?.fillNow(reason).catch(() => undefined); }, fillDelayMs);
+				timer?.unref?.();
+				return Promise.resolve();
+			}
+			if (!state.registrar.appReady) {
+				state.registrar.pendingBootSync = reason;
+				return Promise.resolve();
+			}
+			// 页面每 2s 轮询一次都会进来；fillNow 幂等，但日志只该留第一行。
+			if (!state.bootSyncLogged) {
+				state.bootSyncLogged = true;
+				console.log(`[vssaros-agents] 延后首轮 preset 同步开始（${reason}）`);
+			}
 			return state.lazyFill?.fillNow(reason) ?? Promise.resolve();
 		};
 		return async () => {
+			closing = true;
+			clearTimeout(backgroundTimer);
 			agentsBootSyncHook = null;
 			stopReady?.();
+			state.registrar.appReady = false;
+			state.registrar.pendingRescan = false;
+			state.registrar.rosterRevision++;
 			await fill.dispose();
 			if (lazyPresetHooks.state === state) { lazyPresetHooks.state = null; }
 			state.presets = null;
@@ -1621,6 +1999,12 @@ function applyTopLevel(ctx, config) {
 		 * @returns {Promise<{ ok: boolean, agentsRoot: string, registered: number }>}
 		 * @throws 服务还没就绪时抛（调用方按"重启兜底"处理，不静默）
 		 */
+		requestRescan: () => {
+			if (!state.presets) { throw new Error('agentPresets 服务未就绪或已卸载'); }
+			state.registrar.pendingRescan = true;
+			flushStartupRescan(state, config);
+			return { scheduled: true };
+		},
 		rescan: async () => {
 			if (!state.presets) {
 				throw new Error('agentPresets 服务还没就绪（Host 还在启动）');
@@ -1640,11 +2024,13 @@ function applyTopLevel(ctx, config) {
 		 *   **21 个内置 agent 的 `skills[]`/`capabilities[]` 因此永远读不到**）。
 		 *   返回 `{ agentId, capabilities, skills, declared }`；查不到 ⇒ declared:false。
 		 */
-		attachmentsOf: async (preset) => {
+		attachmentsOf: async (preset, botId) => {
 			const text = String(preset ?? '').trim();
-			const agentId = text.startsWith('vssaros-') ? text.slice('vssaros-'.length).trim() : '';
+			// ★ 期 4：合组后 preset id 不再能反查 bot ⇒ 调用方（skills provider）优先传 botId。
+			const agentId = String(botId ?? '').trim()
+				|| (text.startsWith('vssaros-') ? text.slice('vssaros-'.length).trim() : '');
 			const empty = { agentId: '', capabilities: [], skills: [], declared: false };
-			if (!agentId || agentId === 'agent') { return empty; }
+			if (!agentId || agentId === 'agent' || agentId === 'shared') { return { ...empty, agentId }; }
 			try {
 				const scan = await scanAgentsFromConfig(config);
 				const hit = scan.agents.find(a => String(a?.id ?? '') === agentId || String(a?.agent?.id ?? '') === agentId);
@@ -2561,8 +2947,9 @@ function applyTopLevel(ctx, config) {
 							model: a.model,
 							tools: a.tools,
 							personaBytes: Buffer.byteLength(a.persona, 'utf8'),
-							presetId: presetIdOf(a.id),
-							registered: state.roster.includes(presetIdOf(a.id)),
+							// ★ 期 4：展示面走路由（合组后共享成员的实际 preset 不是 `vssaros-<id>`）。
+							presetId: presetIdFor(a.id),
+							registered: state.roster.includes(presetIdFor(a.id)),
 							live: liveOf.get(a.id) ?? null,
 						// ★ 2026-11-04：外部 bot（SuperAgent 主管）只登记在名册里，不写 .agent.md、不注册 preset。
 						})).concat(externalBots().map(externalBotRow)),
@@ -2576,6 +2963,8 @@ function applyTopLevel(ctx, config) {
 						},
 						roster: state.roster,
 						diagnostics: state.diagnostics,
+						// ★ 2026-11-28（P0 指标）：notes 的机器可读统计 —— `convergence` 下降即"声明期差异"在收敛。
+						notesByKind: noteCountsOf(state.diagnostics.flatMap(entry => Array.isArray(entry?.notes) ? entry.notes : [])),
 						errors: [...scan.errors, ...state.errors],
 						...(scan.missing ? { missing: scan.missing } : {}),
 					}));
@@ -2617,8 +3006,13 @@ function applyTopLevel(ctx, config) {
 						roster: state.roster,
 						// ★ 2026-11-03：lazy 补齐还没结束（preset 正在陆续注册）⇒ 前端据此自动重拉，
 						//   否则 Bots 页签会一直显示启动早期那份"大量未注册"的快照。
-						presetsPending: !!state.syncing || (!!state.lazyFill && state.lazyFillDone !== true),
+						// ★ 2026-11-28：只有"首轮两阶段注册还在跑"才算未就绪。
+		//   后台补齐（lazyFill，28 个 × 1–2s ≈ 20s+）是优化动作，不能让它把聊天输入一起挡住
+		//   —— 真机现场就是输入框要等到补齐结束（约 ready 后 30s）才可用。
+		presetsPending: !!state.syncing,
 						diagnostics: state.diagnostics,
+						// ★ 2026-11-28（P0 指标）：notes 的机器可读统计 —— `convergence` 下降即"声明期差异"在收敛。
+						notesByKind: noteCountsOf(state.diagnostics.flatMap(entry => Array.isArray(entry?.notes) ? entry.notes : [])),
 						errors: [...scan.errors, ...state.errors],
 						missing: scan.missing ?? '',
 						agents: shownAgents.map(a => ({
@@ -2633,8 +3027,9 @@ function applyTopLevel(ctx, config) {
 							suggestions: a.suggestions ?? [],
 							color: avatarColorOf(a.id),
 							model: a.model ?? '',
-							presetId: presetIdOf(a.id),
-							registered: state.roster.includes(presetIdOf(a.id)),
+							// ★ 期 4：展示面走路由（合组后共享成员的实际 preset 不是 `vssaros-<id>`）。
+							presetId: presetIdFor(a.id),
+							registered: state.roster.includes(presetIdFor(a.id)),
 							toolCount: Array.isArray(a.tools) ? a.tools.length : 0,
 							personaBytes: Buffer.byteLength(a.persona ?? '', 'utf8'),
 							live: liveRowsByAgent.get(a.id) ?? null,

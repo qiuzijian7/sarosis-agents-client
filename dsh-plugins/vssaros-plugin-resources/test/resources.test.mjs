@@ -159,6 +159,32 @@ test('enabled profile package is discovered once and disable withdraws resources
 	assert.equal(service.status(plan.packageName), null);
 });
 
+test('polling skips listBundles while the profile disk state is unchanged; changes and explicit refresh still list', async t => {
+	const { createResourceDiscovery } = await import(new URL('../lib/discovery.js', import.meta.url).href);
+	const profile = await mkdtemp(join(tmpdir(), 'plugin-resources-profile-'));
+	t.after(() => rm(profile, { recursive: true, force: true }));
+	await writeFile(join(profile, 'package.json'), '{"dsh":{"profile":{"bundles":[]}}}');
+	let lists = 0;
+	let registryRefreshes = 0;
+	const registry = { refresh: async () => { registryRefreshes++; }, register: async () => async () => {}, status: () => null, list: () => [], stop: async () => {} };
+	const discovery = createResourceDiscovery(registry, { profileRoot: profile, pluginManager: () => ({ listBundles: async () => { lists++; return []; } }) });
+	await discovery.refresh({ force: false });
+	assert.equal(lists, 1, 'first poll has no stamp yet ⇒ full list');
+	await discovery.refresh({ force: false });
+	await discovery.refresh({ force: false });
+	assert.equal(lists, 1, 'unchanged profile ⇒ polls must not call listBundles');
+	assert.equal(registryRefreshes, 3, 'registry.refresh still runs on every poll (service readiness retries unchanged)');
+	await writeFile(join(profile, 'cordis.patch.yml'), '- id: x\n  disabled: true\n');
+	await discovery.refresh({ force: false });
+	assert.equal(lists, 2, 'a profile state file changed ⇒ full list');
+	await discovery.refresh();
+	assert.equal(lists, 3, 'explicit refresh (default force) is always a full list');
+	const stale = createResourceDiscovery(registry, { profileRoot: profile, fullRefreshMs: 0, pluginManager: () => ({ listBundles: async () => { lists++; return []; } }) });
+	await stale.refresh({ force: false });
+	await stale.refresh({ force: false });
+	assert.equal(lists, 5, 'the periodic full-refresh safety net still lists');
+});
+
 test('plan configuration failures are cached by version rather than endlessly reparsed', async t => {
 	const { apply } = await resourcesModule();
 	let reads = 0;

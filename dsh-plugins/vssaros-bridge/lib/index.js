@@ -15,6 +15,7 @@ import { CODEBUDDY_ROUTE, createCodeBuddyService } from './codebuddy.js';
 import { createLightAIService } from './lightai.js';
 import { createAgentLensListener, readConfig as readAgentLensConfig } from './agentlens.js';
 import { codebuddyRetryListener } from './codebuddyRetry.js';
+import { createStreamTimingListener } from './conversationPerformance.js';
 
 // 启动计时（2026-10-15，"首启慢"排查）：本行的打印时刻 ≈ node 引导 + dsh 核心 + cordis profile
 // 装载完成的时刻（cordis 在解析插件图时 import 本文件）；与 apply() 里那一条合起来，Host 冷启被拆成
@@ -26,7 +27,7 @@ export const name = 'vssaros-bridge';
 // "optional" semantics. Every listed service is required before apply() runs.
 // `agents` (dsh-agent registry) is part of dsh-base in every supported version (0.1.7 – 0.2.x);
 // `sessionController` comes from dsh-api-session-controller (web template, all supported versions).
-export const inject = ['webServer', 'connection', 'workspaceRegistry', 'agents', 'sessionController', 'settings', 'credentials', 'llm', 'tools'];
+export const inject = ['webServer', 'connection', 'workspaceRegistry', 'agents', 'sessionController', 'settings', 'credentials', 'llm'];
 
 // v2（2026-10-10）：新增**反向通道**（Host → IDE）。此前协议只有 IDE → Host 一个方向，
 // 于是方案 6.7 那句"@vssaros/dsh-ide 的工具执行经控制桥 `ide.request` 回调 VsSaros"**不成立**——
@@ -144,6 +145,27 @@ export function apply(ctx, config = {}) {
 	// 2026-10-15：把进入时刻存下来，好让函数末尾那条"apply done (took …)"报出**同步部分**的耗时 ✓
 	const applyStartMs = Math.round(process.uptime() * 1000);
 	console.log(`[vssaros-bridge] apply (host uptime ${applyStartMs}ms)`);
+	// 启动尾巴诊断（默认关闭，VSSAROS_BOOT_TRACE=1 才跑）：每 2s 列出仍未激活的 entry，
+	// 用来回答"Host 说 ready 后到 appReady 之间到底是谁没装完"。只读，不改装配顺序。
+	if (process.env.VSSAROS_BOOT_TRACE === '1') {
+		const loader = (() => { try { return ctx.get?.('loader'); } catch { return undefined; } })();
+		const timer = setInterval(() => {
+			try {
+				// 只报**真在装**的（有在飞任务/在途 inertia）；长期 inactive 的官方工具行不算。
+				const pending = [...(loader?.entries?.() ?? [])]
+					.filter(entry => entry?._initTask || entry?.fiber?.inertia)
+					.map(entry => entry?.options?.id ?? entry?.id ?? '?');
+				if (!pending.length) {
+					console.log('[vssaros-bridge] boot-trace: all entries active');
+					clearInterval(timer);
+					return;
+				}
+				console.log(`[vssaros-bridge] boot-trace pending(${pending.length}): ${pending.slice(0, 12).join(', ')}`);
+			} catch { /* 诊断永不抛 */ }
+		}, 2000);
+		timer?.unref?.();
+		ctx.effect(() => () => clearInterval(timer));
+	}
 	// P1-6（2026-11-10）：会话创建时的根集快照（**只诊断，不授权**）。
 	// 两条信息的交汇点在这里：`session.start` 给 sessionId，`workspace.context` 给根集变更。
 	const sessionRoots = createSessionRootBindings();
@@ -620,6 +642,7 @@ export function apply(ctx, config = {}) {
 		log: line => console.log(`[vssaros-bridge] ${line}`),
 	});
 	ctx.on('llm/stream', codebuddyRetryListener);
+	ctx.on('llm/stream', createStreamTimingListener());
 	// 记账：每次 LLM 调用的 (会话, provider, model, 起止)。只观察、不改请求与 chunk。
 	ctx.on('llm/stream', (options, next) => {
 		const handle = creditLedger.beginCall({
@@ -682,9 +705,12 @@ export function apply(ctx, config = {}) {
 		onChange: why => notifyTofChanged(why),
 	});
 	ctx.provide('vssarosTof', tofService);
-	for (const definition of tofToolDefinitions(tofService)) {
-		ctx.effect(() => ctx.tools.register(definition));
-	}
+	ctx.inject(['tools'], child => {
+		for (const definition of tofToolDefinitions(tofService)) {
+			child.effect(() => child.tools.register(definition));
+		}
+		console.log(`[vssaros-bridge] tools attached (host uptime ${Math.round(process.uptime() * 1000)}ms)`);
+	});
 
 	// ── 审批闸（2026-10-21）：改企业身份的工具必须先问用户 ─────────────────────
 	//   `tof_signin` 会**打开系统浏览器**并把票据写进 dsh 的凭据存储；`tof_signout` 会清掉那份票据
@@ -1270,11 +1296,27 @@ export function apply(ctx, config = {}) {
 						// `workspace/session-activity` waterfall dsh uses for archive admission, so every
 						// provider (turn, job, subagent, schedule) answers for its own family.
 						// Only session ids and family keys cross the pipe — no session content.
-						const ids = ctx.agents.list().map(a => a.id);
-						Promise.all(ids.map(sessionId => ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
-							.then(acts => ({ sessionId, kinds: acts.map(a => String(a.kind)) }), () => ({ sessionId, kinds: ['unknown'] }))))
-							.then(list => send({ id: req.id, result: { live: ids.length, sessions: list.filter(s => s.kinds.length) } }),
-								e => send({ id: req.id, error: { code: -32000, message: String(e?.message ?? e) } }));
+						const run = async () => {
+							const ids = ctx.agents.list().map(a => a.id);
+							if (ids.some(id => typeof id !== 'string' || !id)) {
+								throw new Error('host.activity: invalid agent session id');
+							}
+							const list = await Promise.all(ids.map(async sessionId => {
+								try {
+									const acts = await ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]));
+									if (!Array.isArray(acts) || acts.some(a => typeof a?.kind !== 'string' || !a.kind)) {
+										throw new Error('host.activity: invalid session activity');
+									}
+									return { sessionId, kinds: acts.map(a => a.kind) };
+								} catch (error) {
+									console.warn(`[vssaros-bridge] host.activity failed for ${sessionId}: ${String(error?.message ?? error)}`);
+									return { sessionId, kinds: ['unknown'] };
+								}
+							}));
+							return { live: ids.length, sessions: list.filter(s => s.kinds.length) };
+						};
+						run().then(result => send({ id: req.id, result }),
+							e => send({ id: req.id, error: { code: -32000, message: String(e?.message ?? e) } }));
 						break;
 					}
 					case 'providers.sync': {

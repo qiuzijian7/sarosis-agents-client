@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
 			const id = String(presetId || "").trim();
 			return id.indexOf("vssaros-") === 0 && id.length > 8 && BOT_MODE_PRESET_IDS.indexOf(id) < 0;
 		}
-		/** 会话属于哪个 bot：身份记录（presetId 与当前一致才采信）> 按 preset 推断（botId=null，调用方用花名册反查）。 */
+		/** 会话属于哪个 bot：身份记录（presetId 与当前一致才采信，带 v2 展示快照）> 按 preset 推断（vssaros-shared 无记录则不是具体 bot）。 */
 		function sessionBotOf(projectionValues) {
 			const pv = projectionValues || {};
 			const presetId = String(pv.agentPreset || "").trim();
@@ -46,8 +46,14 @@ window.__ModuleLoader__.load({
 			const rec = pv["vssaros-bot"];
 			const recBot = rec && typeof rec.botId === "string" ? rec.botId.trim() : "";
 			if (recBot && String(rec.presetId || "").trim() === presetId) {
-				return { isBot: true, botId: recBot, presetId: presetId, source: "record" };
+				const out = { isBot: true, botId: recBot, presetId: presetId, source: "record" };
+				if (typeof rec.name === "string" && rec.name.trim()) { out.name = rec.name.trim(); }
+				if (typeof rec.role === "string" && rec.role.trim()) { out.role = rec.role.trim(); }
+				if (typeof rec.icon === "string" && rec.icon.trim()) { out.icon = rec.icon.trim(); }
+				if (typeof rec.color === "string" && rec.color.trim()) { out.color = rec.color.trim(); }
+				return out;
 			}
+			if (presetId === "vssaros-shared") { return { isBot: false, botId: null, presetId: presetId, source: "none" }; }
 			return { isBot: true, botId: null, presetId: presetId, source: "preset" };
 		}
 		/* /vssaros:bot-identity */
@@ -225,10 +231,10 @@ window.__ModuleLoader__.load({
 				// 身份记录的 botId 优先匹配（第 3 步合并 preset 后多个 bot 会共用一个 presetId）；没有记录再按 presetId
 				const agent = (bot.botId && (roster || []).find((a) => a && a.id === bot.botId))
 					|| (roster || []).find((a) => a && a.presetId === presetId) || null;
-				// 名字：agents API 的名字 → preset id 去前缀（API 404 时的兜底；这就是 capsuleApiMissing 的可见后果 ✓）
-				const name = agent ? String(agent.name || agent.id) : presetId.slice(VSSAROS_PREFIX.length);
-				const icon = agent && agent.icon ? String(agent.icon) : name.slice(0, 1);
-				const color = agent && agent.color ? String(agent.color) : "#3b5bdb";
+				// ★ v2 快照兜底（2026-11-28）：花名册被删/改名或 API 404 时，优先用身份记录里的展示快照（name / icon / color），再退回 botId / preset 后缀。
+				const name = agent ? String(agent.name || agent.id) : (bot.name || bot.botId || presetId.slice(VSSAROS_PREFIX.length));
+				const icon = agent && agent.icon ? String(agent.icon) : (bot.icon || name.slice(0, 1));
+				const color = agent && agent.color ? String(agent.color) : (bot.color || "#3b5bdb");
 				const e = react.createElement;
 				const menuItem = (key, label, hint, onClick, disabled) => e("button", {
 					key, type: "button", role: "menuitem", disabled: !!disabled, "data-vssaros-capsule-act": key,

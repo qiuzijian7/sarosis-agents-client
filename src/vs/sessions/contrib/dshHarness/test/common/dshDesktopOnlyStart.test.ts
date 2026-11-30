@@ -118,8 +118,11 @@ suite('启动只露桌面窗口（不许 IDE 闪一下）', () => {
 		const waitAt = shell.indexOf('DshHarnessChannelCommand.WaitViewSelector');
 		assert.ok(createAt > 0 && bootstrapAt > createAt && waitAt > bootstrapAt,
 			'顺序必须是 CreateView → Bootstrap → WaitViewSelector：视图槽可与 Host 启动并行准备');
-		assert.match(shell, /const skinSelector = '\[data-vssaros-wb-tabstrip\],\[data-vssaros-guide-root\]'/,
-			'两个换皮锚点必须用一次并集查询等待，不许串行 1.5s + 7.5s');
+		assert.match(shell, /const skinSelector = '\[data-vssaros-wb-tabstrip\],\[data-vssaros-guide-root\],style\[data-vssaros-skin\]'/,
+			'换皮锚点必须用一次并集查询等待（不许串行 1.5s + 7.5s），且必须含聊天视图上真实存在的皮肤样式标记'
+			+ '（2026-11-28 真机：只认前两个 ⇒ 聊天视图每次白等满 5s 超时 ✗）');
+		assert.match(fs.readFileSync(path.join(process.cwd(), 'dsh-plugins/vssaros-chat-surface/lib/client.skin.js'), 'utf8'),
+			/style\.dataset\.vssarosSkin = "1"/, 'client.skin.js 必须仍以 data-vssaros-skin 标记皮肤样式（锚点依赖它）');
 		assert.match(shell, /timeoutMs: 5000/, '换皮等待必须有 5s 有界预算');
 		assert.ok(!/timeoutMs: 7500/.test(shell), '旧的 7.5s 串行等待不许回来');
 		assert.match(shell, /DshHarnessChannelCommand\.DisposeView/, 'Bootstrap 失败时必须清理预建视图槽');

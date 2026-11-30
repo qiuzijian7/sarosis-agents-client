@@ -24,12 +24,12 @@ import { promises as fsp } from 'fs';
 import { dirname, join } from '../../../../base/common/path.js';
 import { copyDirectoryConcurrently } from './dshConcurrentCopy.js';
 
-/** 实验开关：只有显式 `VSSAROS_PROFILE_SHARED=1` 才走共享首启（默认仍是完整复制）。 */
+/** 默认走共享首启；显式 `VSSAROS_PROFILE_SHARED=0/false/off` 可回退完整复制。 */
 export const SHARED_PROFILE_ENV = 'VSSAROS_PROFILE_SHARED';
 
 export function sharedProfileEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	const value = (env[SHARED_PROFILE_ENV] ?? '').trim().toLowerCase();
-	return value === '1' || value === 'true';
+	return value !== '0' && value !== 'false' && value !== 'off';
 }
 
 /** 只删链接本身：Windows junction 用 `rmdir`，POSIX 的目录符号链接用 `unlink`。 */

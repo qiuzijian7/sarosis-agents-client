@@ -28,6 +28,8 @@ export { MODE_PRESET_IDS };
 
 /** preset id 前缀（与 core/agents.js 的 PRESET_ID_PREFIX 一致）。 */
 export const BOT_PRESET_PREFIX = 'vssaros-';
+/** 共享档 preset id（P0 合组：只能凭身份记录归属到具体 bot，不能按后缀当 botId）。 */
+export const BOT_SHARED_PRESET_ID = 'vssaros-shared';
 
 /** 是不是模式 preset。 */
 export function isModePreset(presetId) {
@@ -46,15 +48,37 @@ export const BOT_IDENTITY_RECORD_TYPE = 'plugin:vssaros/bot-identity';
 /** 身份投影 key（带 wire ⇒ 页面 `summary.projectionValues["vssaros-bot"]` 可读）。 */
 export const BOT_PROJECTION_KEY = 'vssaros-bot';
 
-/** 投影状态版本：字段或折叠语义一变就 +1。 */
-export const BOT_PROJECTION_STATE_VERSION = 1;
+/** 投影状态版本：字段或折叠语义一变就 +1。v2 = 记录带展示快照（name / role / icon / color）。 */
+export const BOT_PROJECTION_STATE_VERSION = 2;
 
-/** 身份记录的数据体（写入口统一走它，别各拼各的）。 */
-export function identityRecordData({ botId, presetId }) {
-	return { v: 1, botId: String(botId ?? ''), presetId: String(presetId ?? '') };
+/** 展示快照字段（固定顺序：写入 / 视图 / 比对都按这份走，别各写一套）。 */
+export const BOT_DISPLAY_FIELDS = Object.freeze(['name', 'role', 'icon', 'color']);
+
+/** 非空字符串才算有值（空白一律当成没写）。 */
+function textOf(value) {
+	return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/** 从一条会话事件里读身份记录；不是就返回 undefined。 */
+/**
+ * 身份记录的数据体（写入口统一走它，别各拼各的）。
+ *
+ * ★ v2（2026-11-28）：除 `botId / presetId` 外再带一份**展示快照**。原因：
+ *   花名册（`.agent.md`）被删/改名后，历史会话只剩一个内部 id 可显示；快照让读取方
+ *   （页面 / 会话列表）在名册缺失时仍能兜底出名字与头像底色。快照只用于展示，判据仍只看 `botId/presetId`。
+ * ⚠ 展示端目前仍优先按名册匹配（记录里的快照是兜底数据，接线见 doc/preset-merge-migration.md 的后续项）。
+ * ⚠ 展示字段一个都没有时输出仍是 v1 的形状（`{"v":2,"botId":…,"presetId":…}` 但不带多余键）⇒
+ *   老读取方按 v1 解析不受影响。
+ */
+export function identityRecordData({ botId, presetId, name, role, icon, color }) {
+	const out = { v: 2, botId: String(botId ?? ''), presetId: String(presetId ?? '') };
+	for (const field of BOT_DISPLAY_FIELDS) {
+		const text = textOf({ name, role, icon, color }[field]);
+		if (text) { out[field] = text; }
+	}
+	return out;
+}
+
+/** 从一条会话事件里读身份记录；不是就返回 undefined。v1 老记录照收（v=1、无展示字段）。 */
 export function botIdentityOfEvent(event) {
 	if (!event || event.type !== BOT_IDENTITY_RECORD_TYPE || event.ignorable !== true) {
 		return undefined;
@@ -62,7 +86,50 @@ export function botIdentityOfEvent(event) {
 	const data = event.data;
 	const botId = typeof data?.botId === 'string' ? data.botId.trim() : '';
 	const presetId = typeof data?.presetId === 'string' ? data.presetId.trim() : '';
-	return botId ? { botId, presetId, atSeq: typeof event.seq === 'number' ? event.seq : -1 } : undefined;
+	if (!botId) { return undefined; }
+	const out = {
+		botId,
+		presetId,
+		v: Number.isInteger(data?.v) && data.v > 0 ? data.v : 1,
+		atSeq: typeof event.seq === 'number' ? event.seq : -1,
+	};
+	for (const field of BOT_DISPLAY_FIELDS) {
+		const text = textOf(data?.[field]);
+		if (text) { out[field] = text; }
+	}
+	return out;
+}
+
+/** 记录 / 投影状态的 wire 视图（判据字段 + 展示快照；固定顺序）。 */
+export function identityView(state) {
+	if (!state) { return null; }
+	const out = { botId: state.botId, presetId: state.presetId };
+	for (const field of BOT_DISPLAY_FIELDS) {
+		const text = textOf(state[field]);
+		if (text) { out[field] = text; }
+	}
+	return out;
+}
+
+/** 判据字段（botId + presetId）是否一致；`v / atSeq / 展示字段`都不参与。 */
+export function sameBotIdentity(a, b) {
+	if (!a || !b) { return false; }
+	return String(a.botId ?? '') === String(b.botId ?? '')
+		&& String(a.presetId ?? '') === String(b.presetId ?? '');
+}
+
+/** 记录里是否已有展示快照（任一字段非空）。 */
+export function hasDisplaySnapshot(identity) {
+	return BOT_DISPLAY_FIELDS.some(field => textOf(identity?.[field]) !== undefined);
+}
+
+/**
+ * 两份身份是否**完全同口径**（含展示字段）。
+ * 只比判据 + 展示字段；`v / atSeq` 不参与（它们不是身份内容）。
+ */
+export function sameIdentity(a, b) {
+	return sameBotIdentity(a, b)
+		&& BOT_DISPLAY_FIELDS.every(field => (textOf(a[field]) ?? '') === (textOf(b[field]) ?? ''));
 }
 
 /** 在事件序列里找**最后一条**身份记录（memory 包等拿不到投影时用；`snapshotEvents()` 的结果）。 */
@@ -76,7 +143,8 @@ export function lastBotIdentityOf(events) {
 }
 
 /**
- * `sessionProjections` 单元：fold 身份记录 → `{ botId, presetId, atSeq }`（没有记录 = null）。
+ * `sessionProjections` 单元：fold 身份记录 → `{ botId, presetId, v, atSeq, name?, role?, icon?, color? }`
+ * （没有记录 = null）。
  * 忽略的事件**必须返回同一引用**（dsh 靠 `Object.is` 抑制下游发布）。
  */
 export function botIdentityProjection() {
@@ -91,7 +159,7 @@ export function botIdentityProjection() {
 		stateVersion: BOT_PROJECTION_STATE_VERSION,
 		wire: {
 			viewSchema: { parse: value => value },
-			view: state => (state ? { botId: state.botId, presetId: state.presetId } : null),
+			view: state => identityView(state),
 		},
 	};
 }
@@ -101,7 +169,7 @@ export function botIdentityProjection() {
  * @param input.agentPreset 会话当前 preset（dsh `agentPreset` 投影）
  * @param input.identity 身份记录（`vssaros-bot` 投影状态 / `lastBotIdentityOf`），可缺
  * @param presetToAgent `(presetId) => agentId | undefined`（花名册反查；缺省不反查）
- * @returns `{ isBot, botId, presetId, source }`；source ∈ 'record' | 'preset' | 'none'
+ * @returns `{ isBot, botId, presetId, source, name?, role?, icon?, color? }`；source ∈ 'record' | 'preset' | 'none'
  */
 export function resolveSessionBot({ agentPreset, identity } = {}, presetToAgent) {
 	const presetId = String(agentPreset ?? '').trim();
@@ -110,7 +178,16 @@ export function resolveSessionBot({ agentPreset, identity } = {}, presetToAgent)
 	}
 	const recBot = typeof identity?.botId === 'string' ? identity.botId.trim() : '';
 	if (recBot && String(identity.presetId ?? '').trim() === presetId) {
-		return { isBot: true, botId: recBot, presetId, source: 'record' };
+		const out = { isBot: true, botId: recBot, presetId, source: 'record' };
+		for (const field of BOT_DISPLAY_FIELDS) {
+			const text = textOf(identity?.[field]);
+			if (text) { out[field] = text; }
+		}
+		return out;
+	}
+	// ★ 共享档没有对应的单一 bot：缺身份记录时不能当成名为 "shared" 的 bot。
+	if (presetId === BOT_SHARED_PRESET_ID) {
+		return { isBot: false, botId: null, presetId, source: 'none' };
 	}
 	let mapped;
 	try { mapped = typeof presetToAgent === 'function' ? presetToAgent(presetId) : undefined; } catch { mapped = undefined; }

@@ -1596,10 +1596,17 @@ export class DshFullWindowContribution extends Disposable {
 		//   那个只在"有页签"时才存在 ⇒ 拿它当锚点会在新会话首屏永远等不到（每次都白等满超时 ✗）。
 		//   总超时（9s）也照常显示 —— 页面本身出问题时不许白屏 ✗。
 		// P3 双锚点：旧布局等常驻页签条外壳；新布局（中栏不再有 TabStrip）等自家 guide 根节点。
-		// 先给旧锚点 1.5s，失败再等新锚点 7.5s ⇒ 总超时仍 9s，且新布局不会每次白等满 9s。
-		const legacyReady = await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-wb-tabstrip]', 1_500).catch(() => false);
+		// ★ 2026-11-28：第一段仅做 250ms 快速试探（保留旧锚点字面量契约），随后用复合选择器
+		//   同时等待两个锚点 8.75s ⇒ 总超时仍 9s，且新布局不再每次固定先白等 1.5s。
+		// ★ 2026-11-28（真机打点：`selector timeout @ +29.8s`，占位每次都靠 9s 超时才撤）：
+		//   桌面默认是**聊天视图**，而 `wb-tabstrip`（旧页签条）与 `guide-root`（仅工作台主页）在它上面
+		//   **都不会出现** ⇒ 必须再认一个"我们的皮肤已生效"的标记：`client.skin.js` 注入的
+		//   `<style data-vssaros-skin>`。它由我们渲染、与皮肤生效同一时刻 ⇒ 不会把官方默认样式闪出来。
+		const tAnchor = Date.now();
+		const legacyReady = await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-wb-tabstrip]', 250).catch(() => false);
 		const vssarosReady = legacyReady
-			|| await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-guide-root]', 7_500).catch(() => false);
+			|| await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-wb-tabstrip], [data-vssaros-guide-root], style[data-vssaros-skin]', 8_750).catch(() => false);
+		this._log.info(`[dshHarness] desktop timing: skin anchor ${vssarosReady ? 'ready' : 'timeout'} after ${Date.now() - tAnchor}ms (view ${chatViewId})`);
 		if (!vssarosReady) {
 			this._log.warn('[dshHarness] desktop: 等换皮超时（9s）⇒ 仍然显示视图（可能是页面本身有问题）');
 		}
@@ -1943,18 +1950,28 @@ export class DshFullWindowContribution extends Disposable {
 		};
 		if (popoutStyle === 'composed') {
 			try {
+				// ★ 2026-11-28（真机：占位一直停在"正在加载界面…"）：原来这两步是**串行**的 ——
+				//   `_openComposed` 里要等换皮锚点（旧锚点 1.5s + 新锚点 7.5s，最多 9s）才返回，
+				//   之后才开始等 mux / 建会话 ⇒ 用户看到的"加载界面"= 页面加载 + 会话等待**相加**。
+				//   会话创建只走 Host API（不依赖视图存在）⇒ 先发起、与视图加载并行。
+				const tBoot = Date.now();
+				const sessionPromise = ensureSessionAfterMux();
+				sessionPromise.then(r => this._log.info(`[dshHarness] desktop timing: session ${r.ok ? 'ready' : 'failed'} after ${Date.now() - tBoot}ms`), () => undefined);
+				sessionPromise.catch(() => undefined);
 				const created = await this._openComposed(auxWindow, windowId, undefined, booting, titleBarH, windowTitle, true);
 				if (!created) {
 					return false;
 				}
+				this._log.info(`[dshHarness] desktop timing: view+skin ready after ${Date.now() - tBoot}ms`);
 				revealComposedView = async () => {
 					const viewId = this._desktopWindows.get(windowId)?.viewId;
 					if (viewId) {
 						await this._dsh.setViewVisible(viewId, true, true);
 					}
 					booting.remove();
+					this._log.info(`[dshHarness] desktop timing: placeholder removed after ${Date.now() - tBoot}ms`);
 				};
-				const result = await ensureSessionAfterMux();
+				const result = await sessionPromise;
 				if (!result.ok) {
 					return false;
 				}

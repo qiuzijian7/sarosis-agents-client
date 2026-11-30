@@ -48,9 +48,11 @@ function makeSeed(root: string): string {
 
 suite('dshHarness / 共享 profile 与延迟物化', () => {
 
-	test('环境变量开关默认关闭，只认 1/true', () => {
-		assert.strictEqual(sharedProfileEnabled({}), false);
+	test('环境变量开关默认开启，0/false/off 可回退完整复制', () => {
+		assert.strictEqual(sharedProfileEnabled({}), true);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: '0' }), false);
+		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: 'false' }), false);
+		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: 'off' }), false);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: '1' }), true);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: ' TRUE ' }), true);
 	});
@@ -196,7 +198,10 @@ suite('dshHarness / 共享 profile 与延迟物化', () => {
 			const binC = path.join(treeC, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 			assert.strictEqual(await isSharedSeedInRuntimeTree(seedA, binC), true, 'dshBin 经 junction 后 realpath 仍同树');
 		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
+			for (const link of ['seed-link', 'seed-link-b', path.join('treeC', 'node_modules')]) {
+				if (fs.existsSync(path.join(root, link))) { fs.unlinkSync(path.join(root, link)); }
+			}
+			fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		}
 	});
 

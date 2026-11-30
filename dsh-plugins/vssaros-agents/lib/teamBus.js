@@ -23,7 +23,7 @@
 //   挂在 globalThis 而不是 ctx.provide：消费者不必依赖本包；任一方 HMR 重载时订阅都不会丢
 //   （订阅表在总线对象上，不在会被重新求值的模块里）。与 feishuEventBus.js 同一做法。
 
-import { presetIdOf } from './core/agents.js';
+import { presetIdFor } from './core/presetRouting.js';
 
 const KEY = Symbol.for('vssaros.team');
 /** 群实现挂在总线对象上（HMR 重载模块也不会丢），以及 createGroup 是否已支持 originTriggerId。 */
@@ -85,7 +85,7 @@ function withRevision2(bus) {
 	bus[GROUPS_STATE] = state;
 	bus.revision = TEAM_BUS_REVISION;
 	bus.features = TEAM_BUS_FEATURES;
-	bus.presetOf = (botId) => presetIdOf(String(botId ?? '').trim());
+	bus.presetOf = (botId) => presetIdFor(String(botId ?? '').trim());
 	bus.describeBot = async (ref) => {
 		const describe = bus[DESCRIBE];
 		if (typeof describe !== 'function') { throw new Error('VsSaros Bots 还没就绪（Host 正在启动，或没装 @vssaros/dsh-agents）'); }

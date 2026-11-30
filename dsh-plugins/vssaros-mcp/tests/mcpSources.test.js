@@ -24,18 +24,21 @@ async function fixture(t, raw = { servers: {} }, options = {}) {
 	const events = [];
 	const warnings = [];
 	const client = { apply() {} };
+	let readyCallback;
+	const appReady = options.manualReady ? { onReady(callback) { readyCallback = callback; return () => { readyCallback = undefined; }; } } : undefined;
+	const tools = new Map();
 	const ctx = {
 		reflect: { get: name => services.get(name) },
 		provide: (name, service) => {
 			assert.equal(services.has(name), false, `duplicate service ${name}`);
 			services.set(name, service);
 		},
-		get: () => ({ import: async () => { if (options.load) { await options.load; } return client; } }),
+		get: name => name === 'appReady' ? appReady : ({ import: async () => { if (options.load) { await options.load; } return client; } }),
 		logger: () => ({ warn: message => warnings.push(message) }),
 		inject() {},
 		on: () => () => {},
 		effect: fn => { const cleanup = fn(); if (typeof cleanup === 'function') { cleanups.push(cleanup); } },
-		tools: { register: () => () => {}, schemas: () => [] },
+		tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name); }, schemas: () => [] },
 		plugin: (_plugin, config) => {
 			events.push(`mount:${config.serverName}`);
 			mounts.set(config.serverName, config);
@@ -53,10 +56,76 @@ async function fixture(t, raw = { servers: {} }, options = {}) {
 	const service = services.get('vssarosMcpSources');
 	t.after(async () => {
 		await Promise.all(cleanups.reverse().map(cleanup => cleanup()));
-		await rm(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 	});
-	return { ctx, service, path, dir, mounts, events, warnings };
+	return { ctx, service, path, dir, mounts, events, warnings, tools, fireReady: () => readyCallback?.(), getReadyCallback: () => readyCallback };
 }
+
+test('automatic initialization and repeated watch ticks wait for appReady; ready does not wait for handshake', async t => {
+	t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+	const entered = deferred(), gate = deferred();
+	const f = await fixture(t, { servers: { slow: http('https://slow.example/mcp') } }, { manualReady: true, awaitMount: async () => { entered.resolve(); await gate.promise; } });
+	t.after(() => gate.resolve());
+	let completed = false;
+	void f.service.ready.then(() => { completed = true; });
+	t.mock.timers.tick(60_000);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(f.events, []);
+	assert.equal(completed, false);
+	assert.equal(f.fireReady(), undefined);
+	await Promise.resolve();
+	assert.deepEqual(f.events, [], 'appReady commit microtasks must not mount new fibers');
+	t.mock.timers.tick(1);
+	await entered.promise;
+	assert.deepEqual(f.events, ['mount:slow']);
+	assert.equal(completed, false);
+	assert.equal(f.mounts.get('slow').startupTimeoutMs, 20_000);
+	gate.resolve();
+	await f.service.ready;
+	assert.equal(completed, true);
+});
+
+test('explicit reconcile before appReady initializes without duplicate later automatic mounts', async t => {
+	const f = await fixture(t, { servers: { explicit: http('https://explicit.example/mcp') } }, { manualReady: true });
+	await f.service.reconcile();
+	await f.service.ready;
+	assert.deepEqual(f.events, ['mount:explicit']);
+	f.fireReady();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(f.events, ['mount:explicit']);
+});
+
+test('stop before appReady rejects readiness and late callbacks/ticks never load client', async t => {
+	t.mock.timers.enable({ apis: ['setInterval'] });
+	const f = await fixture(t, { servers: { late: http('https://late.example/mcp') } }, { manualReady: true });
+	const callback = f.getReadyCallback();
+	const ready = assert.rejects(f.service.ready, /unavailable/i);
+	await f.service.stop(); await ready;
+	assert.equal(f.getReadyCallback(), undefined);
+	callback();
+	t.mock.timers.tick(60_000);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(f.events, []);
+});
+
+test('stop after ready but before its scheduled macro task cancels automatic initialization', async t => {
+	t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+	const f = await fixture(t, { servers: { late: http('https://late.example/mcp') } }, { manualReady: true });
+	const rejected = assert.rejects(f.service.ready, /unavailable/i);
+	f.fireReady();
+	await f.service.stop(); await rejected;
+	t.mock.timers.tick(60_000);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(f.events, []);
+});
+
+test('explicit user removal before appReady triggers real runtime initialization instead of waiting for frozen watcher', async t => {
+	const f = await fixture(t, { servers: { remove: http('https://remove.example/mcp'), keep: http('https://keep.example/mcp') } }, { manualReady: true });
+	await f.tools.get('mcp_remove').execute({ name: 'remove' });
+	await f.service.ready;
+	assert.deepEqual(f.events, ['mount:keep']);
+	assert.ok(!JSON.parse(await readFile(f.path, 'utf8')).servers.remove);
+});
 
 test('publishes one source service and runtime across host/preset apply', async t => {
 	const f = await fixture(t);

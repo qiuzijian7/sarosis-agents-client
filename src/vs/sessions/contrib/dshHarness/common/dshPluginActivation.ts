@@ -42,6 +42,51 @@ export const DSH_UNDISABLABLE_BUNDLES: readonly string[] = [
 	'@vssaros/dsh-worktree',
 ];
 
+/**
+ * **默认不装配**的随包插件（2026-11-28，对标官方 `dsh-official-bundles` 的 `OPTIONAL_BUNDLES`）。
+ *
+ * 官方默认只挂 `dsh-base + dsh-web-app`，其余随包分发但默认关闭、由插件管理器开启；
+ * 我们此前把 49 个随包插件全量装配 ⇒ Host 内装配 17–20 秒。这里只挑**与首屏无关**的几项：
+ * 它们仍随包分发、仍装在 profile 里，用户随时可开（`VSSAROS_ENABLE_OPTIONAL_PLUGINS` 或插件管理器）。
+ *
+ * ⚠ 选取口径：不参与"打开窗口 → 打字"这条链，且缺省不可用时有明确降级：
+ *   · browser       —— headless 浏览器（另起进程、占 9223/9224）
+ *   · imagegen      —— 图像生成
+ *   · kanban        —— 看板（拿不到工作区时本来就只打一行"正常不可用"）
+ *   · dashboard     —— 仪表盘
+ *   · loop          —— 循环编排
+ *   · computer      —— 计算机操作（CUA）
+ *   · unreal        —— Unreal 集成
+ * ⚠ 不要把 `dsh-kb` / `dsh-media` / `dsh-agents` / `dsh-mcp` / `dsh-bridge` 放进来：它们在首屏链上。
+ */
+export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
+	// ⚠ 2026-11-28：`dsh-better-sidebar` 已用**两种指标**验证过，均无收益 ⇒ 不要重复尝试：
+	//   ① 页面资源数：115 → 117（不佳）；② Host 内装配：13.79s → 14.28s（不佳，波动范围内）。
+	//   结论：它的 11.2MB 模块并不在冷启动装配路径上（可能按需 import），关掉只会少功能。
+	// ★ 2026-11-28（Host 启动期 CPU 采样实测，`VSSAROS_HOST_CPU_PROF`）：
+	//   `@deepseek-ai/dsh-experimental-inspector` 单包占 **10.7s CPU**（其中 `jsonByteLength`
+	//   逐项算上下文 JSON 字节数 8.1s），是 Host 内装配 14s 的绝对大头。它是官方**实验性调试检查器**，
+	//   官方 `dsh-official-bundles` 本就把它列在 `OPTIONAL_BUNDLES`（默认关闭）⇒ 我们对齐官方默认。
+	//   需要调试上下文时：`VSSAROS_ENABLE_OPTIONAL_PLUGINS=@deepseek-ai/dsh-experimental-inspector-profile`。
+	'@deepseek-ai/dsh-experimental-inspector-profile',
+	// ★ 2026-11-28（按 bundle 归并的 Host 启动 CPU 采样，44 个里只有少数有可测成本）：
+	//   · `dsh-ego-browser` **不再默认关闭**：它的 1.8s 全是启动期子进程（FFmpeg 探测 + 录屏 worker），
+	//     已按官方 `dsh-sandbox-local`「首次使用才探测」的方式延后（`common/dshEgoBrowserLazy.ts`）。
+	//   · `dsh-deep-ptc-mode` 0.34s —— 模块顶层 `where.exe` 探测 shell，结果是 config schema 的**默认值**
+	//     （官方 schemastery 不支持惰性默认）⇒ 无法懒加载而不改语义；它是需要手动选的可选模式，
+	//     按官方 `OPTIONAL_BUNDLES` 口径默认关闭；需要时 `VSSAROS_ENABLE_OPTIONAL_PLUGINS=dsh-deep-ptc-mode`。
+	//   ⚠ 刻意**不关**：`dsh-vision-router`（1.03s，纯文本模型贴图靠它）、`@vssaros/dsh-superagent`
+	//     （Bot 需常驻收消息）、`@vssaros/dsh-memory`（聊天记忆）；其余 bundle 采样成本 ≈0，关了只少功能。
+	'dsh-deep-ptc-mode',
+	'@vssaros/dsh-browser',
+	'@vssaros/dsh-imagegen',
+	'@vssaros/dsh-kanban',
+	'@vssaros/dsh-dashboard',
+	'@vssaros/dsh-loop',
+	'@vssaros/dsh-computer',
+	'@vssaros/dsh-unreal',
+];
+
 /** 0.2.2-rc.2 官方实验会话搜索 bundle：会挂 `optional-tool-session-query` 并注册 `session_search`。 */
 export const DSH_OFFICIAL_SESSION_SEARCH_BUNDLE = '@deepseek-ai/dsh-experimental-session-search';
 /** 该 bundle 的顶层 group row；禁用它即可连带关掉组内的 sqlite / tool 两行。 */

@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
 			const id = String(presetId || "").trim();
 			return id.indexOf("vssaros-") === 0 && id.length > 8 && BOT_MODE_PRESET_IDS.indexOf(id) < 0;
 		}
-		/** 会话属于哪个 bot：身份记录（presetId 与当前一致才采信）> 按 preset 推断（botId=null，调用方用花名册反查）。 */
+		/** 会话属于哪个 bot：身份记录（presetId 与当前一致才采信，带 v2 展示快照）> 按 preset 推断（vssaros-shared 无记录则不是具体 bot）。 */
 		function sessionBotOf(projectionValues) {
 			const pv = projectionValues || {};
 			const presetId = String(pv.agentPreset || "").trim();
@@ -50,8 +50,14 @@ window.__ModuleLoader__.load({
 			const rec = pv["vssaros-bot"];
 			const recBot = rec && typeof rec.botId === "string" ? rec.botId.trim() : "";
 			if (recBot && String(rec.presetId || "").trim() === presetId) {
-				return { isBot: true, botId: recBot, presetId: presetId, source: "record" };
+				const out = { isBot: true, botId: recBot, presetId: presetId, source: "record" };
+				if (typeof rec.name === "string" && rec.name.trim()) { out.name = rec.name.trim(); }
+				if (typeof rec.role === "string" && rec.role.trim()) { out.role = rec.role.trim(); }
+				if (typeof rec.icon === "string" && rec.icon.trim()) { out.icon = rec.icon.trim(); }
+				if (typeof rec.color === "string" && rec.color.trim()) { out.color = rec.color.trim(); }
+				return out;
 			}
+			if (presetId === "vssaros-shared") { return { isBot: false, botId: null, presetId: presetId, source: "none" }; }
 			return { isBot: true, botId: null, presetId: presetId, source: "preset" };
 		}
 		/* /vssaros:bot-identity */
