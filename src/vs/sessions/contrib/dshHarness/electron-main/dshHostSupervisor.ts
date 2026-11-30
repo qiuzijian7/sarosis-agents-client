@@ -56,7 +56,7 @@ import { normalizeExistingPath, readStoreMetadataValue, repairStoreMetadataConte
 import { DshHostLeaseStore, pidAlive } from './dshHostLeaseStore.js';
 import { stagePluginDir } from './dshPluginStaging.js';
 import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
-import { readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
+import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
 import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
 import { repairBundledPluginFiles, repairProfileDeps } from './dshProfileDepsRepair.js';
 import { copyProfileSeed, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
@@ -2037,6 +2037,10 @@ export class DshHostSupervisor extends Disposable {
 								+ ' ⇒ 本次回落 --port 0：端口会变，前端缓存与 prompt 前缀缓存可能失效');
 						}
 					}
+				}
+				if (hostPort === 0) {
+					hostPort = await allocateLoopbackHostPort();
+					if (hostPort) { this._appendLog(`allocated explicit Host port ${hostPort} for stable webserver reloads`); }
 				}
 				const args = ['--import', pathToFileURL(sessionIdentityPreload).href, ...buildHostArgs(dsh.bin, profile, overlays, hostPort)];
 				// ★★ 2026-10-29（真机：装完最新版本起不来 ⇒ 桌面窗口报「控制桥不可用（Host 未运行）」）：

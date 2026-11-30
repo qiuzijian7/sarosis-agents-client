@@ -1,0 +1,8 @@
+{
+  "origin": "http://127.0.0.1:10833",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) VsSaros/2.2.26305-saros Chrome/142.0.7444.265 Electron/39.8.8 Safari/537.36",
+  "heading": "QA 插件完整使用说明",
+  "injected": false,
+  "overflow": false,
+  "boundary": "Installed Electron 39.8.8 with isolated user data; scoped route forwarding to workspace production Host and QA iframe. Does not validate installed-package seed/update/preload/IPC lifecycle."
+}

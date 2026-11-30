@@ -1,0 +1,10 @@
+{
+  "addAccepted": true,
+  "malformedReplaceRejected": true,
+  "malformedCandidatePreserved": true,
+  "nonAddTargetOptions": [
+    "memory"
+  ],
+  "explicitValidReplaceAccepted": true,
+  "finalQueueEmpty": true
+}

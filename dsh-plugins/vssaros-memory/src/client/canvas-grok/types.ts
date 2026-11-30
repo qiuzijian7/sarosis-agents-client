@@ -79,6 +79,8 @@ export interface CanvasViewport {
 
 /** localStorage 整板快照。 */
 export interface CanvasPersistState {
+  currentProjectId?: string
+  currentProjectLabel?: string
   version: 1
   nodes: CanvasNode[]
   viewport: CanvasViewport

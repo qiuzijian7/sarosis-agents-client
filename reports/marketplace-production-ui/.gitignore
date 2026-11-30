@@ -1,0 +1,10 @@
+qa-home/
+qa-data/
+qa-plugin/
+pnpm-store/
+host.log
+round-*.mjs
+setup-host.mjs
+catalog-host.mjs
+staged-application/
+staged-qa/

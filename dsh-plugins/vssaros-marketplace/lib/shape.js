@@ -65,7 +65,7 @@ function baseOf(pkg) {
 		tags: Array.isArray(p.tags) ? p.tags.map(textOf).filter(Boolean) : [],
 		status: p.status ?? 'active',
 		distributionType: p.distribution_type ?? 'bundle',
-		distribution: p.distribution_meta ?? null,
+		distribution: p.distribution ?? p.distribution_meta ?? null,
 		permissions: p.permissions ?? null,
 		// ★ 2026-11-09：Bot 组合包的组件摘要。列表侧由服务端冗余 `bot`（或 `manifest.bot`），
 		//   详情侧还能从 versions[].manifest.bot 读到；两者同源，避免「列表没有、详情有」。
@@ -126,6 +126,10 @@ export function toPackageDetail(pkg, opts = {}) {
 		// 编辑表单要回显 ⇒ 必须带
 		visibility: p.visibility ?? 'public',
 		featured: p.featured === true,
+		detail_md: textOf(p.detail_md),
+		detail_source: textOf(p.detail_source),
+		detail_fetched_at: p.detail_fetched_at ?? null,
+		source: textOf(p.source),
 		versions: (Array.isArray(p.versions) ? p.versions : []).map(v => ({
 			id: v.id,
 			version: v.version,
@@ -133,6 +137,8 @@ export function toPackageDetail(pkg, opts = {}) {
 			sha256: v.sha256 ?? '',
 			size: v.asset_size ?? 0,
 			isLatest: v.is_latest === true,
+			created_at: v.created_at ?? null,
+			distribution: v.manifest?.distribution ?? v.distribution ?? null,
 			manifest: v.manifest ?? null,
 		})),
 	};
@@ -154,8 +160,10 @@ export function toInstalledItem(entry, latest = '') {
 		kind: entry.kind,
 		slug: entry.storeId,
 		// ★ 2026-11-10：本地知识库用 `知识库列表/<文件夹>` 的真实名字，不再拿容器 id
-		//   （`ext-f0e1fcee`）当显示名。台账商品没有 displayName ⇒ 仍按旧行为用 storeId。
-		name: entry.displayName || entry.storeId,
+		//   （`ext-f0e1fcee`）当显示名。插件优先展示实际包名，最后回退商城标识。
+		name: entry.displayName || entry.packageName || entry.storeId,
+		...(entry.packageName ? { packageName: entry.packageName } : {}),
+		...(entry.format ? { format: entry.format } : {}),
 		version: entry.version,
 		// ★ 2026-10-29：已安装页签的卡片也必须带 `installedVersion`
 		//   —— 否则卡片按"没装"渲染，会出现「已安装列表里的商品显示『安装』按钮」✗

@@ -1,0 +1,39 @@
+{
+  "reference": "Actual Express routes compiled from reference repository src; CLI-only database initialization guard disabled for bundling",
+  "endpoint": "http://127.0.0.1:9462",
+  "checks": [
+    {
+      "name": "publish raw tar.gz and pending review",
+      "passed": true
+    },
+    {
+      "name": "mine ownership and nonadmin rejection",
+      "passed": true
+    },
+    {
+      "name": "admin approval and featured toggle",
+      "passed": true
+    },
+    {
+      "name": "real detail file list text and download",
+      "passed": true
+    },
+    {
+      "name": "actual client install and installed visibility",
+      "passed": true
+    },
+    {
+      "name": "publish new version check upgrade and rollback",
+      "passed": true
+    },
+    {
+      "name": "private metadata and version ownership",
+      "passed": true
+    },
+    {
+      "name": "delete latest recomputes version and administrator status",
+      "passed": true
+    }
+  ],
+  "hostEndpoint": "http://127.0.0.1:9336"
+}

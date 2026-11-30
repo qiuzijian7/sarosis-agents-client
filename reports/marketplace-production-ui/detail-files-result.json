@@ -1,0 +1,15 @@
+{
+  "initial": {
+    "file": "SKILL.md",
+    "content": "# QA SKILL\n默认展示技能说明",
+    "code": "<img onerror=\"literal code\">\n"
+  },
+  "readme": "# QA README\n切换文件成功",
+  "error": "QA 文件暂不可读取",
+  "narrow": {
+    "width": 390,
+    "document": 371,
+    "dialog": 339.2578125,
+    "codeOverflowContained": "auto"
+  }
+}

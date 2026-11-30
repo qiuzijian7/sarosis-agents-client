@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-marketplace",
-  "version": "0.3.36",
+  "version": "0.3.37",
   "description": "VsSaros marketplace: real resource discovery, grouped favorites, native and local decorative themes, installation, upgrade, publishing and review in the dsh Host.",
   "private": true,
   "type": "module",
@@ -12,6 +12,7 @@
   },
   "files": [
     "lib/index.js",
+    "lib/operationJobs.js",
     "lib/client.js",
     "lib/workbench.js",
     "lib/agentTools.js",
@@ -46,11 +47,12 @@
     "cordis.patch.yml",
     "lib/vendor/react.production.min.js",
     "lib/vendor/react-dom.production.min.js",
-    "lib/vendor/README.txt",
+    "lib/vendor/README.md",
     "lib/vendor/LICENSE.react",
     "lib/pluginArchive.js",
     "lib/client.state.js",
     "lib/client.ui.js",
+    "lib/client.detail.js",
     "lib/preferences.js",
     "lib/installPreflight.js"
   ],

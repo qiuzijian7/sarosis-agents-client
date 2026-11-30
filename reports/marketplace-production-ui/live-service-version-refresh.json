@@ -1,0 +1,6 @@
+{
+  "text": "无图标\nqa-refresh-skill\nSkill · qa-author · v1.0.0\n×\n这个商品暂时还没有填写介绍。\n安装\n收藏\n编辑信息\n下架整个包\n资源信息\n作者\nqa-author\n分类\n未分类\n下载量\n0\n资源标识\nqa-refresh-skill\n最新版本\n1.0.0\n更新时间\n2026/11/30\n可见性\n公开\n发布源\nbundle\n包名 / 仓库\n未提供\n创建时间\n2026/11/30\n资源详情\n\n暂未提供详情正文。\n\n包内容 · v1.0.0\n包内文件\nSKILL.md\nmanifest.json\npackage.json\n---\nname: qa-live-skill\ndescription: Production route QA\n---\n# Actual service skill\n\nStep one: inspect installed list.\n\n版本\n1.0.0\n最新\n0 KB\n基准版本\n发布时间：2026/11/30\n完整性 SHA-256\n下架此版本",
+  "versions": [
+    "1.0.0"
+  ]
+}

@@ -131,7 +131,7 @@
 			if (!item || item.isLocal || records[key] || !props.loadMetadata) { return; }
 			var active = true, controller = new AbortController();
 			void props.loadMetadata(item, controller.signal).then(function (r) {
-				if (active && r && r.ok && resourceKey(r) === key) { metadata[1](function (old) { var next = Object.assign({}, old); if (Object.keys(next).length >= 30) { delete next[Object.keys(next)[0]]; } next[key] = { name: r.name, icon: r.icon, cover: r.cover, description: r.description }; return next; }); }
+				if (active && r && r.ok && resourceKey(r) === key) { metadata[1](function (old) { var next = Object.assign({}, old); if (Object.keys(next).length >= 30) { delete next[Object.keys(next)[0]]; } next[key] = r; return next; }); }
 			});
 			return function () { active = false; controller.abort(); };
 		}, [key, props.loadMetadata]);
@@ -149,16 +149,19 @@
 		}
 		function detailBody(p) {
 			var view = enriched(p), s = status(p), full = records[resourceKey(p)] || (props.metadata || {})[resourceKey(p)] || p;
+			var detail = window.MarketplaceDetail;
 			if (panel === 'config') { return configBody(p); }
 			if (panel === 'version') { return h('div', { className: 'vs-mp-inspector-section' }, h('h3', null, '版本与更新'),
 				h('div', { className: 'vs-mp-version-compare' }, fact('本机版本', p.installedVersion || p.version), h(Icon, { name: 'arrow' }), fact('商城更新版本', p.latestVersion || '尚未检出新版本')),
 				h('p', { className: 'vs-mp-muted' }, '未检出更新不等于兼容性验证通过。未知状态不宣称已是最新。'),
 				h('ol', { className: 'vs-mp-upgrade-steps' }, ['查看变更与依赖', '安装预览与明确确认', '验证落盘与实际生效'].map(function (text, i) { return h('li', { key: text }, h('span', null, i + 1), text); })),
+					Array.isArray(full.versions) ? h('ul', { className: 'vs-mp-detail-version-list' }, full.versions.map(function (version) { return h('li', { key: version.version }, h('strong', null, 'v' + version.version + (version.isLatest || version.version === full.version ? ' · 最新' : '')), h('p', null, version.changelog || '未提供更新说明'), detail ? h('small', null, detail.dateOf(version.created_at) + ' · ' + detail.sizeOf(version.size)) : null); })) : null,
 				btn('查看版本记录', function () { props.onDetail(p.slug, p.kind); })); }
 			return h('div', { className: 'vs-mp-inspector-section' }, h('div', { className: 'vs-mp-resource-facts' }, fact('资源类型', resourceLabels[p.kind] || p.kind), fact('来源', p.isLocal ? '本机未发布' : '商城安装记录'), fact('本机版本', p.installedVersion || p.version), fact('运行状态', '未验证')),
 				h('div', { className: 'vs-mp-inspector-callout' }, h('strong', null, s.name), h('p', null, s.note)),
 				h('h3', null, '资源介绍'), h('p', { className: 'vs-mp-inventory-description' }, full.description || p.description || '未提供介绍，可查看完整资源详情。'),
 				view.cover && props.PkgCover ? h('div', { className: 'vs-mp-inspector-preview' }, h('small', null, '商城原始缩略图'), h(props.PkgCover, { pkg: view })) : null,
+				detail && records[resourceKey(p)] ? h(React.Fragment, null, h(detail.Metadata, { pkg: full }), h(detail.Body, { pkg: full }), h(detail.Files, { pkg: full, loadFiles: props.loadFiles })) : null,
 				btn('查看完整商品与原图', function () { props.onDetail(p.slug, p.kind); }, { className: 'vs-mp-link' }));
 		}
 		function actions(p) {
@@ -173,7 +176,7 @@
 		}
 		return h('section', { className: 'vs-mp-inventory', 'data-installed-manager': true },
 			h('div', { className: 'vs-mp-inventory-heading' }, h('div', null, h('div', { className: 'vs-mp-eyebrow' }, 'LOCAL RESOURCES / 管理，不是推荐'), h('h2', null, '已安装资源'), h('p', null, '资源去向、版本与下一步操作，在一处看清。')),
-				h('div', { className: 'vs-mp-tools' }, btn('检查更新', props.onRefresh, { disabled: props.busy }), btn('刷新清单', props.onRefresh, { disabled: props.busy }))),
+				h('div', { className: 'vs-mp-tools' }, btn('检查更新', props.onCheckUpdates || props.onRefresh, { disabled: props.busy }), btn('刷新清单', props.onRefresh, { disabled: props.busy }))),
 			h('div', { className: 'vs-mp-inventory-controls' }, h('nav', { className: 'vs-mp-inventory-filters', 'aria-label': '安装资源状态筛选' }, [['all', '全部资源'], ['update', '可升级'], ['attention', '待处理'], ['local', '本机未发布'], ['disabled', '已停用']].map(function (entry) {
 				return btn(entry[1] + ' · ' + sources.filter(function (p) { return match(p, entry[0]); }).length, function () { filtering[1](entry[0]); setOpen(false); }, { key: entry[0], 'aria-pressed': filter === entry[0], 'data-installed-filter': entry[0] });
 			})), h('label', { className: 'vs-mp-inventory-sort' }, '排序 ', h('select', { className: 'vs-mp-input', value: order, 'aria-label': '安装资源排序', onChange: function (e) { ordering[1](e.target.value); } }, [['attention', '待处理优先'], ['name', '名称'], ['type', '资源类型']].map(function (entry) { return h('option', { key: entry[0], value: entry[0] }, entry[1]); })))),

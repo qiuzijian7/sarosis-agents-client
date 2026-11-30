@@ -42,6 +42,44 @@
 		if (!value || typeof value !== 'object') { return value; }
 		var out = {}; Object.keys(value).sort().forEach(function (key) { out[key] = stable(value[key]); }); return out;
 	}
+	/** Submit once by request id; reconnect only to read the actual mutation receipt. */
+	async function runOperation(op, params, options) {
+		options = options || {};
+		var fetchImpl = options.fetchImpl || window.fetch.bind(window);
+		var wait = options.wait || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+		var requestId = options.requestId || window.crypto.randomUUID();
+		var jobId;
+		async function request(url, init) {
+			var controller = new AbortController();
+			var timer = setTimeout(function () { controller.abort(); }, options.requestTimeoutMs || 10000);
+			try {
+				var response = await fetchImpl(url, Object.assign({ credentials: 'same-origin', cache: 'no-store', signal: controller.signal }, init));
+				if (response.status === 401 || response.status === 403) { return { ok: false, error: '商城会话失效或没有访问权限，请重新打开工作台后刷新清单核验；不要重复提交安装' }; }
+				if (!response.ok) { throw new Error('商城通道 HTTP ' + response.status); }
+				return await response.json();
+			} finally { clearTimeout(timer); }
+		}
+		for (var attempt = 0; attempt < 3; attempt++) {
+			try {
+				var accepted = await request('/x/marketplace/api/operations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: op, params: params || {}, requestId: requestId }) });
+				if (!accepted || accepted.ok === false) { return accepted || { ok: false, error: '商城没有有效回执' }; }
+				jobId = accepted.jobId;
+				if (!jobId) { return { ok: false, error: '商城没有返回操作编号，请刷新清单核验' }; }
+				break;
+			} catch (error) { if (attempt < 2) { await wait(750); } }
+		}
+		if (!jobId) { return { ok: false, error: '商城暂时无法返回操作编号，请刷新清单核验；不要重复提交安装' }; }
+		var deadline = Date.now() + (options.timeoutMs || 300000);
+		while (Date.now() < deadline) {
+			await wait(750);
+			try {
+				var status = await request('/x/marketplace/api/operations/' + encodeURIComponent(jobId), { method: 'GET' });
+				if (!status || status.ok === false) { return status || { ok: false, error: '商城没有有效回执' }; }
+				if (!status.pending) { return status.result || { ok: false, error: '商城操作没有有效回执' }; }
+			} catch (error) { /* The same origin may briefly stop accepting connections during HMR. */ }
+		}
+		return { ok: false, error: '商城操作仍未返回结果，请刷新清单核验；不要重复提交安装' };
+	}
 	function createReadClient(options) {
 		options = options || {};
 		var endpoint = options.endpoint || '/x/marketplace/api/action', fetchImpl = options.fetchImpl || window.fetch.bind(window);
@@ -113,6 +151,7 @@
 	window.MarketplaceState = {
 		itemKey: itemKey, mergePage: mergePage, createGate: createGate,
 		createOperations: createOperations, createReadClient: createReadClient,
+		runOperation: runOperation,
 		groupRollbackPoints: groupRollbackPoints, pickRollbackPoint: pickRollbackPoint
 	};
 })();

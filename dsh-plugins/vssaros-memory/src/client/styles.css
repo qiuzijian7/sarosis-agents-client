@@ -1279,6 +1279,7 @@
 
 .mt-entry-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -1314,6 +1315,8 @@
 /* Per-entry action buttons (pretty view): right-aligned group. */
 .mt-entry-ops {
   flex: none;
+  max-width: 100%;
+  flex-wrap: wrap;
   margin-left: auto;
   display: flex;
   align-items: center;

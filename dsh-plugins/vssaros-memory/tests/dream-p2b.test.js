@@ -136,7 +136,11 @@ test('evaluateRun：把计数、成本、保真率汇总成一份评测', () => 
 })
 
 test('runDream：有界并发生效、manifest 记录上限、成功轮带 quality', async () => withTmp(async (root) => {
-  const files = Array.from({ length: 11 }, (_, i) => ({ name: `s${i}.txt`, path: `/tmp/s${i}.txt` }))
+  const files = Array.from({ length: 11 }, (_, i) => {
+    const path = join(root, `s${i}.txt`)
+    writeFileSync(path, 'synthetic transcript')
+    return { name: `s${i}.txt`, path }
+  })
   let inFlight = 0
   let peak = 0
   const out = await runDream({

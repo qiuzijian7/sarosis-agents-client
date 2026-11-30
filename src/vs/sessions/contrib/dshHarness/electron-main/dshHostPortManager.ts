@@ -11,8 +11,9 @@
  *
  * ## 两条纪律
  *
- * ① **失败一律回落 0**（`--port 0` = OS 分配）：端口稳定是**优化**，不是启动前置条件。
- *    读不到文件、探测报错、端口被占 —— 全部走 0，绝不因此让 Host 起不来。
+ * ① 先复用可用偏好，否则分配并释放一个回环端口，再把明确端口交给 Host。
+ *    `--port 0` 会在热重组 webserver 时重新分配端口，令已有商城页面失联。
+ *    分配失败仍回落 0，不能因此阻止 Host 启动。
  * ② **只在真正 ready 之后写**：偏好值必须来自 `connection.origin`（模型看到的那一份），
  *    而不是我们请求的端口 —— 否则"请求 X 但实际监听 Y"时会把错的端口记下来，
  *    下次探测到 Y 空闲却拿到 X，反而更不稳定。
@@ -82,6 +83,27 @@ export async function isLoopbackPortFree(port: number): Promise<boolean> {
 		} catch {
 			finish(false);
 		}
+	});
+}
+
+/** Select an explicit port for this invocation so webserver reloads keep the desktop origin. */
+export async function allocateLoopbackHostPort(): Promise<number> {
+	return new Promise<number>(resolve => {
+		const server = createServer();
+		let settled = false;
+		const finish = (port: number): void => {
+			if (settled) { return; }
+			settled = true;
+			clearTimeout(timer);
+			try { server.close(() => resolve(port)); } catch { resolve(0); }
+		};
+		const timer = setTimeout(() => finish(0), 2_000);
+		server.once('error', () => finish(0));
+		server.once('listening', () => {
+			const address = server.address();
+			finish(address && typeof address !== 'string' ? address.port : 0);
+		});
+		try { server.listen(0, '127.0.0.1'); } catch { finish(0); }
 	});
 }
 

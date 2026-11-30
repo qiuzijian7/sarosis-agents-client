@@ -1,0 +1,4 @@
+{
+  "disabled": "安全模式\n运行时停用第三方插件，不删除任何数据\n×\n这是「运行时批量停用」，不等价官方 dsh-desktop 的启动期隔离 Profile：已加载的代码要重启 Host 才真正卸载。内置插件与本页所在插件不会被停用。\nqa-market-plugin · 商城安装 · v1.1.0\n已停用\nqa-support · v1.0.0\n已停用\n停用 0 个第三方插件\n按记录恢复\n关闭\n已停用 2 个插件；重启 Host 后生效",
+  "restored": "安全模式\n运行时停用第三方插件，不删除任何数据\n×\n这是「运行时批量停用」，不等价官方 dsh-desktop 的启动期隔离 Profile：已加载的代码要重启 Host 才真正卸载。内置插件与本页所在插件不会被停用。\nqa-support · v1.0.0\n启用\nqa-market-plugin · 商城安装 · v1.1.0\n启用\n停用 2 个第三方插件\n按记录恢复\n关闭\n已恢复 2 个插件；重启 Host 后生效"
+}

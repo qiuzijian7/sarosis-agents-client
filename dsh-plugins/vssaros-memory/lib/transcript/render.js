@@ -52,6 +52,10 @@ export function safeName(name) {
 
 function blockOf(event) {
   const type = String(event?.type ?? 'unknown')
+  if (type === 'user/message') return `USER:\n${indentLabelLines(textOf(event.data?.content))}`
+  if (type === 'assistant/message') return `AGENT:\n${indentLabelLines(textOf(event.data?.message?.content))}`
+  if (type === 'tool/result' && event.data?.message) return `TOOL RESULT (${event.data?.toolName ?? event.data?.name ?? 'unknown'}):\n${indentLabelLines(textOf(event.data.message.content))}`
+  if (type === 'tool/call' && event.data) return `TOOL CALL ${event.data?.toolName ?? event.data?.name ?? 'unknown'}:\n${indentLabelLines(formatValue(event.data.arguments ?? event.data.args))}`
   if (type === 'user.message' || type === 'user') {
     return `USER:\n${indentLabelLines(textOf(event.content ?? event.text))}`
   }

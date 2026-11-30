@@ -820,7 +820,7 @@ for (const file of [clientFile, indexFile]) {
 	}
 }
 
-// ── 14. 「已安装」折叠组（★ 2026-11-10，复刻「工具」工作台 .sk-fold）────
+// ── 14. 独立「已安装」资源管理页 ─────────────────────────────────
 //
 // 为什么守：MCP 等分类页签里已装/可装商品原本混在同一张网格里。用户要求像
 //   「工具」工作台那样把已装项单独折叠。最容易退化的是「只画了折叠头却忘了
@@ -842,15 +842,23 @@ for (const file of [clientFile, indexFile]) {
 		ok('顶层页签：已安装排在发现前，默认打开仍为发现');
 	} else { fail('顶层页签顺序或默认打开页不符合要求'); }
 	const mockupFile = path.join(root, '..', 'doc', 'marketplace-open-market-ui-mockup.html');
-	const mockup = fs.existsSync(mockupFile) ? fs.readFileSync(mockupFile, 'utf8') : '';
-	const navMatch = mockup.match(/function renderNav\(\)\{const tabs=\[([\s\S]*?)\];/);
-	const nav = navMatch ? navMatch[1] : '';
-	if (nav.indexOf("['installed'") === 0 && nav.indexOf("['discover'") > nav.indexOf("['installed'")) {
-		ok('原型导航与生产一致：已安装排在发现前');
-	} else { fail('原型页签顺序未同步'); }
-	if (/async function refreshInstalled\(\)/.test(ui) && /action\('installed', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /setInstalledItems\(results\[0\]\.items/.test(ui)) {
-		ok('lib/client.js：商城页签额外取 installed（磁盘核对过的真实已装清单）');
-	} else { fail('lib/client.js：折叠组没有独立数据源 ⇒ 会显示幽灵/漏项'); }
+	if (fs.existsSync(mockupFile)) {
+		const mockup = fs.readFileSync(mockupFile, 'utf8');
+		const navMatch = mockup.match(/function renderNav\(\)\{const tabs=\[([\s\S]*?)\];/);
+		const nav = navMatch ? navMatch[1] : '';
+		if (nav.indexOf("['installed'") === 0 && nav.indexOf("['discover'") > nav.indexOf("['installed'")) {
+			ok('原型导航与生产一致：已安装排在发现前');
+		} else { fail('原型页签顺序未同步'); }
+	} else { console.log('  - 可选原型文件不存在，生产导航由 MAIN_TABS 守卫校验'); }
+	const refreshStart = ui.indexOf('async function refreshInstalled(checkUpdates)');
+	const refreshEnd = ui.indexOf('useEffect(function ()', refreshStart);
+	const refresh = refreshStart >= 0 && refreshEnd > refreshStart ? ui.slice(refreshStart, refreshEnd) : '';
+	if (/action\('installed', \{ checkUpdates: checkUpdates === true \}, \{ signal: token\.signal \}\)/.test(refresh)
+		&& /setInstalledItems\(result\.items/.test(refresh)
+		&& refresh.indexOf('setInstalledItems(') < refresh.indexOf('await mcpRequest')
+		&& !refresh.includes('Promise.all(')) {
+		ok('lib/client.js：先显示本机 installed 清单，再同步 MCP；升级检查需要显式开启');
+	} else { fail('lib/client.js：本机清单被 MCP 或远端升级检查阻塞'); }
 	if (/tab === 'installed' \? installedItems\.filter/.test(ui) && ui.includes('!kind || it.kind === kind')) {
 		ok('已安装页按真实清单分类与搜索，不额外扫描每一行');
 	} else { fail('已安装页缺真实分类过滤'); }
@@ -916,10 +924,10 @@ for (const file of [clientFile, indexFile]) {
 	if (/run\('saveMcpConfig', \{ text: text \}, ''\)/.test(ui) && /JSON\.parse\(text\)/.test(ui)) {
 		ok('lib/client.js：弹层先本地校验 JSON，再走 saveMcpConfig（Host 备份+落盘）');
 	} else { fail('lib/client.js：保存链没接上或跳过 JSON 校验'); }
-	if (/action\('mcpConfig', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /setMcpState\(results\[1\]\)/.test(ui)
+	if (/action\('mcpConfig', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /var mcp = await mcpRequest/.test(ui) && /setMcpState\(mcp\)/.test(ui)
 		&& /servers: mcpServerMap/.test(ui)) {
-		ok('lib/client.js：mcp.json 的 servers 是折叠组 MCP 行开关/描述的实时真源');
-	} else { fail('lib/client.js：折叠组没接 mcp 实时状态 ⇒ 配置改了 item 不会变'); }
+		ok('lib/client.js：mcp.json 的 servers 是已安装 MCP 行开关/描述的实时真源');
+	} else { fail('lib/client.js：已安装页没接 MCP 实时状态 ⇒ 配置改了 item 不会变'); }
 	if (/mcpConfig', \{ digestOnly: true \}/.test(ui) && /setInterval\(function \(\)/.test(ui)
 		&& /mcpDigestRef\.current/.test(ui) && /void fetchPage\(1, false\)/.test(ui)) {
 		ok('lib/client.js：2s digest 轮询检测外部改动 ⇒ item 状态自动更新（非仅保存时手动刷）');
@@ -1141,7 +1149,7 @@ for (const file of [clientFile, indexFile]) {
 }
 
 {
-	const files = ['client.state.js', 'client.ui.js', 'preferences.js'];
+	const files = ['client.state.js', 'client.detail.js', 'client.ui.js', 'preferences.js'];
 	const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8'));
 	const host = fs.readFileSync(indexFile, 'utf8');
 	for (const file of files) {
@@ -1149,7 +1157,7 @@ for (const file of [clientFile, indexFile]) {
 		try { execFileSync(process.execPath, ['--check', path.join(pluginDir, 'lib', file)], { stdio: 'pipe', windowsHide: true }); ok(file + '：模块存在、已进包且语法通过'); }
 		catch { fail(file + '：语法错误'); }
 	}
-	if (host.indexOf('/client.state.js') < host.indexOf('/client.ui.js') && host.indexOf('/client.ui.js') < host.indexOf('/client.js')) { ok('状态 → UI → 页面编排的加载顺序正确'); }
+	if (host.indexOf('/client.state.js') < host.indexOf('/client.detail.js') && host.indexOf('/client.detail.js') < host.indexOf('/client.ui.js') && host.indexOf('/client.ui.js') < host.indexOf('/client.js')) { ok('状态 → 详情 → UI → 页面编排的加载顺序正确'); }
 	else { fail('新商城脚本加载顺序错误'); }
 	const state = fs.readFileSync(path.join(pluginDir, 'lib', 'client.state.js'), 'utf8');
 	const ui = fs.readFileSync(path.join(pluginDir, 'lib', 'client.ui.js'), 'utf8');

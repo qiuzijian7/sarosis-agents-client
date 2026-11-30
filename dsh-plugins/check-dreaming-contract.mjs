@@ -27,6 +27,7 @@ const FILES = {
   orchestrator: 'dsh-plugins/vssaros-memory/lib/dream/orchestrator.js',
   controller: 'dsh-plugins/vssaros-memory/lib/dream/index.js',
   writer: 'dsh-plugins/vssaros-memory/lib/dream/writer.js',
+  repository: 'dsh-plugins/vssaros-memory/lib/repository.js',
   schedule: 'dsh-plugins/vssaros-memory/lib/dream/schedule.js',
   roles: 'dsh-plugins/vssaros-memory/lib/dream/roles.js',
   conc: 'dsh-plugins/vssaros-memory/lib/dream/concurrency.js',
@@ -46,10 +47,10 @@ const LABELS = {
   exportReadOnly: '导出器只读会话、不触碰记忆目录',
   noCrossPluginImport: '零新增插件：dream / transcript 模块不跨包 import 其它插件源码',
   onCheckChain: '本守卫已登记在 check:dsh-plugins 链上',
-  writerNoDirectWrite: 'P1 writer 只经 store 公开方法 + withLock + conservationCheck',
+  writerNoDirectWrite: 'Dream 只经统一事务服务并持有实际存储根锁',
   writerDryRunDefault: 'P1 默认 dry-run，apply 必须显式为 true 才落盘',
-  writerArchiveFirst: 'P1 归档优先：先 archive.append，绝不调用 store.remove/delete',
-  writerRollback: 'P1 守恒/读回失败时用 store.write(before) 回滚',
+  writerArchiveFirst: '归档写入及回读成功后才移除主条目',
+  writerRollback: '事务失败恢复全部文件与元数据',
   dedupeInjected: 'P1 注入四轨写入前做实质变化去重（保护前缀缓存）',
   runtimeKeyWired: 'P1 dreamEnabled 已成对加入 RUNTIME_KEYS 与 validateRuntimePatch',
   scheduleOptional: 'P1 cron 只注入自建 vssarosScheduler，以 Context/effect/fiber 管理订阅',
@@ -86,17 +87,11 @@ function verdict(src) {
       && !/writeFile\([^)]*memoryDir/.test(src.export),
     noCrossPluginImport: !/vssaros-sessions|from\s+['"]\.\.\/\.\.\//.test(dreamSources),
     onCheckChain: src.pkg.includes('check-dreaming-contract.mjs'),
-    writerNoDirectWrite: /withLock\(lockAt/.test(src.writer)
-      && /conservationCheck\(before/.test(src.writer)
-      && /store\.add\(target, p\.content, agent\)/.test(src.writer)
-      && !/MEMORY\.md|USER\.md|KEY\.md/.test(src.writer),
-    writerDryRunDefault: /if \(!apply\)/.test(src.writer)
-      && /apply:\s*apply === true/.test(src.controller),
-    writerArchiveFirst: /archive\.append\(target, original/.test(src.writer)
-      && !/store\.remove\(|\.delete\(/.test(src.writer),
-    writerRollback: /store\.write\(target, before, agent\)/.test(src.writer),
-    dedupeInjected: /INJECTED_TARGETS\.has\(p\.target\)/.test(src.writer)
-      && /isDuplicate\(store, p\.target, agent, p\.content\)/.test(src.writer),
+    writerNoDirectWrite: /repository\.transaction\(operations/.test(src.writer) && /withLock\(root/.test(src.repository),
+    writerDryRunDefault: /apply = false/.test(src.writer) && /if \(!apply\)/.test(src.writer),
+    writerArchiveFirst: /archive\.append\(op\.target, matched\.content/.test(src.repository) && /Archive write or readback failed/.test(src.repository),
+    writerRollback: /for \(const item of before\) restore\(item\.path, item\.before\)/.test(src.repository),
+    dedupeInjected: /contentKey\(row\.content, op\.target\) === contentKey\(op\.args\[0\], op\.target\)/.test(src.repository),
     runtimeKeyWired: runtimeBlock.includes("'dreamEnabled'")
       && /case 'dreamEnabled':/.test(src.index),
     scheduleOptional: /ctx\.inject\(\['vssarosScheduler'\]/.test(src.schedule)
@@ -115,7 +110,7 @@ function verdict(src) {
     runtimeDrivenController: /export function dreamOptionsOf\(/.test(src.controller)
       && /getRuntime/.test(src.controller)
       && /'approval-mode-report'/.test(src.controller),
-    llmRolesInjected: /createLlmRoles\(\{ llm: llmOf\(\), refuterModel: runtime\.dreamRefuterModel \?\? null \}\)/.test(src.controller)
+    llmRolesInjected: /createLlmRoles\(\{ llm: llmOf\(\), refuterModel: runtime\.dreamRefuterModel \?\? null, budget:/.test(src.controller)
       && /roles\?\.analyze \?\? conservativeAnalyze/.test(src.controller)
       && /getLlm/.test(src.controller),
     llmFailClosed: /typeof llm\.stream !== 'function'/.test(src.roles)
@@ -131,7 +126,7 @@ function verdict(src) {
     qualityEvaluated: /manifest\.quality = evaluateRun/.test(src.orchestrator)
       && /export function fidelityOf/.test(src.evalu)
       && /export function estimateRunCost/.test(src.evalu),
-    refuterModelIndependent: /model: refuterModel/.test(src.roles)
+    refuterModelIndependent: /invoke\(options, refuterModel\)/.test(src.roles)
       && /case 'dreamRefuterModel':/.test(src.index),
     taskSpecReady: /method: 'dream.run'/.test(src.taskSpec)
       && /kind: 'action'/.test(src.taskSpec)
@@ -155,11 +150,11 @@ const MUTATIONS = [
     to: "import { exportSessions } from '../../vssaros-sessions/lib/index.js'",
   },
   { key: 'onCheckChain', file: 'pkg', from: 'check-dreaming-contract.mjs', to: '__guard_removed__' },
-  { key: 'writerNoDirectWrite', file: 'writer', from: 'withLock(lockAt, () => {', to: '/* 去掉锁 */ (() => {' },
-  { key: 'writerDryRunDefault', file: 'writer', from: 'if (!apply) {', to: 'if (false) {' },
-  { key: 'writerArchiveFirst', file: 'writer', from: 'archive.append(target, original', to: 'archive.__removed__(target, original' },
-  { key: 'writerRollback', file: 'writer', from: 'store.write(target, before, agent)', to: 'store.__noRollback__(target, before, agent)' },
-  { key: 'dedupeInjected', file: 'writer', from: 'isDuplicate(store, p.target, agent, p.content)', to: 'isDuplicateRemoved(store, p.target, agent, p.content)' },
+  { key: 'writerNoDirectWrite', file: 'writer', from: 'repository.transaction(operations', to: 'repository.__bypass__(operations' },
+  { key: 'writerDryRunDefault', file: 'writer', from: 'if (!apply)', to: 'if (false)' },
+  { key: 'writerArchiveFirst', file: 'repository', from: 'archive.append(op.target, matched.content', to: 'archive.__removed__(op.target, matched.content' },
+  { key: 'writerRollback', file: 'repository', from: 'for (const item of before) restore(item.path, item.before)', to: 'void before' },
+  { key: 'dedupeInjected', file: 'repository', from: 'contentKey(row.content, op.target) === contentKey(op.args[0], op.target)', to: 'false' },
   { key: 'runtimeKeyWired', file: 'index', from: "'canvasEnabled', 'dreamEnabled',", to: "'canvasEnabled'," },
   { key: 'scheduleOptional', file: 'schedule', from: "typeof svc?.onFire !== 'function'", to: 'false' },
   { key: 'scheduleOptional', file: 'schedule', from: "ctx.inject(['vssarosScheduler']", to: "ctx.inject(['schedule']" },
@@ -173,7 +168,7 @@ const MUTATIONS = [
   { key: 'boundedConcurrency', file: 'orchestrator', from: 'mapWithConcurrency(group, concurrency', to: 'Promise.all(group.map(' },
   { key: 'indexNotInjected', file: 'wiki', from: "'inject: false'", to: "'inject: true'" },
   { key: 'qualityEvaluated', file: 'orchestrator', from: 'manifest.quality = evaluateRun', to: 'manifest.quality = undefined' },
-  { key: 'refuterModelIndependent', file: 'roles', from: 'model: refuterModel', to: 'model: undefined' },
+  { key: 'refuterModelIndependent', file: 'roles', from: 'invoke(options, refuterModel)', to: 'invoke(options, undefined)' },
   { key: 'taskSpecReady', file: 'taskSpec', from: "method: 'dream.run'", to: "method: '__removed__'" },
   { key: 'integrationWired', file: 'integration', from: '/memory-evolve/api/dream/apply', to: '/__removed__' },
 ]

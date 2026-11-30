@@ -1,0 +1,2 @@
+# Diff context lines contain intentional leading spaces and tabs.
+*.patch -whitespace

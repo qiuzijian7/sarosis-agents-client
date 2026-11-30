@@ -19,9 +19,9 @@ import {
 import { createDreamController } from '../lib/dream/index.js'
 import { runDream } from '../lib/dream/orchestrator.js'
 
-function withTmp(fn) {
+async function withTmp(fn) {
   const root = mkdtempSync(join(tmpdir(), 'dream-roles-'))
-  try { return fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
+  try { return await fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
 /** 假 llm：按已确认的 llm.stream(options) 形态产出 chunk。 */
@@ -114,8 +114,7 @@ test('makeAnalyzer：坏 JSON / 调用失败都不编造提案（调用失败上
     callModel: async () => ({ ok: true, text: '这不是 JSON' }),
     readFile: async () => '正文',
   })
-  const out = await badJson({ name: 'x.txt', path: '/tmp/x.txt' })
-  assert.deepEqual(out.proposals, [])
+  await assert.rejects(() => badJson({ name: 'x.txt', path: '/tmp/x.txt' }), /invalid JSON/)
   const failed = makeAnalyzer({
     callModel: async () => ({ ok: false, reason: 'llm 缺席' }),
     readFile: async () => '正文',
@@ -158,6 +157,11 @@ test('makeRefuter：逐条 keep/reject；解析失败默认全拒；整体不可
 
   const absent = makeRefuter({ callModel: async () => ({ ok: false, reason: 'llm 缺席' }) })
   assert.equal(await absent(PROPOSALS), null, 'refuter 缺席要让编排器整轮失败')
+})
+
+test('organizer malformed responses throw so orchestration can retry', async () => {
+	const organize = makeOrganizer({ callModel: async () => ({ ok: true, text: 'invalid JSON' }) })
+	await assert.rejects(organize([]), /organizer invalid JSON/)
 })
 
 test('createLlmRoles：llm 缺席返回 null（回落保守实现），可用时给齐三个角色', () => {

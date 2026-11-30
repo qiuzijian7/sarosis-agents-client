@@ -14,7 +14,9 @@
  * badge endpoint and re-registering through the deferral handle's
  * refresh().
  */
-import type { Context } from 'cordis'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the 'conversation.view' SlotMap row lives in ui-conversation.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -697,6 +699,9 @@ export const zh = {
   'memoryTab.deleteConfirm': '确定删除这条记忆？删除后不可恢复。\n\n{snippet}',
   'memoryTab.deleted': '已删除该条目',
   'memoryTab.edit': '编辑',
+  'memoryTab.pin': '人工固定',
+  'panel.config.memoryInjectionTokenBudget': '四轨合计注入预算（保守 token 上界）',
+  'memoryTab.unpin': '取消人工固定',
   'memoryTab.save': '保存',
   'memoryTab.cancel': '取消',
   'memoryTab.updated': '已更新该条目',
@@ -1520,6 +1525,9 @@ export const en: Record<MemoryEvolveKey, string> = {
   'memoryTab.deleteConfirm': 'Delete this memory entry? This cannot be undone.\n\n{snippet}',
   'memoryTab.deleted': 'Entry deleted',
   'memoryTab.edit': 'Edit',
+  'memoryTab.pin': 'Pin',
+  'panel.config.memoryInjectionTokenBudget': 'Combined injection budget (conservative token upper bound)',
+  'memoryTab.unpin': 'Unpin',
   'memoryTab.save': 'Save',
   'memoryTab.cancel': 'Cancel',
   'memoryTab.updated': 'Entry updated',
@@ -2072,7 +2080,7 @@ export function apply(ctx: Context): void {
 
   void fetch('/memory-evolve/api/config')
     .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-    .then((data: { config?: { memoryTabEnabled?: boolean; modelsEnabled?: boolean } }) => {
+    .then((data: { config?: { memoryTabEnabled?: boolean; modelsEnabled?: boolean; syncEnabled?: boolean; todoEnabled?: boolean } }) => {
       // 模型设置 tab：跟随 modelsEnabled 运行时开关（默认开，与其他模块
       // 同款独立开关，在「设置」Tab 的「配置」里切换；开启后刷新页面出现）。
       if (!tabCancelled && data.config?.modelsEnabled === true && disposeModelsTab === undefined) {
@@ -2123,7 +2131,6 @@ export function apply(ctx: Context): void {
     disposeMemoryTab?.()
     disposeSkillsTab?.()
     todoTabLifecycle.dispose()
-    disposeSettingsTab?.()
   }, 'memory-evolve: memory tabs')
 
   // 记忆同步 Tab 的清理（注册本身在 /api/config 探测成功后进行；

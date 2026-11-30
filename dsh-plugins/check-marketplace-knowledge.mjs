@@ -186,7 +186,8 @@ await check('★ 闭环：打包 → 安装 → 登记（装完在注册表里�
 await check('★ 已安装：本地知识库透传真实库名/描述/相对目录（不能只带 storeId）', () => {
 	if (!/displayName:\s*String\(it\.name\)/.test(idxSrc)) { throw new Error('installed op 没透传 displayName'); }
 	if (!/description:\s*String\(it\.description\)/.test(idxSrc)) { throw new Error('installed op 没透传 description'); }
-	if (!/entry\.displayName\s*\|\|\s*entry\.storeId/.test(shapeSrc)) { throw new Error('toInstalledItem 仍拿 storeId 当显示名'); }
+	const named = shape.toInstalledItem({ kind: 'knowledge', storeId: 'opaque-id', packageName: 'fallback-package', displayName: '团队知识库', version: '1' });
+	if (named.name !== '团队知识库') { throw new Error('toInstalledItem 未优先使用本地知识库真实名称'); }
 });
 await check('★ 已安装：按分类过滤（选「知识库」时不该混入其它 kind）', () => {
 	if (!/wantedKind/.test(idxSrc) || !/allItems\.filter\(it => it\.kind === wantedKind\)/.test(idxSrc)) {

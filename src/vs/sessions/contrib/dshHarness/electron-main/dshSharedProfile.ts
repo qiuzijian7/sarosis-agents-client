@@ -41,6 +41,21 @@ async function removeLink(link: string): Promise<void> {
 	}
 }
 
+/** Defender may temporarily keep a copied dependency tree open after its last file is written. */
+async function renameMaterializedTree(from: string, to: string): Promise<void> {
+	const delays = [100, 250, 500, 1_000, 2_000];
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await fsp.rename(from, to);
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if ((code !== 'EPERM' && code !== 'EBUSY') || attempt >= delays.length) { throw error; }
+			await new Promise<void>(resolve => setTimeout(resolve, delays[attempt]));
+		}
+	}
+}
+
 /** `<runtimeRoot>/node_modules/@deepseek-ai/dsh/lib/bin.js` → `<runtimeRoot>`；形状不符返回 `undefined`。 */
 export function runtimeRootOfDshBin(dshBin: string): string | undefined {
 	const parts = dshBin.replace(/\\/g, '/').split('/');
@@ -157,7 +172,7 @@ export async function materializeSharedProfile(profileDir: string): Promise<void
 		await copyDirectoryConcurrently(source, temp, { dereference: true });
 		await removeLink(link);
 		unlinked = true;
-		await fsp.rename(temp, link);
+		await renameMaterializedTree(temp, link);
 	} catch (e) {
 		if (unlinked) {
 			await fsp.symlink(source, link, 'junction').catch(() => undefined);

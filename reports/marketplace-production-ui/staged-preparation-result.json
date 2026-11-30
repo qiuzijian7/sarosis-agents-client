@@ -1,0 +1,14 @@
+{
+  "app": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\marketplace-production-ui\\staged-application\\resources\\app",
+  "sourceApplication": "D:/Program Files/VsSaros",
+  "oldVersion": "0.3.36",
+  "newVersion": "0.3.37",
+  "fullApplicationCopy": true,
+  "fullProfileSeed": true,
+  "runtimePatch": {
+    "patched": true,
+    "version": "0.2.2-rc.5"
+  },
+  "sharedProfileRetryPatched": true,
+  "boundary": "Complete isolated application copy with production marketplace payload and guarded packaged runtime repairs; not a full source rebuild or Inno installer"
+}

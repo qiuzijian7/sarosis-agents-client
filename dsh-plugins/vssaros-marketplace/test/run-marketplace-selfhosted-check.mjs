@@ -468,7 +468,7 @@ function fakeFetch(handler) {
 	const uiScript = source.indexOf('<script src="${ROUTE_PREFIX}/client.ui.js">');
 	const appScript = source.indexOf('<script src="${ROUTE_PREFIX}/client.js">');
 	check('页面共享模块顺序：React 后 state/ui/app', stateScript >= 0 && uiScript > stateScript && appScript > uiScript);
-	check('共享资源只允许两个明确脚本，不开放任意文件', source.includes("['client.state.js', 'client.ui.js'].some") && source.includes("'cache-control': 'no-store'"));
+	check('共享资源只允许明确客户端脚本，不开放任意文件', source.includes("['client.state.js', 'client.ui.js', 'client.detail.js'].some") && source.includes("'cache-control': 'no-store'"));
 	const handler = source.slice(source.indexOf('async function runLocalByTarget'));
 	check('偏好操作在 HTTP 市场认证之前独立处理', handler.indexOf("target === 'local-preferences'") >= 0 && handler.indexOf("target === 'local-preferences'") < handler.indexOf('const m = market();'));
 }

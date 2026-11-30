@@ -1,0 +1,53 @@
+[
+  {
+    "kind": "mcp",
+    "storeId": "qa-market-mcp",
+    "version": "1.1.0",
+    "installedAt": "2026-11-30T03:05:11.776Z",
+    "source": "installed"
+  },
+  {
+    "kind": "agent",
+    "storeId": "qa-market-agent",
+    "version": "1.1.0",
+    "installedAt": "2026-11-30T03:05:18.697Z",
+    "source": "installed"
+  },
+  {
+    "kind": "knowledge",
+    "storeId": "qa-market-knowledge",
+    "version": "1.1.0",
+    "installedAt": "2026-11-30T03:05:24.389Z",
+    "source": "installed"
+  },
+  {
+    "kind": "workbench",
+    "storeId": "qa-market-workbench",
+    "version": "1.1.0",
+    "packageName": "qa-market-workbench",
+    "installedAt": "2026-11-30T03:05:32.465Z",
+    "source": "installed"
+  },
+  {
+    "kind": "skill",
+    "storeId": "qa-imported-skill",
+    "version": "1.1.0",
+    "installedAt": "2026-11-30T03:23:43.397Z",
+    "source": "installed"
+  },
+  {
+    "kind": "skill",
+    "storeId": "qa-market-skill",
+    "version": "1.0.0",
+    "installedAt": "2026-11-30T03:32:36.452Z",
+    "source": "installed"
+  },
+  {
+    "kind": "plugin",
+    "storeId": "qa-market-plugin",
+    "version": "1.0.0",
+    "packageName": "qa-market-plugin",
+    "installedAt": "2026-11-30T03:33:37.236Z",
+    "source": "installed"
+  }
+]
