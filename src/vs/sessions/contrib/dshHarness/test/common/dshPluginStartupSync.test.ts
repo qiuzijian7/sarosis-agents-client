@@ -31,7 +31,10 @@ function method(name: string): string {
 suite('伴生插件启动本地同步', () => {
 	let root: string;
 	setup(() => root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugin-startup-')));
-	teardown(() => fs.rmSync(root, { recursive: true, force: true }));
+	// Windows may briefly retain delete-pending files after the awaited unlink.
+	teardown(async () => {
+		await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	});
 	function owner(run: string, appPid: number, hostPid: number, profile = 'vssaros', startedAt = Date.now() - 60_000): void {
 		fs.writeFileSync(path.join(root, hostRunOwnershipFileName(run)), JSON.stringify({ format: 1, runId: run, appPid, hostPid, profile, instanceId: `vssaros-${appPid}-test`, startedAt, files: [] }));
 	}
@@ -59,7 +62,8 @@ suite('伴生插件启动本地同步', () => {
 
 	test('活跃拥有者、同PID接管者、未知租约及新记录都阻止回收与后续写入', async () => {
 		for (const scenario of ['active', 'adopted', 'unknown', 'recent', 'self']) {
-			fs.rmSync(root, { recursive: true }); fs.mkdirSync(root);
+			await fs.promises.rm(root, { recursive: true, maxRetries: 5, retryDelay: 100 });
+			fs.mkdirSync(root);
 			owner('old', scenario === 'self' ? 1 : 100, 200, 'vssaros', scenario === 'recent' ? Date.now() : Date.now() - 60_000);
 			if (scenario === 'adopted') { owner('new', 101, 200, 'other-profile'); }
 			let writes = 0, kills = 0;

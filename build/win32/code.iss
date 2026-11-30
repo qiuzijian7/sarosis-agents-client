@@ -114,6 +114,7 @@ Name: "{app}"; AfterInstall: DisableAppDirInheritance
 ; 2026-11-24：升级前先结束 detached dsh Host，否则它加载的 *.node 会让 DeleteFile 报错误代码 5。
 ; 该脚本只编译进安装包，由 PrepareToInstall 提取到 {tmp}，不会安装到目标目录。
 Source: "{#RepoDir}\build\saros\stop-vssaros-runtime.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+Source: "{#RepoDir}\build\saros\check-vssaros-update-locks.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 ; 2026-11-23：dsh-runtime 的 profile-seed/.pnpm 接近 Win32 MAX_PATH；主行的 restartreplace
 ; 在升级时会先给旧文件加 old_* 临时名 ⇒ 目标路径超过 260 后 MoveFile 报错误代码 3。
 ; ⇒ 单独复制 dsh-runtime，批量行不带 restartreplace。
@@ -1555,6 +1556,8 @@ begin
 
   if IsNotBackgroundUpdate() and not StopTunnelOtherProcesses() then
      Result := '{#NameShort} is still running a tunnel process. Please stop the tunnel before installing.'
+  else if IsNotBackgroundUpdate() and not WaitForUpdateNativeResources() then
+    Result := '{#NameShort} native modules are still loaded or could not be checked. Close application processes before retrying.'
   else
   	Result := '';
 end;
@@ -1958,6 +1961,8 @@ begin
         StopTunnelServiceIfNeeded();
         if not WaitForUpdateArchiveUnlock() then
           RaiseException('Application files are still in use or update was cancelled. Close the application before retrying.');
+        if not WaitForUpdateNativeResources() then
+          RaiseException('Application native modules are still loaded or their state could not be checked. Close the application processes and retry. Replacement was not started.');
         Log('Invoking inno_updater for background update');
         if not Exec(ExpandConstant('{app}\{#VersionedResourcesFolder}\tools\inno_updater.exe'), ExpandConstant('"{app}\{#ExeBasename}.exe" ' + BoolToStr(LockFileExists()) + ' "{cm:UpdatingVisualStudioCode}"' {#ifdef ProxyExeBasename} + ' "{#ProxyExeBasename}.exe"' {#endif}), '', SW_SHOW, ewWaitUntilTerminated, UpdateResultCode) then
           RaiseException('Unable to start inno_updater: ' + IntToStr(UpdateResultCode));

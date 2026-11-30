@@ -99,6 +99,44 @@ begin
   Log('Archive remains locked; original installation has not been replaced.');
 end;
 
+function WaitForUpdateNativeResources(): Boolean;
+var
+  ScriptPath: String;
+  LogPath: String;
+  LogContents: AnsiString;
+  Params: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  if UpdateCancelled() then exit;
+  try
+    ExtractTemporaryFile('check-vssaros-update-locks.ps1');
+    ScriptPath := ExpandConstant('{tmp}\check-vssaros-update-locks.ps1');
+    LogPath := ExpandConstant('{tmp}\vssaros-native-locks.log');
+    DeleteFile(LogPath);
+    Params := '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + AddQuotes(ScriptPath)
+      + ' -InstallationPath ' + AddQuotes(ExpandConstant('{app}'))
+      + ' -LogPath ' + AddQuotes(LogPath);
+    if ExpandConstant('{param:cancel|}') <> '' then
+      Params := Params + ' -CancelPath ' + AddQuotes(ExpandConstant('{param:cancel|}'));
+    if ExpandConstant('{param:sessionend|}') <> '' then
+      Params := Params + ' -SessionEndPath ' + AddQuotes(ExpandConstant('{param:sessionend|}'));
+    Log('Checking loaded native modules before deleting application resources.');
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+      Log('Native module preflight failed to start: ' + IntToStr(ResultCode));
+      exit;
+    end;
+    if LoadStringFromFile(LogPath, LogContents) then Log(String(LogContents));
+    if ResultCode <> 0 then begin
+      Log('Native module preflight refused replacement: ' + IntToStr(ResultCode));
+      exit;
+    end;
+    Result := not UpdateCancelled();
+  except
+    Log('Native module preflight failed: ' + GetExceptionMessage);
+  end;
+end;
+
 procedure DeinitializeSetup();
 begin
   if UpdateOwnerHandle <> 0 then begin

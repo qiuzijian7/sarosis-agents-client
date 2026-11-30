@@ -109,6 +109,81 @@ test('actual installer process failures are reported and late old-process events
 	assert.match(invoke('error', 'updating', [new Error('cannot start')]).state.error, /cannot start/);
 });
 
+test('native module preflight precedes deletion and never terminates owners', () => {
+	const part = installer.slice(installer.indexOf('UpdateReplacementFailed := True;'));
+	assert.ok(part.indexOf('WaitForUpdateNativeResources()') < part.indexOf("Log('Invoking inno_updater for background update')"));
+	assert.match(installer, /else if IsNotBackgroundUpdate\(\) and not WaitForUpdateNativeResources\(\) then/);
+	assert.match(guard, /LoadStringFromFile\(LogPath, LogContents\)/);
+	const script = read('build/saros/check-vssaros-update-locks.ps1');
+	assert.ok(!/RmShutdown|TerminateProcess|Stop-Process|taskkill|Remove-Item/.test(script));
+});
+
+function runPowerShell(code) {
+	return spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+		['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')],
+		{ encoding: 'utf8', timeout: 20000, windowsHide: true });
+}
+const psQuote = value => "'" + value.replaceAll("'", "''") + "'";
+
+test('actual PowerShell rejects locked/unknown owners, accepts release, preserves files and honors cancellation', { skip: process.platform !== 'win32' }, () => {
+	const temp = fs.mkdtempSync(path.join(ROOT, '.build/native-lock-fixture-'));
+	try {
+		fs.mkdirSync(path.join(temp, 'resources/app'), { recursive: true });
+		fs.mkdirSync(path.join(temp, '_/resources'), { recursive: true });
+		fs.writeFileSync(path.join(temp, 'resources/app/fixture.node'), 'unchanged');
+		fs.writeFileSync(path.join(temp, '_/resources/staged.node'), 'staged');
+		const script = read('build/saros/check-vssaros-update-locks.ps1');
+		const functions = script.slice(script.indexOf("$ErrorActionPreference = 'Stop'"), script.lastIndexOf('\ntry {'));
+		const code = '& { param($InstallationPath)\n' + functions + String.raw`
+$fresh = @(Get-VsSarosUpdateResources -Root (Join-Path $InstallationPath 'not-installed'))
+if ($fresh.Count -ne 0) { throw 'Fresh installation should have no locked resources' }
+$files = @(Get-VsSarosUpdateResources -Root $InstallationPath)
+if ($files.Count -ne 1 -or $files[0] -like '*\_\*') { throw 'Staged update included in live resources' }
+function Get-VsSarosUpdateOwners { param($Files) @([pscustomobject]@{ Process = @{ ProcessId = 42 }; AppName = 'fixture'; Status = 1 }) }
+try { Wait-VsSarosUpdateResources -Files $files -Seconds 0; throw 'Expected rejection' } catch { if ($_.Exception.Message -notlike '*still loaded*') { throw } }
+function Get-VsSarosUpdateOwners { param($Files) throw 'owner enumeration failed' }
+try { Wait-VsSarosUpdateResources -Files $files -Seconds 0; throw 'Expected rejection' } catch { if ($_.Exception.Message -ne 'owner enumeration failed') { throw } }
+$script:ownerChecks = 0
+function Get-VsSarosUpdateOwners { param($Files) $script:ownerChecks++; if ($script:ownerChecks -eq 1) { @([pscustomobject]@{ Process = @{ ProcessId = 42 }; AppName = 'fixture'; Status = 1 }) } }
+Wait-VsSarosUpdateResources -Files $files -Seconds 2
+$cancel = Join-Path $InstallationPath 'cancel'
+Set-Content -LiteralPath $cancel -Value 'cancel'
+try { Wait-VsSarosUpdateResources -Files $files -Seconds 0 -Cancel $cancel; throw 'Expected cancellation' } catch { if ($_.Exception.Message -notlike '*cancelled*') { throw } }
+function Get-VsSarosUpdateOwners { param($Files) Set-Content -LiteralPath $cancel -Value 'cancel' }
+Remove-Item -LiteralPath $cancel
+try { Wait-VsSarosUpdateResources -Files $files -Seconds 0 -Cancel $cancel; throw 'Expected late cancellation' } catch { if ($_.Exception.Message -notlike '*cancelled*') { throw } }
+if ((Get-Content -LiteralPath $files[0]) -ne 'unchanged') { throw 'Resource modified' }
+} ` + psQuote(temp);
+		const result = runPowerShell(code);
+		assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
+	} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('Restart Manager rejects loaded DLL even when exclusive read passes, then accepts after unload', { skip: process.platform !== 'win32' }, () => {
+	const temp = fs.mkdtempSync(path.join(ROOT, '.build/native-lock-real-'));
+	try {
+		fs.mkdirSync(path.join(temp, 'resources/app'), { recursive: true });
+		const modulePath = path.join(temp, 'resources/app/fixture.node');
+		fs.copyFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/version.dll'), modulePath);
+		const helper = psQuote(path.join(ROOT, 'build/saros/check-vssaros-update-locks.ps1'));
+		const code = String.raw`Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class LockFixture { [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string file); [DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr handle); }'
+$module = ` + psQuote(modulePath) + String.raw`
+$handle = [LockFixture]::LoadLibrary($module)
+if ($handle -eq [IntPtr]::Zero) { throw 'DLL fixture failed to load' }
+try {
+	$stream = [IO.File]::Open($module, 'Open', 'Read', 'None'); $stream.Dispose()
+	& ` + helper + ' -InstallationPath ' + psQuote(temp) + String.raw` -WaitSeconds 0
+	if ($LASTEXITCODE -ne 1) { throw 'Loaded module was not rejected' }
+	if (-not (Test-Path -LiteralPath $module)) { throw 'Module removed' }
+} finally { [LockFixture]::FreeLibrary($handle) | Out-Null }
+& ` + helper + ' -InstallationPath ' + psQuote(temp) + String.raw` -WaitSeconds 0
+if ($LASTEXITCODE -ne 0) { throw 'Unloaded module should allow replacement' }
+`;
+		const result = runPowerShell(code);
+		assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
+	} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
 test('actual Inno lock guard compiles against the packaged compiler without executing an installer', { skip: process.platform !== 'win32' }, () => {
 	const root = fs.mkdtempSync(path.join(ROOT, '.build/updater-lock-compile-'));
 	try {
