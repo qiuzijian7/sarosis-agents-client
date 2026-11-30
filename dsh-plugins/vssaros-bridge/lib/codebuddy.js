@@ -616,13 +616,14 @@ export function createCodeBuddyService(deps) {
 	};
 
 	// ── 登录（扩展 `login()` 同顺序：先复用本机登录态，再走浏览器）──────────────
-	const signIn = async () => {
+	const signIn = async ({ force = false } = {}) => {
 		if (signingIn) { return signingIn; }
 		cancelRequested = false;
 		signingIn = (async () => {
 			lastError = '';
 			const local = await readLocalCodeBuddyState(localStorageDir, now());
-			if (local.token) {
+			// 显式重新登录时，已被网关拒绝的本机缓存不得再次写回聊天凭据。
+			if (local.token && !force) {
 				await saveSession({ ...local.token, source: 'local_storage' });
 				log('[vssaros-codebuddy] 复用本机 CodeBuddy 登录态（~/.codebuddy/local_storage）');
 				await syncRoute('signin:local');
@@ -744,6 +745,7 @@ export function createCodeBuddyService(deps) {
 			...(signingIn && signInDeadline ? { signInDeadline } : {}),
 			...(session ? {
 				source: session.source,
+				signedInAt: session.signedInAt,
 				userId: who.userId,
 				tenantId: who.tenantId,
 				...(who.name ? { name: who.name } : {}),

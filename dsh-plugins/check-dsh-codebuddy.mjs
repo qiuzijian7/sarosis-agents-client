@@ -297,6 +297,31 @@ try {
 		rmSync(dir, { recursive: true, force: true });
 	}
 
+	// 显式重新登录必须跳过尚未过期但已被聊天接口拒绝的本机 token。
+	{
+		const dir = mkdtempSync(join(tmpdir(), 'cb-reauth-'));
+		try {
+			const entry = { session: { auth: { accessToken: TOKEN_A, refreshToken: REFRESH, expiresAt: Math.floor((clock + 3600_000) / 1000) } } };
+			writeFileSync(join(dir, 'cached'), JSON.stringify(gzipSync(Buffer.from(JSON.stringify(entry))).toString('base64')));
+			const credentials = fakeCredentials({ [ACCESS_REF]: TOKEN_A, VSSAROS_CODEBUDDY_KEY: 'stale-key' });
+			const settings = fakeSettings();
+			const opened = [];
+			const fetchImpl = fakeFetch([
+				['/v2/plugin/auth/state', res(200, { data: { state: 'reauth-test', authUrl: 'https://example.invalid/reauth' } })],
+				['/v2/plugin/auth/token?', res(200, { data: { accessToken: TOKEN_B, refreshToken: REFRESH, expiresAt: Math.floor((clock + 7200_000) / 1000) } })],
+				['/v3/config', res(200, CONFIG_JSON)],
+			]);
+			const svc = makeService({ credentials, settings, fetchImpl, localStorageDir: dir, openExternal: async url => { opened.push(url); } });
+			const status = await svc.signIn({ force: true });
+			const route = settings.providers['vssaros-codebuddy'];
+			if (opened.length !== 1 || status.source !== 'cli_external_link' || status.signedInAt !== clock
+				|| route?.apiKeyEnv !== ACCESS_REF || (await credentials.resolve(route.apiKeyEnv))?.value !== TOKEN_B) {
+				fail('重新登录未通过浏览器更新聊天凭据，或仍复用被拒绝的本机缓存');
+			} else { ok('重新登录跳过本机缓存，浏览器授权后聊天路由使用新凭据'); }
+			if (leaksToken(status, [TOKEN_A, TOKEN_B, REFRESH])) { fail('重新登录状态回执泄露凭据'); }
+		} finally { rmSync(dir, { recursive: true, force: true }); }
+	}
+
 	// ── ④c 平台返回空目录 ⇒ 撤路由（权威的空）────────────────────────────────
 	{
 		const credentials = fakeCredentials({ VSSAROS_CODEBUDDY_KEY: TOKEN_A, VSSAROS_CODEBUDDY_SESSION: JSON.stringify({ refreshToken: REFRESH, expiresAt: clock + 3600_000, source: 'cli_external_link' }) });
@@ -575,6 +600,8 @@ try {
 			if (leaksToken(body, [TOKEN_A, REFRESH])) { fail('⑩ HTTP status 回执漏出了 token ✗'); }
 			const wrongMethod = await call('GET', '/x/vssaros-bridge/api/codebuddy/signout');
 			if (wrongMethod.code !== 405) { fail(`⑩ 写操作用 GET 应 405（实际 ${wrongMethod.code}）——否则一个 <img src> 就能把用户登出 ✗`); }
+			const reauthGet = await call('GET', '/x/vssaros-bridge/api/codebuddy/reauth');
+			if (reauthGet.code !== 405) { fail('⑩ 重新登录必须注册且仅接受 POST'); }
 			const unknown = await call('GET', '/x/vssaros-bridge/api/codebuddy/nope');
 			if (unknown.code !== 404) { fail(`⑩ 未知操作应 404（实际 ${unknown.code}）`); }
 			const page = await call('GET', '/x/vssaros-bridge');

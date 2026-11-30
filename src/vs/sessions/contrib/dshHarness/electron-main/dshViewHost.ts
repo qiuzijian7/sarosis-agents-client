@@ -674,7 +674,9 @@ export class DshViewHost extends Disposable {
 
 	beginAppUpdate(): void {
 		this._appUpdateSuspended = true;
-		if (!this._connection) { for (const slot of this._views.values()) { this._showHostUnavailable(slot); } }
+		for (const slot of this._views.values()) {
+			if (!this._pushAppUpdateToSlot(slot, this._desktopUpdate) && !this._connection) { this._showHostUnavailable(slot); }
+		}
 	}
 
 	appUpdatePreparationFailed(): void {
@@ -1404,6 +1406,8 @@ export class DshViewHost extends Disposable {
 		}
 		const seq = ++this._upgradeSeq;
 		state = this._desktopUpdate ? mergeDesktopUpdateReplica(state, this._desktopUpdate, seq) : { ...state, at: Date.now(), seq };
+		state = { ...state, app: { ...state.app, sessionServicePaused: this._appUpdateSuspended,
+			...(this._desktopUpdate?.presentation.phase === 'installing' ? { busy: 'installing' as const } : {}) } };
 		slot.lastUpgrade = state;
 		// 安装停机期间 `_connection` 为空，但页面仍是上一次 Host 的页面 ⇒ 通知卡片照样要收到状态。
 		if (!slot.view.webContents.isDestroyed() && slot.view.webContents.mainFrame.origin === this._pageOrigin()) {
@@ -2680,16 +2684,16 @@ export class DshViewHost extends Disposable {
 			}
 		});
 
-		// 页面桥：IPC 作用域限于该视图的 webContents；再校验来自顶层 frame 且 origin 等于当前 Host。
+		// 页面桥作用域限于该视图；更新暂停期间仅允许保留页面操作主进程的更新服务。
 		wc.ipc.handle(DSH_PAGE_IPC_INVOKE, async (event, raw) => {
-			if (!this._isTrustedPageSender(event)) {
-				this._logService.warn(`[dshHarness] view ${slot.id} rejected page command from untrusted sender (origin=${event.senderFrame?.origin ?? 'unknown'})`);
-				throw new Error('vssarosDsh: untrusted sender');
-			}
 			const command = validatePageCommand(raw);
 			if (!command) {
 				this._logService.warn(`[dshHarness] view ${slot.id} rejected page command ${JSON.stringify((raw as { method?: unknown })?.method ?? null)}`);
 				throw new Error('vssarosDsh: invalid command');
+			}
+			if (!this._isTrustedPageCommandSender(event, command)) {
+				this._logService.warn(`[dshHarness] view ${slot.id} rejected page command from untrusted sender (origin=${event.senderFrame?.origin ?? 'unknown'})`);
+				throw new Error('vssarosDsh: untrusted sender');
 			}
 			if (command.method === 'ping') {
 				return 'pong';
@@ -2697,6 +2701,9 @@ export class DshViewHost extends Disposable {
 			const handled = await this._pageCommandHandler?.(command, slot.id);
 			if (handled?.handled) {
 				return handled.result;
+			}
+			if (this._appUpdateSuspended && !this._connection) {
+				throw new Error('vssarosDsh: update service unavailable');
 			}
 			this._onDidPageEvent.fire({ viewId: slot.id, kind: 'command', command });
 			return true;
@@ -2748,6 +2755,22 @@ export class DshViewHost extends Disposable {
 		const frame = event.senderFrame;
 		const origin = this._pageOrigin();
 		return !!frame && !!origin && frame.parent === null && frame.origin === origin;
+	}
+
+	/** Retained Host pages may reach the main-process updater while the session service is stopped. */
+	private _isTrustedPageCommandSender(event: IpcMainInvokeEvent, command: DshPageCommand): boolean {
+		if (this._isTrustedSender(event)) {
+			return true;
+		}
+		if (!this._appUpdateSuspended || this._connection || !this._lastHostOrigin) {
+			return false;
+		}
+		if (command.method !== 'desktopUpdateStatus' && command.method !== 'desktopUpdateOpen'
+			&& command.method !== 'upgradeApp' && command.method !== 'appUpdateInstall' && command.method !== 'appUpdateCheck') {
+			return false;
+		}
+		const frame = event.senderFrame;
+		return !!frame && frame.parent === null && frame.origin === this._lastHostOrigin;
 	}
 
 	/** 窗口关闭时回收挂在它上面的视图（aux 窗口关闭不会经过 renderer 的 clearInput）。 */
