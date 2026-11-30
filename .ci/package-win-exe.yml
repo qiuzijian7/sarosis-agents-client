@@ -132,7 +132,6 @@ stages:
           charsetType: UTF_8
         continue-on-error: false
         run: |
-          powershell -ExecutionPolicy Bypass -File .ci/scripts/sanitize-commit-comment.ps1
           powershell -ExecutionPolicy Bypass -File .ci/scripts/align-workspace.ps1
           exit $LASTEXITCODE
         shell: powershell

@@ -56,7 +56,7 @@ async function fixture(t, raw = { servers: {} }, options = {}) {
 	const service = services.get('vssarosMcpSources');
 	t.after(async () => {
 		await Promise.all(cleanups.reverse().map(cleanup => cleanup()));
-		await rm(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 	});
 	return { ctx, service, path, dir, mounts, events, warnings, tools, fireReady: () => readyCallback?.(), getReadyCallback: () => readyCallback };
 }

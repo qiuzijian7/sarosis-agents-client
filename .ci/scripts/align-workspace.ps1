@@ -19,6 +19,10 @@
 #>
 param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
+$sanitizeScript = Join-Path $PSScriptRoot 'sanitize-commit-comment.ps1'
+if (Test-Path -LiteralPath $sanitizeScript) {
+  & $sanitizeScript
+}
 $sha = (git rev-parse HEAD).Trim()
 if (-not $sha) { throw "not a git repository (or HEAD unresolved)" }
 Write-Host "[align] HEAD = $sha"
