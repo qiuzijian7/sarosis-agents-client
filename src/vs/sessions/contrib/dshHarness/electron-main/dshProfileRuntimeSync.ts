@@ -155,38 +155,50 @@ export async function syncBundledPluginDirs(
 	}
 
 	const result = { scanned: 0, synced: [] as string[], skipped: [] as string[], errors: [] as string[], changed: false };
-	for (const { name, sourceDir } of sources) {
-		if (!isBundledRepoPluginName(name)) {
-			continue;
+	// ★ 2026-11-30（安装版首启实测：10 个变更包串行刷新 4.67s，安装后全量复核又 1.36s）：
+	//   各包写入独立的 `node_modules/@scope/<name>`，原子暂存互不依赖 ⇒ 4 路有界并发；
+	//   单包失败仍只记 errors、继续其它包；`matches` / 产物口径完全不变。
+	let next = 0;
+	const worker = async (): Promise<void> => {
+		for (;;) {
+			const index = next++;
+			if (index >= sources.length) {
+				return;
+			}
+			const { name, sourceDir } = sources[index];
+			if (!isBundledRepoPluginName(name)) {
+				continue;
+			}
+			result.scanned += 1;
+			if (name.includes('..') || name.includes('\\') || name.startsWith('/')) {
+				result.skipped.push(name);
+				continue;
+			}
+			const installedPackageDir = join(profileDir, 'node_modules', ...name.split('/'));
+			try {
+				await fsp.access(join(sourceDir, 'package.json'));
+			} catch {
+				result.skipped.push(name);
+				continue;
+			}
+			if (options.matches(sourceDir, installedPackageDir)) {
+				continue;
+			}
+			const started = performance.now();
+			try {
+				await (options.stage ?? ((src, destDir) => stagePluginDir({ sourceDir: src, destDir, verify: directory => options.matches(src, directory) })))(sourceDir, installedPackageDir);
+				result.changed = true;
+				if (!options.matches(sourceDir, installedPackageDir)) {
+					result.errors.push(`${name}（同步后入口仍不一致）`);
+				} else { result.synced.push(name); }
+			} catch (e) {
+				result.errors.push(`${name}（${String((e as Error)?.message ?? e).slice(0, 160)}）`);
+			} finally {
+				log(`bundled plugin sync: ${name} durationMs=${Math.round(performance.now() - started)} outcome=${result.synced.includes(name) ? 'ok' : 'error'}`);
+			}
 		}
-		result.scanned += 1;
-		if (name.includes('..') || name.includes('\\') || name.startsWith('/')) {
-			result.skipped.push(name);
-			continue;
-		}
-		const installedPackageDir = join(profileDir, 'node_modules', ...name.split('/'));
-		try {
-			await fsp.access(join(sourceDir, 'package.json'));
-		} catch {
-			result.skipped.push(name);
-			continue;
-		}
-		if (options.matches(sourceDir, installedPackageDir)) {
-			continue;
-		}
-		const started = performance.now();
-		try {
-			await (options.stage ?? ((src, destDir) => stagePluginDir({ sourceDir: src, destDir, verify: directory => options.matches(src, directory) })))(sourceDir, installedPackageDir);
-			result.changed = true;
-			if (!options.matches(sourceDir, installedPackageDir)) {
-				result.errors.push(`${name}（同步后入口仍不一致）`);
-			} else { result.synced.push(name); }
-		} catch (e) {
-			result.errors.push(`${name}（${String((e as Error)?.message ?? e).slice(0, 160)}）`);
-		} finally {
-			log(`bundled plugin sync: ${name} durationMs=${Math.round(performance.now() - started)} outcome=${result.synced.includes(name) ? 'ok' : 'error'}`);
-		}
-	}
+	};
+	await Promise.all(Array.from({ length: Math.min(4, sources.length) }, () => worker()));
 	if (result.changed) {
 		log(`bundled plugin sync: ${result.synced.length}/${result.scanned} plugin(s) refreshed from source without pnpm`);
 	}

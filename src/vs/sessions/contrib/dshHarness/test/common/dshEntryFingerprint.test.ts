@@ -229,6 +229,39 @@ suite('插件入口指纹：同版本子模块同步', () => {
 		});
 	}
 
+	test('多包刷新采用有界并发，单包失败不影响其它包', async () => {
+		const names = ['@vssaros/dsh-a', '@vssaros/dsh-b', '@vssaros/dsh-c'];
+		const sources = names.map(name => {
+			const sourceDir = path.join(root, 'concurrent', name.split('/')[1]);
+			write(sourceDir, 'package.json', '{}');
+			return { name, sourceDir };
+		});
+		const staged = new Set<string>();
+		let active = 0;
+		let maxActive = 0;
+		const result = await syncBundledPluginDirs(sources, path.join(root, 'concurrent-profile'), {
+			matches: sourceDir => staged.has(sourceDir),
+			isSharedProfile: async () => false,
+			stage: async (sourceDir, destDir) => {
+				active++;
+				maxActive = Math.max(maxActive, active);
+				await new Promise(resolve => setTimeout(resolve, 20));
+				try {
+					if (sourceDir.endsWith('dsh-b')) { throw new Error('plugin directory locked'); }
+					staged.add(sourceDir);
+					return destDir;
+				} finally { active--; }
+			},
+		});
+		assert.ok(maxActive > 1, '多包刷新必须真正并发，不能退回串行复制');
+		assert.ok(maxActive <= 4, '并发必须有界，避免一次刷新拖慢主进程与磁盘');
+		assert.deepStrictEqual([...result.synced].sort(), ['@vssaros/dsh-a', '@vssaros/dsh-c']);
+		assert.strictEqual(result.errors.length, 1);
+		assert.match(result.errors[0], /dsh-b.*locked/);
+		assert.strictEqual(result.changed, true);
+		assert.strictEqual(result.scanned, 3);
+	});
+
 	test('安装后同步失败必须返回错误，旧认证模块不能被当成已修复', async () => {
 		write(installed, 'lib/codebuddy.js', "export const credentialRef = 'VSSAROS_CODEBUDDY_KEY';\n");
 		const result = await syncBundledPluginDirs([{ name: '@vssaros/dsh-bridge', sourceDir: source }], path.join(root, 'profile'), {

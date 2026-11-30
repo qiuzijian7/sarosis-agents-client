@@ -48,9 +48,11 @@ function makeSeed(root: string): string {
 
 suite('dshHarness / 共享 profile 与延迟物化', () => {
 
-	test('环境变量开关默认关闭，只认 1/true', () => {
-		assert.strictEqual(sharedProfileEnabled({}), false);
+	test('环境变量开关默认开启，0/false/off 可回退完整复制', () => {
+		assert.strictEqual(sharedProfileEnabled({}), true);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: '0' }), false);
+		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: 'false' }), false);
+		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: 'off' }), false);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: '1' }), true);
 		assert.strictEqual(sharedProfileEnabled({ [SHARED_PROFILE_ENV]: ' TRUE ' }), true);
 	});

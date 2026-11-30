@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { SEED_GENERATOR_REVISION, archiveSeedPlugin, relativizeSeedPaths } from './saros/seed-package.mjs';
+import { SEED_GENERATOR_REVISION, archiveSeedPlugin, pluginEntryFingerprint, relativizeSeedPaths } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -432,13 +432,17 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		...OFFICIAL_BUNDLES.map(name => join(runtimeDir, 'node_modules', '@deepseek-ai', name)),
 	].filter(p => existsSync(join(p, 'package.json')));
 	const wantPlugins = {};
+	const wantFingerprints = {};
 	for (const src of pluginSources) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
 		wantPlugins[pkg.name] = pkg.version;
+		wantFingerprints[pkg.name] = pluginEntryFingerprint(src);
 	}
 	if (existsSync(markerPath)) {
 		const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
-		if (marker.generatorRevision === SEED_GENERATOR_REVISION && marker.dsh === dshVersion && JSON.stringify(marker.plugins) === JSON.stringify(wantPlugins) && existsSync(join(profileDir, 'package.json'))) {
+		// ★ 2026-11-30：版本相同但入口 JS 改了也必须重建 —— 否则安装包带着旧种子，
+		//   用户更新后首启又要刷新一批插件（实测 11 个、约 12.5s）。
+		if (marker.generatorRevision === SEED_GENERATOR_REVISION && marker.dsh === dshVersion && JSON.stringify(marker.plugins) === JSON.stringify(wantPlugins) && JSON.stringify(marker.fingerprints) === JSON.stringify(wantFingerprints) && existsSync(join(profileDir, 'package.json'))) {
 			// ★ 2026-10-28：marker 只说明"上次建的时候清单是这个"，**不说明磁盘上真有**。
 			//   实测（本机 0.2.1-rc.1 种子）：marker 26 个插件、仓库已 33 个，两个插件目录曾被删空过，
 			//   而 marker 与清单恰好一致 ⇒ 永不自愈 ⇒ 装机后首启还要 `dsh plugin add`（需 pnpm）✗。
@@ -666,7 +670,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		throw new Error(`profile 种子里还有 ${remainingDangling.length} 个悬空链接 ⇒ gulp 的 vinyl-fs stat 会 ENOENT（本次出包必须失败）`);
 	}
 	assertSeedCoversStartupBundles(profileDir, runtimeDir);
-	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, createdAt: new Date().toISOString() }, undefined, 2));
+	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);
 	if (acceptedVersionGates.size) {
 		// 这些豁免**落在 profile 里**（DSH_HOME=seed）⇒ 随种子带到用户机器，用户首启不再撞版本闸门。

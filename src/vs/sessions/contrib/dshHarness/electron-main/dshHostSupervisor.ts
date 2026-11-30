@@ -2843,9 +2843,9 @@ export class DshHostSupervisor extends Disposable {
 		this._progress('首次启动：正在准备后台服务，可能需要几分钟，请勿关闭窗口');
 		if (plan.seedDir) {
 			const t0 = Date.now();
-			// 2026-11-23：默认仍是完整复制（`copyProfileSeed`，已换并发实现）；
-			// `VSSAROS_PROFILE_SHARED=1` 走共享首启 —— 只复制可写层，依赖树用指向随包种子的只读
-			// junction，首启不再复制 3 万多个文件。shared 失败先退回完整复制，再不行才走 web 模板。
+			// 2026-11-30：默认走共享首启 —— 只复制可写层，依赖树用指向随包种子的只读
+			// junction，首启不再复制 3 万多个文件；显式 `VSSAROS_PROFILE_SHARED=0` 回退完整复制。
+			// shared 失败先退回完整复制，再不行才走 web 模板。
 			// 同树才允许 shared：跨树会让 `@deepseek-ai` 作用域下的包出现两份模块实例（`instanceof` 失效）。
 			const sharedAllowed = sharedProfileEnabled() && await isSharedSeedInRuntimeTree(plan.seedDir, dsh.bin);
 			if (sharedProfileEnabled() && !sharedAllowed) {
