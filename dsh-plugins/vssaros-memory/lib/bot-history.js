@@ -188,14 +188,17 @@ export function createBotHistory(options = {}) {
     return { rev, diff: diffEntries(text, readCurrent(dir)) }
   }
 
-  async function restore(dir, rev) {
+  async function restore(dir, rev, writeEntries) {
     if (!REV_RE.test(String(rev ?? ''))) throw new Error(`版本号不合法：${String(rev)}`)
     if (!(await available())) throw new Error('git 不可用，无法回滚')
     clearTimer(dir)
     return serial(dir, async () => {
       const before = await commitNow(dir, '回滚前的状态')
       const text = await readAt(dir, rev)
-      withLock(dir, () => {
+      if (writeEntries) {
+        const outcome = writeEntries(parseEntries(text))
+        if (!outcome?.ok) throw new Error(outcome?.message ?? 'Bot memory restore failed')
+      } else withLock(dir, () => {
         const f = join(dir, HISTORY_FILE)
         const tmp = `${f}.tmp.${process.pid}`
         writeFileSync(tmp, serializeEntries(parseEntries(text)))

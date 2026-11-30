@@ -60,6 +60,7 @@ interface SuggestionEntry {
   cwd?: string | null
   target: string
   content: string
+  action?: 'add' | 'replace' | 'remove' | 'archive'
   reason?: string
   /** How many times this fact resurfaced in reviews (deduped queue). */
   hits?: number
@@ -131,6 +132,7 @@ interface RuntimeConfig {
   keyFullInjectThreshold: number
   /** auto 模式下字符数阈值：总字符数 ≤ 此值时全量注入。 */
   keyFullInjectCharLimit: number
+	memoryInjectionTokenBudget: number
   /** 记忆写入看门狗（用户拍板 2026-09-04：默认关——根源是模型指令遵循
    *  能力，强模型不需要；打开后连续 N 轮未写 daily/project 快照会置顶提醒）。 */
   perTurnWriteGuard: boolean
@@ -287,6 +289,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
       syncEnabled: draft.syncEnabled,
       canvasEnabled: draft.canvasEnabled,
       keyProgressiveDisclosure: draft.keyProgressiveDisclosure,
+			memoryInjectionTokenBudget: draft.memoryInjectionTokenBudget,
       keyFullInjectThreshold: draft.keyFullInjectThreshold,
       keyFullInjectCharLimit: draft.keyFullInjectCharLimit,
     }
@@ -516,7 +519,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                             value={targetPicks[index] ?? entry.target}
                             onChange={(event) => setTargetPicks((prev) => ({ ...prev, [index]: event.target.value }))}
                           >
-                            {SUGGEST_TARGETS.map((target) => (
+                            {(entry.action && entry.action !== 'add' ? [entry.target] : SUGGEST_TARGETS).map((target) => (
                               <option key={target} value={target}>{suggestTargetLabel(t, target)}</option>
                             ))}
                           </select>
@@ -760,8 +763,11 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                   </span>
                   <select
                     className="me-todo-select"
-                    value={draft.keyProgressiveDisclosure ?? 'off'}
-                    onChange={(event) => patchDraft({ keyProgressiveDisclosure: event.target.value })}
+                    value={draft.keyProgressiveDisclosure ?? 'auto'}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      if (value === 'auto' || value === 'off' || value === 'on') patchDraft({ keyProgressiveDisclosure: value })
+                    }}
                   >
                     <option value="auto">{t('panel.config.keyProgressiveDisclosure.auto')}</option>
                     <option value="off">{t('panel.config.keyProgressiveDisclosure.off')}</option>
@@ -786,6 +792,10 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                     }}
                   />
                 </label>
+				<label className="me-field">
+					<span className="me-field-label">{t('panel.config.memoryInjectionTokenBudget')}</span>
+					<input type="number" className="me-input" min={0} value={draft.memoryInjectionTokenBudget ?? 8192} onChange={event => patchDraft({ memoryInjectionTokenBudget: Math.max(0, Math.floor(Number(event.target.value) || 0)) })} />
+				</label>
                 <label className="me-field">
                   <span className="me-field-label">
                     {t('panel.config.keyFullInjectCharLimit')}

@@ -1,0 +1,18 @@
+{
+  "oldVersion": "0.3.36",
+  "newVersion": "0.3.37",
+  "freshCopy": true,
+  "profileUpgrade": true,
+  "userDataPreserved": true,
+  "files": [
+    "package.json",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/client.ui.js",
+    "lib/client.detail.js",
+    "lib/page.css",
+    "lib/vendor/README.md"
+  ],
+  "archiveSha256": "b4a5ba8db50ba017d7d775a96dafd40e925527356ea4ae8de31fe62345f4003b",
+  "boundary": "Actual archiveSeedPlugin/copyProfileSeed/syncProfilePluginLayer using complete marketplace plugin payload; reduced profile fixture, not full installer"
+}

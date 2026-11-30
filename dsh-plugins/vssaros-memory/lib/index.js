@@ -1,3 +1,6 @@
+import { createCandidateCollector, attachMemoryCandidates } from './candidates.js'
+import { boundMemorySections, searchMemory, readMemorySource } from './retrieval.js'
+import { createMemoryRepository, hostMemoryContext, humanMemoryContext } from './repository.js'
 /**
  * vssaros-memory — persistent long-term memory and background memory
  * review for DeepSeek Harness. Pure plugin: only public seams
@@ -23,7 +26,7 @@ import { dirname, join, resolve } from 'node:path'
 import { ArchiveStore, MemoryStore, SuggestionQueue, extractEntryDate, gitBranch, gitBranchList, parseEntryBranches, parseEntryDshOnly, parseEntrySummary, autoSummary, stripEntrySummary, todayStamp } from './store.js'
 import { stripEntryId, extractEntryId, legacyIdFor } from './sync/entryid.js'
 import { readAliases } from './aliases.js'
-import { reviewCommand, reviewStatusTool, reviewTurnCounter, writeGapCounter, enqueueSuggestion, suggestToolDefinition } from './review.js'
+import { reviewCommand, reviewStatusTool, reviewTurnCounter, writeGapCounter, enqueueSuggestion, enqueueMemoryMutation, suggestToolDefinition } from './review.js'
 import { skillManageTool } from './skills.js'
 import { installApi } from './api.js'
 import { attachDreamSchedule, createDreamController } from './dream/index.js'
@@ -108,7 +111,7 @@ export const DEFAULTS = {
   // 设为 false 一键退回旧 UI。物理分区不变，不涉及任何数据迁移。
   multiRootScopeEnabled: true,
   // key 轨渐进式披露（2026-08-15）：摘要注入减少 token，按需展开加载全文
-  keyProgressiveDisclosure: 'off', // 'auto' | 'off' | 'on' — auto=小数据量全量注入、大数据量摘要注入；off=始终全量（默认）；on=始终摘要
+  keyProgressiveDisclosure: 'auto', // 'auto' | 'off' | 'on' — auto=小数据量全量注入、大数据量摘要注入；off=始终全量（默认）；on=始终摘要
   keyFullInjectThreshold: 3,  // auto 模式：条目数 ≤ 此值 → 全量注入
   keyFullInjectCharLimit: 1500, // auto 模式：总字符数 ≤ 此值 → 全量注入
   // VsSaros（2026-11-05「记忆收敛成一套」）：Bot 记忆（bot 轨）注入快照的字符上限；
@@ -121,6 +124,7 @@ export const DEFAULTS = {
   botHistoryEnabled: true,
   // snapshot injection
   injectMemory: true,
+  memoryInjectionTokenBudget: 8192,
   snapshotOrder: 500,
   injectionScan: true,
   // tools / command names
@@ -305,6 +309,9 @@ export const DEFAULTS = {
   dreamApprovalMode: 'report', // report = 禁止 apply；approved = 允许显式 apply
   dreamGroupSize: 20,          // 官方经验值：约 20 份转录一组
   dreamMaxFiles: 500,          // 单轮导出上限，防一次性灌爆预算
+  dreamMaxTokens: 250000,
+  dreamMaxTurns: 100,
+  dreamRetries: 2,
   dreamRefuterModel: null,     // null = 继承会话模型；填模型名则 refuter 独立用小模型复核
 }
 
@@ -314,7 +321,7 @@ export const RUNTIME_KEYS = [
   'perTurnProjectWrites', 'perTurnDailyWrites', 'perTurnKeyWrites', 'keyWriteMode',
   'perTurnWriteGuard', 'writeGuardThreshold',
   'keyProgressiveDisclosure', 'keyFullInjectThreshold', 'keyFullInjectCharLimit',
-  'botMemoryCharLimit',
+  'botMemoryCharLimit', 'memoryInjectionTokenBudget',
   'searchDocsEnabled', 'coiEnabled', 'broadcastEnabled', 'promptsEnabled',
   'sessionSearchEnabled', 'sessionEnabled', 'modelsEnabled', 'uiSettingsEnabled',
   'bookmarkEnabled', 'searchDocsMode', 'todoEnabled',
@@ -326,11 +333,20 @@ export const RUNTIME_KEYS = [
   'advisorInfoInject',
   'advisorMaxMessages', 'advisorMaxQueued', 'advisorCallTimeoutMs',
   'canvasEnabled', 'dreamEnabled', 'dreamApprovalMode', 'dreamGroupSize', 'dreamMaxFiles', 'dreamRefuterModel',
+  'dreamMaxTokens', 'dreamMaxTurns', 'dreamRetries',
 ]
 
 /** Validate one runtime-config patch value against its key. */
 export function validateRuntimePatch(key, value) {
   switch (key) {
+    case 'dreamMaxTokens':
+    case 'dreamMaxTurns':
+    case 'dreamRetries': {
+      const limits = { dreamMaxTokens: [1024, 2000000], dreamMaxTurns: [3, 1000], dreamRetries: [0, 3] }
+      const [min, max] = limits[key]
+      if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${key} must be an integer from ${min} to ${max}`)
+      return
+    }
     case 'reviewEnabled':
     case 'skillReviewEnabled':
     case 'perTurnProjectWrites':
@@ -431,8 +447,9 @@ export function validateRuntimePatch(key, value) {
       }
       return
     case 'botMemoryCharLimit':
+    case 'memoryInjectionTokenBudget':
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-        throw new Error('vssaros-memory: botMemoryCharLimit 必须是 >= 0 的整数（0 = 不注入）')
+        throw new Error(`vssaros-memory: ${key} 必须是 >= 0 的整数（0 = 不注入）`)
       }
       return
     case 'dreamApprovalMode':
@@ -554,6 +571,7 @@ export function resolveConfig(raw) {
       throw new Error(`vssaros-memory: ${key} 必须是非空字符串`)
     }
   }
+  for (const key of ['dreamMaxTokens', 'dreamMaxTurns', 'dreamRetries', 'memoryInjectionTokenBudget']) validateRuntimePatch(key, config[key])
   if (config.reviewMode !== 'suggest' && config.reviewMode !== 'auto') {
     throw new Error('vssaros-memory: reviewMode 必须是 "suggest" 或 "auto"')
   }
@@ -675,8 +693,11 @@ export function renderSnapshot(config, store, agent, counter, sessionTitleServic
   // ⚠️ 2026-08-13 设计反转：不再注入「评审员机制说明」快照段——注入消息
   // 伪装成用户指令（Agent 不知道评审员存在），快照段介绍 Advisor 会暴露
   // 身份、让 Agent 质疑注入来源（实测执行力下降）。
-  const memoryEntries = store.entriesOf('memory')
-  const userEntries = store.entriesOf('user')
+  const memoryStart = parts.length
+  const prioritized = (track, agent) => typeof store.recordsOf === 'function'
+    ? store.recordsOf(track, agent).sort((a, b) => Number(b.pinned) - Number(a.pinned)).map(row => row.content) : store.entriesOf(track, agent)
+  const memoryEntries = prioritized('memory')
+  const userEntries = prioritized('user')
   if (memoryEntries.length > 0) {
     // 展示剥离身份证（Codex 二轮 P1-4）：全局轨启用后补发的 [id:xxxx]
     // 不得进入模型上下文（与 KEY 段同规则）
@@ -691,13 +712,13 @@ export function renderSnapshot(config, store, agent, counter, sessionTitleServic
   const botLimit = Number.isInteger(config.botMemoryCharLimit) ? config.botMemoryCharLimit : 2048
   const botLoc = botLimit > 0 && typeof store.locate === 'function' ? store.locate('bot', agent) : undefined
   if (botLoc) {
-    const botEntries = store.entriesOf('bot', agent)
+    const botEntries = prioritized('bot', agent)
     if (botEntries.length > 0) {
       const lines = []
       let used = 0
       for (const entry of botEntries) {
         const line = `- ${stripEntrySummary(stripEntryId(entry))}`
-        if (lines.length > 0 && used + line.length + 1 > botLimit) break
+        if (used + line.length + 1 > botLimit) break
         lines.push(line)
         used += line.length + 1
       }
@@ -717,7 +738,7 @@ export function renderSnapshot(config, store, agent, counter, sessionTitleServic
   // injected alongside, so the model knows which branch it is on.
   const keyAgent = agent?.session?.header?.cwd ? agent : undefined
   const branch = keyAgent && config.keyBranchFilter !== false ? gitBranch(keyAgent.session.header.cwd) : undefined
-  let keyEntries = keyAgent ? store.entriesOf('key', keyAgent) : []
+  let keyEntries = keyAgent ? prioritized('key', keyAgent) : []
   if (branch !== undefined) {
     keyEntries = keyEntries.filter((entry) => {
       const scope = parseEntryBranches(entry)
@@ -727,7 +748,7 @@ export function renderSnapshot(config, store, agent, counter, sessionTitleServic
   if (keyEntries.length > 0) {
     // 渐进式披露：根据配置决定全量注入还是摘要注入
     const totalChars = keyEntries.reduce((sum, e) => sum + e.length, 0)
-    const mode = config.keyProgressiveDisclosure ?? 'off'
+    const mode = config.keyProgressiveDisclosure ?? 'auto'
     const useFullInject = mode === 'off' ||
       (mode === 'auto' && keyEntries.length <= (config.keyFullInjectThreshold ?? 3) && totalChars <= (config.keyFullInjectCharLimit ?? 1500))
 
@@ -744,13 +765,15 @@ export function renderSnapshot(config, store, agent, counter, sessionTitleServic
       const head = branch !== undefined
         ? st('snap.keySummaryBranchHead', { branch })
         : st('snap.keySummaryHead')
+      const ids = new Map((store.recordsOf?.('key', keyAgent) ?? []).map(row => [row.content, row.id]))
       parts.push(`${head}\n${keyEntries.map((entry) => {
-        const shortId = extractEntryId(entry) ?? legacyIdFor(entry)
+        const shortId = ids.get(entry) ?? extractEntryId(entry) ?? legacyIdFor(entry)
         const summary = parseEntrySummary(entry) || autoSummary(entry)
         return `- [${shortId}] ${summary}`
       }).join('\n')}`)
     }
   }
+  parts.splice(memoryStart, parts.length - memoryStart, ...boundMemorySections(parts.slice(memoryStart), config.memoryInjectionTokenBudget ?? 8192))
   // The project log (MEMORY.md under projects/<hash>/) and the daily log are
   // deliberately NOT rendered into the snapshot: they change on every write,
   // and each change would append a new runtime-context tail message,
@@ -982,12 +1005,18 @@ function renderMemoryResult(value) {
   const lines = [value.message ?? '']
   if (Array.isArray(value.entries) && value.entries.length > 0) {
     lines.push(mt('render.currentEntries', { count: value.entries.length }))
-    value.entries.forEach((entry, index) => lines.push(`${index + 1}. ${entry}`))
+    value.entries.forEach((entry, index) => {
+      const record = value.records?.[index]
+      lines.push(`${index + 1}. ${record ? '[' + record.entryId + ' v' + record.revision + '] ' : ''}${entry}`)
+    })
   }
   if (Array.isArray(value.matches) && value.matches.length > 0) {
     lines.push(mt('render.matches'))
-    value.matches.forEach((entry, index) => lines.push(`${index + 1}. ${entry}`))
+    value.matches.forEach((entry, index) => lines.push(`${index + 1}. ${typeof entry === 'string' ? entry : '[' + entry.entryId + ' v' + entry.revision + '] ' + entry.snippet}`))
   }
+  if (value.content) lines.push(value.content)
+  if (value.source) lines.push(JSON.stringify(value.source))
+  if (value.sourceExcerpt) lines.push(value.sourceExcerpt)
   // entries 多轨批量写：逐轨渲染结果，模型一眼看清哪轨成功/失败
   if (Array.isArray(value.multi) && value.multi.length > 0) {
     lines.push(mt('render.batchResults'))
@@ -1031,6 +1060,7 @@ function outcomeOnly(result) {
  * @returns {object} a ToolDefinition-shaped object.
  */
 export function memoryTool(ctx, config, store, queue, getRuntime, archive, writeGap = null) {
+  if (!store.transaction) store = createMemoryRepository(store, archive, { getRuntime })
   /**
    * 程序拼接【反馈】行（用户情绪反馈记录，2026-08-10 上线）。
    * sentiment 必填（positive/negative）；category/quote/note 可缺省
@@ -1095,7 +1125,7 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
       const { queued: _queued, ...rest } = outcome
       return outcomeOnly(rest)
     }
-    const addResult = store.add(target, finalContent, exec.agent)
+    const addResult = store.add(target, finalContent, exec.agent, exec.memoryContext ?? { operationId: exec.memoryOperationId })
     // 写入看门狗：daily/project 写入成功即重置该会话的连续未写计数
     // （memory/user/key 不算——看门狗盯的是每轮进展日志的欠账；key 走
     // 确认队列、memory/user 是慢变轨，都不承载"本轮做了什么"）。
@@ -1111,9 +1141,14 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
     parameters: {
       type: 'object',
       properties: {
+        query: { type: 'string' },
+        tracks: { type: 'array', items: { type: 'string', enum: ['memory', 'user', 'key', 'bot', 'daily', 'project'] } },
+        entryId: { type: 'string' },
+        expectedRevision: { type: 'integer', description: 'Positive current entry revision (at least 1).' },
+        operationId: { type: 'string' },
         action: {
           type: 'string',
-          enum: ['add', 'replace', 'remove', 'archive', 'list', 'expand'],
+          enum: ['add', 'replace', 'remove', 'archive', 'list', 'expand', 'search', 'source'],
           get description() { return mt('param.action') },
         },
         target: {
@@ -1255,15 +1290,31 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
         type: 'object',
         additionalProperties: false,
         properties: {
+          entryId: { type: 'string' },
+          revision: { type: 'integer' },
+          operationId: { type: 'string' },
+          code: { type: 'string' },
+          replayed: { type: 'boolean' },
+          duplicate: { type: 'boolean' },
+          applied: { type: 'integer' },
+          cleanupPending: { type: 'boolean' },
           ok: { type: 'boolean' },
           message: { type: 'string' },
           target: { type: 'string' },
           entries: { type: 'array', items: { type: 'string' } },
-          matches: { type: 'array', items: { type: 'string' } },
+          matches: { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'object' }] } },
+          tokens: { type: 'integer' },
+          latencyMs: { type: 'number' },
+          content: { type: 'string' },
+          source: { type: 'object' },
+          sourceExcerpt: { type: 'string' },
+          pinned: { type: 'boolean' },
+          truncated: { type: 'boolean' },
           chars: { type: 'integer' },
           backup: { type: 'string' },
           // list 元数据：该轨总条目数与最早/最新日期（指导模型合理设置查询范围）
           total: { type: 'integer' },
+          records: { type: 'array', items: { type: 'object' } },
           earliest: { type: 'string' },
           latest: { type: 'string' },
           // entries 多轨批量写的结果数组（每轨 {target, ok, message}）
@@ -1296,7 +1347,7 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
       // for automatic writes. The main session is never gated here (the review
       // prompt disciplines its global writes instead).
       // VsSaros：bot 轨每个该 Bot 的会话都注入，风险等同全局轨，同一道闸。
-      if (origin === 'subagent' && (target === 'memory' || target === 'user' || target === 'bot')) {
+      if (origin === 'subagent' && !['list', 'expand', 'search', 'source'].includes(action) && (target === 'memory' || target === 'user' || target === 'bot')) {
         if (getRuntime().reviewMode !== 'auto') {
           return {
             ok: false,
@@ -1318,12 +1369,22 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
         if (outcome !== 'allowed-once') {
           return { ok: false, message: mt('msg.notApproved', { outcome }), target }
         }
+        exec = { ...exec, memoryContext: humanMemoryContext(exec.agent, { kind: 'tool-approved', operationId: args.operationId, entryId: args.entryId, expectedRevision: args.expectedRevision }) }
       }
       // target 兜底校验：required 已放宽为仅 ['action']（entries 批量模式
       // 不需要顶层 target），其他操作缺 target 时给出明确错误而非底层报错。
       const isEntriesAdd = action === 'add' && Array.isArray(args.entries) && args.entries.length > 0
       if (!target && !isEntriesAdd) {
         return { ok: false, message: mt('msg.missingTarget') }
+      }
+      if (action === 'search') {
+        const found = searchMemory(store, exec.agent, { query: args.query ?? args.filter, tracks: args.tracks ?? [target], limit: args.limit, branch: gitBranch(exec?.agent?.session?.header?.cwd) })
+        return { ok: true, message: 'Memory search completed', ...found }
+      }
+      if (action === 'source') return readMemorySource(store, target, args.entryId, exec.agent, 4096, gitBranch(exec?.agent?.session?.header?.cwd))
+      if (target === 'key' && ['replace', 'remove', 'archive'].includes(action)
+        && (getRuntime().keyWriteMode !== 'direct' || origin === 'subagent') && !exec.memoryContext) {
+        return enqueueMemoryMutation(queue, store, action, args, exec.agent)
       }
       let result
       try {
@@ -1426,6 +1487,7 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
               // 展示剥离：身份证 [id:…] 是内部合并机制，模型可见输出一律剥掉
               // （施工图 §4.7；内部匹配用原文，不受影响）。
               entries: entries.map((entry) => stripEntrySummary(stripEntryId(entry))),
+              ...(store.recordsOf ? { records: store.recordsOf(target, exec.agent).filter(row => entries.includes(row.content)).map(row => ({ entryId: row.id, revision: row.revision, pinned: row.pinned, source: row.source })) } : {}),
               chars: entries.map((entry) => stripEntrySummary(stripEntryId(entry))).join('\n').length,
               total,
               earliest,
@@ -1439,35 +1501,12 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
             // 防绕过 memory/user 的 subagent 门禁与 key 的确认队列）。
             // 逐项独立执行、独立成败，汇总到 multi 返回。
             if (Array.isArray(args.entries) && args.entries.length > 0) {
-              const multi = []
-              for (const item of args.entries) {
-                const t = item?.target
-                const c = String(item?.content ?? '').trim()
-                if (t !== 'daily' && t !== 'project') {
-                  multi.push({ target: String(t ?? '?'), ok: false, message: mt('msg.batchUnsupportedTrack') })
-                  continue
-                }
-                if (c === '') {
-                  multi.push({ target: t, ok: false, message: mt('msg.emptyContent') })
-                  continue
-                }
-                // 单轨容错（issue #18 建议第 3 条）：任何一轨写入抛异常
-                // （如 Windows 上锁文件删除被占用、记忆目录无法创建等）
-                // 只记为该轨失败，不中断循环、不丢弃其余轨道。
-                let r
-                try {
-                  r = await addOne(t, c, item?.feedback, exec)
-                } catch (error) {
-                  r = { ok: false, message: mt('msg.writeError', { detail: error?.message ?? String(error) }) }
-                }
-                multi.push({ target: t, ok: r.ok, message: r.message })
-              }
-              const allOk = multi.every((m) => m.ok)
-              result = {
-                ok: allOk,
-                message: mt('msg.batchSummary', { count: multi.length }) + multi.map((m) => `${m.target}=${m.ok ? mt('msg.ok') : mt('msg.failed')}`).join(' '),
-                multi,
-              }
+              const valid = args.entries.every(item => ['daily', 'project'].includes(item?.target) && String(item?.content ?? '').trim())
+              if (!valid) { result = { ok: false, message: mt('msg.batchUnsupportedTrack') }; break }
+              const outcome = store.transaction(args.entries.map(item => ({ action: 'add', target: item.target, args: [String(item.content).trim()], agent: exec.agent })), { operationId: args.operationId })
+              if (outcome.ok) writeGap?.noteWrite?.(exec.agent)
+              result = { ok: outcome.ok, message: outcome.message, operationId: outcome.operationId,
+                multi: args.entries.map((item, index) => ({ target: item.target, ok: outcome.ok, message: outcome.ok ? outcome.results[index].message : outcome.message })) }
               break
             }
             // ── 单轨 add（原逻辑 + feedback 参数）──
@@ -1488,16 +1527,16 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
                 }
               }
             }
-            const addOneResult = await addOne(target, content, args.feedback, exec, args.summary)
+            const addOneResult = await addOne(target, content, args.feedback, { ...exec, memoryOperationId: args.operationId }, args.summary)
             if (addOneResult.ok && branchWarning !== '') addOneResult.message += branchWarning
             result = addOneResult
             break
           }
           case 'replace':
-            result = outcomeOnly(store.replace(target, args.match, args.content, exec.agent))
+            result = outcomeOnly(store.replace(target, args.match, args.content, exec.agent, exec.memoryContext ?? { entryId: args.entryId, expectedRevision: args.expectedRevision, operationId: args.operationId }))
             break
           case 'remove':
-            result = outcomeOnly(store.remove(target, args.match, exec.agent))
+            result = outcomeOnly(store.remove(target, args.match, exec.agent, exec.memoryContext ?? { entryId: args.entryId, expectedRevision: args.expectedRevision, operationId: args.operationId }))
             break
           case 'archive': {
             // 归档：主轨条目 → 对应归档文件（仅 memory/user/key 三轨）。
@@ -1524,37 +1563,7 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
               result = { ok: false, message: mt('msg.archiveKeyNeedsCwd'), target }
               break
             }
-            // 第一步：预览命中原文（只读，不写盘）
-            const preview = store.peek(target, match, exec.agent)
-            if (!preview.ok) {
-              result = outcomeOnly(preview)
-              break
-            }
-            // 第二步：先把原文写进归档文件（原子写 + 目录锁）
-            const appended = archive.append(target, preview.entry, cwd)
-            if (!appended.ok) {
-              result = {
-                ok: false,
-                message: mt('msg.archiveAppendFailed', { detail: appended.message ?? '?' }),
-                target,
-              }
-              break
-            }
-            // 第三步：归档成功后再从主轨删除
-            const removed = store.remove(target, match, exec.agent)
-            if (!removed.ok) {
-              result = {
-                ok: false,
-                message: mt('msg.archivePartial', { total: appended.total, detail: removed.message }),
-                target,
-              }
-              break
-            }
-            result = {
-              ok: true,
-              message: mt('msg.archivedDone', { target, total: appended.total }),
-              target,
-            }
+            result = outcomeOnly(store.archiveEntry(target, match, exec.agent, exec.memoryContext ?? { entryId: args.entryId, expectedRevision: args.expectedRevision, operationId: args.operationId }))
             break
           }
           case 'expand': {
@@ -1584,7 +1593,8 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
                 return scope === null || scope.includes(branch)
               })
             }
-            const found = keyEntries.find(e => e.includes(`[id:${args.id}]`) || legacyIdFor(e) === args.id)
+            const record = store.recordsOf?.('key', keyAgent)?.find(row => row.id === args.id)
+            const found = keyEntries.find(e => e === record?.content || e.includes(`[id:${args.id}]`) || legacyIdFor(e) === args.id)
             if (!found) {
               result = { ok: false, message: mt('msg.expandNotFound', { id: args.id }), target }
               break
@@ -1702,7 +1712,7 @@ export function apply(ctx, rawConfig = {}) {
   // VsSaros（2026-11-05 S2）：Bot 记忆版本历史（bot 轨写入后防抖提交到 bots/<key>/.git）。
   const botHistory = createBotHistory({ enabled: config.botHistoryEnabled !== false })
   ctx.effect(() => () => botHistory.dispose(), 'vssaros-memory: bot history timers')
-  const store = new MemoryStore(config.memoryDir, {
+  const rawStore = new MemoryStore(config.memoryDir, {
     ...config,
     // 记忆同步接线（施工图 §4.2/§6）：entryIdMode 随 syncEnabled 动态开关
     // （syncCtrl.sync() 里同步）；projectDirResolver 让 sync 项目（迁移到
@@ -1718,6 +1728,8 @@ export function apply(ctx, rawConfig = {}) {
     onWrite: (target, path) => { if (target === 'bot') botHistory.scheduleCommit(dirname(path)) },
   })
   const archive = new ArchiveStore(config.memoryDir, { projectDirResolver })
+  let runtimeConfig = null
+  const store = createMemoryRepository(rawStore, archive, { getRuntime: () => typeof runtimeConfig === 'function' ? runtimeConfig() : config })
   const queue = new SuggestionQueue(config.suggestionsFile)
   // 2026-11-10 P0：把 foundation 的运行期根集接进 Web API（只读）。
   // 与 codebase/kanban 同款纪律：ctx.get 缺席/抛错一律降级为 null，不抛到页面。
@@ -1766,10 +1778,10 @@ export function apply(ctx, rawConfig = {}) {
     const bodyOf = (entry) => String(entry).replace(/^\[\d{4}-\d{2}-\d{2}[^\]]*\]\s*/, '').trim()
     const writer = {
       version: 2,
-      addBotEntry(botId, text) {
+      addBotEntry(botId, text, evidence) {
         let key
         try { key = keyOf(botId) } catch (error) { return { ok: false, message: error.message } }
-        return store.add('bot', text, agentOf(key))
+        return store.add('bot', text, agentOf(key), hostMemoryContext(agentOf(key), { kind: 'bot-step', evidence: evidence ? { ticketId: evidence.ticketId, stepKey: evidence.stepKey, outcome: evidence.outcome, excerpt: text } : undefined, operationId: evidence ? 'bot-step:' + evidence.ticketId + ':' + evidence.stepKey + ':' + (evidence.attempts ?? 1) : undefined }))
       },
       /** → { key, entries: string[], path } */
       readBotMemory(botId) {
@@ -1780,15 +1792,16 @@ export function apply(ctx, rawConfig = {}) {
       importBotEntries(botId, entries) {
         const key = keyOf(botId)
         const seen = new Set(store.entriesOf('bot', agentOf(key)).map(bodyOf))
-        let added = 0
         let skipped = 0
+        const operations = []
         for (const raw of Array.isArray(entries) ? entries : []) {
           const text = String(raw ?? '').trim()
           if (!text || seen.has(bodyOf(text))) { skipped += 1; continue }
-          const r = store.add('bot', text, agentOf(key))
-          if (r.ok && !r.duplicate) { added += 1; seen.add(bodyOf(text)) } else { skipped += 1 }
+          operations.push({ action: 'add', target: 'bot', args: [text], agent: agentOf(key), context: hostMemoryContext(agentOf(key), { kind: 'bot-import' }) })
+          seen.add(bodyOf(text))
         }
-        return { ok: true, added, skipped }
+        const result = operations.length ? store.transaction(operations) : { ok: true, applied: 0 }
+        return { ok: result.ok, added: result.applied ?? 0, skipped, ...(result.ok ? {} : { code: result.code, message: result.message }) }
       },
       /** 版本历史打成 git bundle → Buffer | null（没有历史 / git 不可用）。 */
       bundleBotHistory(botId) {
@@ -1827,6 +1840,7 @@ export function apply(ctx, rawConfig = {}) {
   // 锁定键优先于持久化状态：历史 plugin-state.json 里的 true 不得让功能复活。
   for (const key of config.lockedOffKeys) runtime[key] = false
   const getRuntime = () => runtime
+  runtimeConfig = getRuntime
   // Review turn counter: created once, shared by the snapshot (due warning)
   // and the memory_review_status tool. Zero-cost when review is disabled
   // (the settled listener returns early unless reviewEnabled).
@@ -1837,6 +1851,7 @@ export function apply(ctx, rawConfig = {}) {
   // 与 counter 同款一次性创建、全局共享；perTurnWriteGuard 关闭时计数器
   // 早退（零成本），提醒渲染也独立复查开关（两半各自安全降级）。
   const writeGap = writeGapCounter(ctx, () => getRuntime().perTurnWriteGuard !== false)
+  attachMemoryCandidates(ctx, createCandidateCollector({ memoryDir: config.memoryDir, queue }))
   const updateRuntime = (patch) => {
     const entries = Object.entries(patch)
     for (const [key, value] of entries) validateRuntimePatch(key, value)

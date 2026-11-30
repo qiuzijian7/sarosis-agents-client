@@ -296,7 +296,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 	 * @param {string} urlPath 以 `/` 开头、不含 `/api/v1`
 	 * @param {object} [body]
 	 */
-	async function request(method, urlPath, body) {
+	async function request(method, urlPath, body, opts = {}) {
 		const once = async (token) => {
 			const headers = {};
 			if (body !== undefined) { headers['content-type'] = 'application/json'; }
@@ -304,6 +304,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 			return fetchImpl(`${apiBase()}${urlPath}`, {
 				method,
 				headers,
+				...(opts.signal ? { signal: opts.signal } : {}),
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 			});
 		};
@@ -321,6 +322,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 		if (!resp.ok) {
 			throw new Error(describeMarketError(resp.status, text));
 		}
+		if (opts.responseText) { return text; }
 		if (!text) { return undefined; }
 		try { return JSON.parse(text); } catch { return undefined; }
 	}
@@ -418,6 +420,17 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 		return request('GET', `/packages/${encodeURIComponent(slug)}`);
 	}
 
+	/** Read the server's authenticated file preview without downloading or installing the archive. */
+	async function packageFiles(slug, version, file) {
+		if (!slug || !version) { throw new Error('包内容预览需要商品标识和版本'); }
+		const base = `/packages/${encodeURIComponent(slug)}/versions/${encodeURIComponent(version)}/files`;
+		if (typeof file === 'string') {
+			if (!file || file.length > 2048 || file.includes('\0') || file.split(/[\\/]/).includes('..') || /^[\\/]|^[a-z]:/i.test(file)) { throw new Error('包内文件路径无效'); }
+			return request('GET', `${base}/content?path=${encodeURIComponent(file)}`, undefined, { responseText: true });
+		}
+		return request('GET', base);
+	}
+
 	/**
 	 * 编辑包元数据（作者或管理员；服务端 `assertAuthor` 判权）。
 	 *
@@ -448,7 +461,16 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 	 */
 	async function reviewList() {
 		const res = await request('GET', '/admin/review');
-		return { items: Array.isArray(res?.items) ? res.items : [], total: Number(res?.total) || 0 };
+		const items = Array.isArray(res?.items) ? res.items : [];
+		// Older admin endpoints omit permissions. Read the detail endpoint's server decision instead of inferring rights.
+		for (let offset = 0; offset < items.length; offset += 8) {
+			await Promise.all(items.slice(offset, offset + 8).map(async item => {
+				if (item.permissions || !item.slug) { return; }
+				const pkg = await detail(item.slug);
+				item.permissions = pkg?.permissions ?? null;
+			}));
+		}
+		return { items, total: Number(res?.total) || 0 };
 	}
 
 	/** 管理员：改包状态（`active` 通过 / `removed` 拒绝下架 / `pending_review` 打回）。 */
@@ -467,10 +489,20 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 	}
 
 	/** 升级检查（批量）。 */
-	async function checkUpgrades(items) {
+	async function checkUpgrades(items, { timeoutMs = 8000 } = {}) {
 		if (!Array.isArray(items) || items.length === 0) { return []; }
-		const res = await request('POST', '/upgrade/check', { items });
-		return Array.isArray(res?.updates) ? res.updates : [];
+		const controller = new AbortController();
+		let timer;
+		const expired = new Promise((_, reject) => {
+			timer = setTimeout(() => {
+				controller.abort();
+				reject(new Error('升级检查超时，本机清单仍可使用'));
+			}, timeoutMs);
+		});
+		try {
+			const res = await Promise.race([request('POST', '/upgrade/check', { items }, { signal: controller.signal }), expired]);
+			return Array.isArray(res?.updates) ? res.updates : [];
+		} finally { clearTimeout(timer); }
 	}
 
 	/**
@@ -483,7 +515,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
 	}
 
 	return {
-		login, request, download, upload, list, detail, checkUpgrades,
+		login, request, download, upload, list, detail, packageFiles, checkUpgrades,
 		reviewList, reviewSetStatus, reviewSetFeatured, updatePackage,
 		tofTicketSources,
 		endpoint: root, tofTicket,

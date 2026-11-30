@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "qa-market-mcp": {
+      "disabled": false,
+      "approved": false,
+      "type": "stdio"
+    }
+  }
+}

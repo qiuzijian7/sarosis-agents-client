@@ -38,6 +38,7 @@ interface MemoryFileRow {
   truncated: boolean
   path?: string
   content: string
+	records?: Array<{ id: string; revision: number; pinned: boolean; source: { kind?: string; actor?: string }; content: string }>
   /** P0：作用域展示元数据（global / project / bot），可选兼容旧响应。 */
   scope?: 'global' | 'project' | 'bot'
   root?: { path: string; name: string; isPrimary: boolean }
@@ -76,6 +77,10 @@ interface MemoryEntry {
   text: string
   /** 剥离前/解析前的完整条目原文（含时间戳），删除时按它精确匹配。 */
   raw: string
+	entryId?: string
+	revision?: number
+	pinned?: boolean
+	sourceKind?: string
 }
 
 /** § 条目分隔符，与 lib/store.js 的 ENTRY_DELIMITER 保持一致。 */
@@ -158,7 +163,8 @@ function parseEntries(row: MemoryFileRow): MemoryEntry[] {
       // （死代码），且正文中出现的 [summary:…] 文本因不在行首不被误剥。
       text = text.replace(/^\[summary:[^\]]*\]\s*/, '')
     }
-    entries.push({ time, tag, branch, text, branches, dshOnly, raw: rawText })
+	const record = row.records?.[entries.length]
+    entries.push({ time, tag, branch, text, branches, dshOnly, raw: record?.content ?? rawText, entryId: record?.id, revision: record?.revision, pinned: record?.pinned, sourceKind: record?.source.kind })
   }
   return entries
 }
@@ -402,7 +408,7 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
     setKeySaving(true)
     void api<{ ok: boolean }>('/api/memory/key', {
       method: 'POST',
-      body: JSON.stringify({ sessionId: String(sessionId), content, branches: keyScope, dshOnly: keyDshOnly }),
+      body: JSON.stringify({ sessionId: String(sessionId), content, branches: keyScope, dshOnly: keyDshOnly, operationId: crypto.randomUUID() }),
     }).then(() => {
       setKeyDraft('')
       setKeyDshOnly(false)
@@ -421,7 +427,7 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
     setGlobalSaving(true)
     void api<{ ok: boolean }>(`/api/memory/${key}`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, sessionId: String(sessionId), operationId: crypto.randomUUID() }),
     }).then(() => {
       setGlobalDrafts((prev) => ({ ...prev, [key]: '' }))
       load()
@@ -452,7 +458,9 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
     setScopeSaving(true)
     void api<{ ok: boolean }>('/api/key/scope', {
       method: 'POST',
-      body: JSON.stringify({ sessionId: String(sessionId), match: scopeEdit, branches: scopeDraft }),
+      body: JSON.stringify({ sessionId: String(sessionId), match: scopeEdit, branches: scopeDraft,
+        entryId: activeRow.records?.find(record => record.content === scopeEdit)?.id,
+        expectedRevision: activeRow.records?.find(record => record.content === scopeEdit)?.revision, operationId: crypto.randomUUID() }),
     }).then(() => {
       setScopeEdit(null)
       load()
@@ -473,6 +481,7 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
         sessionId: String(sessionId),
         target: activeRow.key,
         match: entry.raw,
+        entryId: entry.entryId, expectedRevision: entry.revision, operationId: crypto.randomUUID(),
         on: !entry.dshOnly,
       }),
     }).then(() => {
@@ -498,6 +507,7 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
         sessionId: String(sessionId),
         target: activeRow.key,
         match: entry.raw,
+        entryId: entry.entryId, expectedRevision: entry.revision, operationId: crypto.randomUUID(),
       }),
     }).then(() => {
       load()
@@ -505,6 +515,12 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
     }).catch((error: Error) => {
       setNotice({ kind: 'error', text: error.message })
     }).finally(() => setDeleting(false))
+  }
+
+  const togglePin = (entry: MemoryEntry): void => {
+    if (!activeRow || !entry.entryId) return
+    void api('/api/memory/pin', { method: 'POST', body: JSON.stringify({ sessionId: String(sessionId), target: activeRow.key, entryId: entry.entryId, expectedRevision: entry.revision, operationId: crypto.randomUUID(), pinned: !entry.pinned }) })
+      .then(() => load()).catch((error: Error) => setNotice({ kind: 'error', text: error.message }))
   }
 
   /** 开始编辑某条正文（草稿=当前正文）。 */
@@ -530,6 +546,8 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
         sessionId: String(sessionId),
         target: activeRow.key,
         match: editEntryRaw,
+        entryId: activeRow.records?.find(record => record.content === editEntryRaw)?.id,
+        expectedRevision: activeRow.records?.find(record => record.content === editEntryRaw)?.revision, operationId: crypto.randomUUID(),
         content: editDraft,
       }),
     }).then(() => {
@@ -559,7 +577,7 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
         : activeRow.key === 'archive-key' ? 'key' : 'user'
     void api<{ ok: boolean }>(path, {
       method: 'POST',
-      body: JSON.stringify({ sessionId: String(sessionId), target, match: entry.raw }),
+      body: JSON.stringify({ sessionId: String(sessionId), target, match: entry.raw, entryId: entry.entryId, expectedRevision: entry.revision, operationId: crypto.randomUUID() }),
     }).then(() => {
       load()
       flash(op === 'archive' ? t('memoryTab.archived') : t('memoryTab.promoted'))
@@ -892,6 +910,11 @@ export function MemoryTabView(props: ConvViewProps & MemoryTabViewProps): JSX.El
                               onClick={() => moveEntry(entry, 'promote')}
                             >
                               {t('memoryTab.promote')}
+                            </button>
+                          )}
+                          {entry.entryId && EDIT_KEYS.has(activeRow.key) && (
+                            <button type="button" className="mt-btn mt-entry-op" title={entry.sourceKind} onClick={() => togglePin(entry)}>
+                              {entry.pinned ? t('memoryTab.unpin') : t('memoryTab.pin')}
                             </button>
                           )}
                           {EDIT_KEYS.has(activeRow.key) && editEntryRaw !== entry.raw && (

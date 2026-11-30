@@ -6,6 +6,8 @@
 >
 > 相关文档：[详细功能说明](README-详细说明.md) · [记忆同步](docs/记忆同步.md) · [更新日志](docs/CHANGELOG.md) · [English](README.en.md)
 
+开发验证：[完整 TS/TSX 类型检查](docs/TYPECHECK.md)。
+
 ---
 
 ## 快速开始（安装）

@@ -45,7 +45,7 @@ const js = result.outputFiles.find(file => file.path.endsWith('.js')).text;
 const css = result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '';
 const artifact = `/* Generated from dsh ${bundled}; run npm run build:session-row in @vssaros/dsh-chat-surface. */\nwindow.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},chunk:"client.sessionRow.js",factory:(require)=>{\nvar module={exports:{}};var exports=module.exports;\nconst rowStyle=document.createElement("style");rowStyle.dataset.vssarosOfficialSessionRow=${JSON.stringify(bundled)};rowStyle.textContent=${JSON.stringify(css)};if(!document.head.querySelector("[data-vssaros-official-session-row]")){document.head.appendChild(rowStyle);}\n${js}\nreturn module.exports;}});\n`;
 if (process.argv.includes('--check')) {
-	if (readFileSync(outfile, 'utf8') !== artifact) { throw new Error('client.sessionRow.js is stale; rebuild the official session row'); }
+	if (readFileSync(outfile, 'utf8').replaceAll('\r\n', '\n') !== artifact) { throw new Error('client.sessionRow.js is stale; rebuild the official session row'); }
 } else {
 	writeFileSync(outfile, artifact);
 }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
 import { apply, gitBranch, gitBranchList, inject, resolveConfig, renderSnapshot, resolveRevealTarget, toWindowsPath, RUNTIME_KEYS, validateRuntimePatch } from '../lib/index.js'
 import { setLocale, getLocale } from '../lib/i18n.js'
 import { installCanvas } from '../lib/canvas.js'
@@ -103,6 +104,7 @@ function assertValidOutputSchema(schema) {
   const walk = (node, path) => {
     assert.equal(typeof node, 'object', `${path} must be an object`)
     for (const [key, value] of Object.entries(node)) {
+			assert.ok(!['anyOf', 'minimum'].includes(key), `${path}.${key} is unsupported by the production DSH schema validator`)
       if (key === 'required') {
         assert.ok(Array.isArray(value), `${path}.required must be an array`)
         continue
@@ -123,8 +125,19 @@ test('tool output schemas are valid DSH JSON Schema (no property-level required 
   const ctx = fakeCtx()
   apply(ctx, { reviewEnabled: true })
   for (const tool of ctx.state.tools) {
+    assertValidOutputSchema(tool.parameters)
     assertValidOutputSchema(tool.output.schema)
   }
+})
+
+test('production runtime accepts every registered memory tool schema', { skip: !process.env.DSH_NODE_MODULES }, async () => {
+	const validator = await import(pathToFileURL(join(process.env.DSH_NODE_MODULES, '@deepseek-ai/dsh-tools/lib/types/json-schema.js')).href)
+	const ctx = fakeCtx()
+	apply(ctx, { reviewEnabled: true })
+	for (const tool of ctx.state.tools) {
+		validator.assertObjectJsonSchema(tool.parameters)
+		validator.assertSupportedJsonSchema(tool.output.schema)
+	}
 })
 
 test('tool output declares render (DSH tools.register hard requirement)', () => {
@@ -392,7 +405,7 @@ test('memory tool end-to-end add/list/replace/remove', async () => {
 test('memory tool archive + archived list round-trip', async () => {
   const dir = tempDir()
   const ctx = fakeCtx()
-  apply(ctx, { memoryDir: dir })
+  apply(ctx, { memoryDir: dir, keyWriteMode: 'direct' })
   const tool = ctx.state.tools.find((t) => t.name === 'memory')
   const execCwd = (cwd) => ({ agent: { session: { header: { cwd } } }, callId: 'c1', signal: new AbortController().signal })
 

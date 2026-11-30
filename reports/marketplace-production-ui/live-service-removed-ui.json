@@ -1,0 +1,46 @@
+[
+  {
+    "slug": "qa-live-skill",
+    "text": "无图标\nSkill\n已下架\n已安装 v0.1.202611301250\nUI 验证更新的技能\nqa-author · v1.0.0 · 今天\n从商城工作台编辑并保存到真实数据库\n3 次下载\n详情\n已下架",
+    "buttons": [
+      {
+        "text": "UI 验证更新的技能",
+        "disabled": true
+      },
+      {
+        "text": "",
+        "disabled": false
+      },
+      {
+        "text": "详情",
+        "disabled": true
+      },
+      {
+        "text": "已下架",
+        "disabled": true
+      }
+    ]
+  },
+  {
+    "slug": "qa-reject-skill",
+    "text": "无图标\nSkill\n已下架\nQA 拒绝审核测试\nqa-author · 今天\n这个商品暂时还没有填写介绍。\n0 次下载\n详情\n已下架",
+    "buttons": [
+      {
+        "text": "QA 拒绝审核测试",
+        "disabled": true
+      },
+      {
+        "text": "",
+        "disabled": false
+      },
+      {
+        "text": "详情",
+        "disabled": true
+      },
+      {
+        "text": "已下架",
+        "disabled": true
+      }
+    ]
+  }
+]

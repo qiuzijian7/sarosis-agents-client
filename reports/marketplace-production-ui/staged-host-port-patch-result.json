@@ -1,0 +1,6 @@
+{
+  "source": "dshHostPortManager.ts + dshHostSupervisor.ts",
+  "applied": true,
+  "method": "Guarded transformation of copied packaged main.js; allocator compiled from source",
+  "fullSourceRebuild": false
+}

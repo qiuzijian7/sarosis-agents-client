@@ -74,6 +74,8 @@ export function botOfAgent(agent, projections) {
       record = svc.stateOf(session, 'vssaros-bot') ?? undefined
     } catch { record = undefined }
   }
+  record ??= session?.header?.botIdentity
+  if (preset === 'vssaros-shared' && (!record?.botId || record.presetId !== preset)) return null
   const bot = sessionBotOf({ agentPreset: preset, 'vssaros-bot': record })
   if (!bot.isBot) return null
   const key = slugifyBotId(bot.botId || bot.presetId.slice('vssaros-'.length))

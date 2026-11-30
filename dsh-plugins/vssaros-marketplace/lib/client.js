@@ -280,6 +280,10 @@
 	async function action(op, params, options) {
 		if (['list', 'detail', 'installed', 'mcpConfig', 'preferencesRead', 'reviewList'].indexOf(op) >= 0) { return readClient.read(op, params, options); }
 		readClient.invalidate();
+		if (['install', 'upgrade', 'uninstall', 'setPluginEnabled'].indexOf(op) >= 0) {
+			try { return await window.MarketplaceState.runOperation(op, params); }
+			finally { readClient.invalidate(); }
+		}
 		var res;
 		try {
 			res = await fetch('/x/marketplace/api/action', {
@@ -346,8 +350,9 @@
 		//   但这里一直没用 ⇒ 装完的卡片仍然显示「安装」按钮（点了会覆盖重装）✗
 		var installedVer = typeof pkg.installedVersion === 'string' ? pkg.installedVersion : '';
 		var installed = installedVer !== '';
+		var removed = pkg.status === 'removed';
 		var statusTag = pkg.status && pkg.status !== 'active'
-			? h('span', { className: 'vs-mp-tag warn' }, pkg.status === 'pending_review' ? '待审核' : String(pkg.status))
+			? h('span', { className: 'vs-mp-tag warn' }, pkg.status === 'pending_review' ? '待审核' : removed ? '已下架' : String(pkg.status))
 			: null;
 		var distTag = pkg.distributionType && pkg.distributionType !== 'bundle'
 			? h('span', { className: 'vs-mp-tag' }, String(pkg.distributionType))
@@ -378,9 +383,11 @@
 		var botLine = botSummaryText(pkg);
 
 		var actions = [
-			h('button', { key: 'd', className: 'vs-mp-btn', onClick: function () { props.onDetail(pkg.slug, pkg.kind); } }, '详情')
+			h('button', { key: 'd', className: 'vs-mp-btn', disabled: removed, onClick: function () { props.onDetail(pkg.slug, pkg.kind); } }, '详情')
 		];
-		if (upgradable) {
+		if (removed) {
+			actions.push(h('button', { key: 'i', className: 'vs-mp-btn', disabled: true }, '已下架'));
+		} else if (upgradable) {
 			actions.push(h('button', { key: 'u', className: 'vs-mp-btn primary', onClick: function () { props.onUpgrade(pkg); } }, '升级'));
 		} else if (installed) {
 			// 已装且没有新版本 ⇒ 按钮就地变成「已安装」（禁用：避免误点成覆盖重装）
@@ -428,7 +435,7 @@
 						h('span', { className: 'vs-mp-kindtag' }, KIND_LABEL[pkg.kind] || String(pkg.kind)),
 						statusTag, distTag, instTag, upTag
 					),
-					h('button', { className: 'vs-mp-card-title vs-mp-title-btn', onClick: function () { props.onDetail(pkg.slug, pkg.kind); }, title: textOf(pkg.name) || pkg.slug }, textOf(pkg.name) || textOf(pkg.slug))
+					h('button', { className: 'vs-mp-card-title vs-mp-title-btn', disabled: removed, onClick: function () { props.onDetail(pkg.slug, pkg.kind); }, title: textOf(pkg.name) || pkg.slug }, textOf(pkg.name) || textOf(pkg.slug))
 				)
 			),
 			h('div', { className: 'vs-mp-card-meta' },
@@ -737,6 +744,9 @@
 			),
 			h('div', { className: 'vs-mp-drawer-desc' }, textOf(d.description) || '这个商品暂时还没有填写介绍。'),
 			h('div', { className: 'vs-mp-drawer-actions' }, actions),
+			h(window.MarketplaceDetail.Metadata, { pkg: d }),
+			h(window.MarketplaceDetail.Body, { pkg: d }),
+			h(window.MarketplaceDetail.Files, { pkg: d, loadFiles: props.loadFiles }),
 			h('div', { className: 'vs-mp-drawer-versions' },
 				h('h4', null, '版本'),
 				versions.length === 0
@@ -745,10 +755,13 @@
 						return h('li', { key: 'v-' + v.version },
 							h('div', { className: 'vs-mp-ver-head' },
 								h('span', { className: 'vs-mp-ver-num' }, String(v.version)),
-								v.isLatest ? h('span', { className: 'vs-mp-tag ok' }, '最新') : null,
+								v === window.MarketplaceDetail.latestOf(d) ? h('span', { className: 'vs-mp-tag ok' }, '最新') : null,
 								v.size ? h('span', { className: 'vs-mp-ver-size' }, Math.round(Number(v.size) / 1024) + ' KB') : null
 							),
 							v.changelog ? h('div', { className: 'vs-mp-ver-note' }, String(v.changelog)) : null,
+							h('div', { className: 'vs-mp-ver-note' }, '发布时间：' + window.MarketplaceDetail.dateOf(v.created_at)),
+							v.distribution ? h('div', { className: 'vs-mp-ver-note' }, '发布源：' + String(v.distribution.type || '') + ' · ' + String(v.distribution.name || v.distribution.url || '')) : null,
+							v.sha256 ? h('details', null, h('summary', null, '完整性 SHA-256'), h('code', null, String(v.sha256))) : null,
 							perm.canDelete === true
 								? h('button', { className: 'vs-mp-link', onClick: function () { props.onDeleteVersion(v.version); } }, '下架此版本')
 								: null
@@ -1037,6 +1050,7 @@
 		var _installedKnown = useState(false), installedKnown = _installedKnown[0];
 		var _restartReceipts = useState({}), restartReceipts = _restartReceipts[0];
 		var loadInstalledMetadata = useCallback(function (pkg, signal) { return action('detail', { kind: pkg.kind, slug: pkg.slug }, { signal: signal }); }, []);
+		var loadPackageFiles = useCallback(function (params, signal) { return action('packageFiles', params, { signal: signal }); }, []);
 		var discovery = tab === 'market' && !q && !category && sort === 'recent' && pageRef.current === 1;
 		useEffect(function () { return operations.subscribe(function () { operationTick[1](function (n) { return n + 1; }); }); }, [operations]);
 		useEffect(function () {
@@ -1071,16 +1085,22 @@
 			if (isFavorite(pkg)) { removeFavorite(id); return; }
 			void changePreferences({ type: 'favorite', groupId: favoriteGroup === 'all' ? 'default' : favoriteGroup, item: id, saved: true });
 		}
-		async function refreshInstalled() {
+		async function refreshInstalled(checkUpdates) {
 			var token = gates.begin('installed');
 			_installedBusy[1](true);
-			var results = await Promise.all([action('installed', {}, { signal: token.signal }), action('mcpConfig', {}, { signal: token.signal })]);
+			var mcpRequest = action('mcpConfig', {}, { signal: token.signal });
+			var result = await action('installed', { checkUpdates: checkUpdates === true }, { signal: token.signal });
 			if (!token.current()) { return; }
 			_installedBusy[1](false);
-			if (results[0].ok) { setInstalledItems(results[0].items || []); _installedKnown[1](true); }
-			else { setMsg({ kind: 'error', text: '本机清单读取失败，保留上次记录：' + String(results[0].error || '') }); }
-			if (results[1].ok) { setMcpState(results[1]); mcpDigestRef.current = String(results[1].digest || ''); }
-			else { setMcpState(null); setMsg({ kind: 'error', text: 'MCP 状态未读取：' + String(results[1].error || '') }); }
+			if (result.ok) {
+				setInstalledItems(result.items || []); _installedKnown[1](true);
+				if (result.updateCheck === 'failed') { setMsg({ kind: 'error', text: '升级检查未完成，本机已安装清单已读取，请稍后重试检查更新。' }); }
+				else if (result.updateCheck === 'checked') { setMsg({ kind: 'ok', text: '升级检查已完成' }); }
+			} else { setMsg({ kind: 'error', text: '本机清单读取失败，保留上次记录：' + String(result.error || '') }); }
+			var mcp = await mcpRequest;
+			if (!token.current()) { return; }
+			if (mcp.ok) { setMcpState(mcp); mcpDigestRef.current = String(mcp.digest || ''); }
+			else { setMcpState(null); setMsg({ kind: 'error', text: 'MCP 状态未读取：' + String(mcp.error || '') }); }
 		}
 		useEffect(function () { void refreshInstalled(); }, []);
 		useEffect(function () { if (tab === 'installed') { void refreshInstalled(); } }, [tab]);
@@ -1483,7 +1503,7 @@
 			if (!pkg || !pkg.slug || pkg.installable === false) { return; }
 			var token = gates.begin('preview');
 			gates.cancel('detail'); setDetail(null); setMsg(null);
-			var res = await action('previewInstall', { slug: pkg.slug });
+			var res = await action('previewInstall', { slug: pkg.slug, version: upgrade ? pkg.latestVersion || pkg.version : undefined });
 			if (!token.current()) { return; }
 			if (!res || res.ok === false) {
 				setMsg({ kind: 'error', text: '预览取不到：' + String((res && res.error) || '未知错误') });
@@ -1583,6 +1603,8 @@
 				return;
 				}
 				var fresh = await action('rollbackList', {});
+				await refreshInstalled();
+				readClient.invalidate(); void currentFetch.current(1, false);
 				setRollback({
 				items: (fresh && Array.isArray(fresh.items)) ? fresh.items : rollback.items,
 				busy: false, error: '',
@@ -1771,8 +1793,8 @@
 				saving: savingPreferences, status: preferenceStatus }) : tab === 'installed'
 				? h(window.MarketplaceUI.InstalledManager, { items: shownItems, metadata: catalogMetadata.current, busy: installedBusy,
 					servers: mcpServerMap, serversKnown: Boolean(mcpState), operations: operations, PkgIcon: PkgIcon, PkgCover: PkgCover,
-					loadMetadata: loadInstalledMetadata, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
-					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onRefresh: refreshInstalled,
+					loadMetadata: loadInstalledMetadata, loadFiles: loadPackageFiles, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
+					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onRefresh: refreshInstalled, onCheckUpdates: function () { void refreshInstalled(true); },
 					onPublishLocal: function (it) { void openPublish({ kind: it.kind, localId: it.localId || it.slug, name: textOf(it.name) }); } })
 				: h(React.Fragment, null, discovery ? h('div', { className: 'vs-mp-section-head' }, h('h2', null, '浏览全部资源')) : null,
 					shownItems.length === 0 ? h('div', { className: 'vs-mp-empty', role: 'status' }, busy ? '正在加载…' : '没有匹配的商品，可调整筛选或刷新。')
@@ -1783,6 +1805,7 @@
 
 			// ── 抽屉 ──────────────────────────────────────────────
 			detail ? h(DetailDrawer, {
+				loadFiles: loadPackageFiles,
 				detail: Object.assign({}, detail, { upgradable: Boolean(upgradeMap[window.MarketplaceState.itemKey(detail)]) }), operations: operations, favorite: isFavorite(detail), onFavorite: toggleFavorite, savingPreferences: savingPreferences,
 				onClose: function () { gates.cancel('detail'); setDetail(null); },
 				onPublish: function () {
@@ -1809,7 +1832,9 @@
 					void run('deletePackage', { kind: detail.kind, slug: detail.slug }, '已下架').then(function (r) { if (r) { setDetail(null); } });
 				},
 				onDeleteVersion: function (version) {
-					void run('deleteVersion', { kind: detail.kind, slug: detail.slug, version: version }, '已下架该版本');
+					void run('deleteVersion', { kind: detail.kind, slug: detail.slug, version: version }, '已下架该版本').then(function (r) {
+						if (r) { void openDetail(detail.slug, detail.kind); }
+					});
 				}
 			}) : null,
 

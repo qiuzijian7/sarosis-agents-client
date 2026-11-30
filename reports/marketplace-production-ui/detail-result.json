@@ -1,0 +1,13 @@
+{
+  "inspector": {
+    "heading": "QA 插件完整使用说明",
+    "injected": false,
+    "dangerous": 0,
+    "guide": "https://qa.example.test/docs/qa"
+  },
+  "versions": "v1.0.0\n\nQA 1.0.0 版本说明\n\n2026/11/30 · 外部发布源 / 未提供大小\nv1.1.0 · 最新\n\nQA 1.1.0 版本说明\n\n2026/11/30 · 外部发布源 / 未提供大小\nv1.2.0\n\nQA 1.2.0 版本说明\n\n2026/11/30 · 外部发布源 / 未提供大小",
+  "drawer": {
+    "body": "QA 插件完整使用说明\n\n用于验证安装后的详细正文展示。\n\n使用步骤\n打开已安装列表\n查看完整详情与版本\nqa-plugin --help\n能力\t说明\n升级\t支持热升级\n使用文档",
+    "facts": "作者\nQA 维护者\n分类\n开发工具\n下载量\n128\n资源标识\nqa-market-plugin\n最新版本\n1.1.0\n更新时间\n2026/11/30\n可见性\n公开\n发布源\nnpm\n包名 / 仓库\nqa-market-plugin\n创建时间\n2026/11/29"
+  }
+}

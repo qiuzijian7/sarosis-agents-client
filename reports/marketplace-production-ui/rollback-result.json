@@ -1,0 +1,44 @@
+{
+  "dialog": "可回滚版本\n升级前的旧版本备份（恢复时当前版本会先留档）\n×\n这里列的是 .upgrade-backup 里的备份点；恢复不会删除备份，可重复回滚。恢复内容可能需要刷新页面或重启 Host 才完全生效。\nqa-market-skill · skill · 1 个备份点 · 最近 2026-11-30T03-26-12-076Z\n恢复最近版本\n已把 qa-market-skill 恢复到 2026-11-30T03-26-12-076Z 的备份；当前版本已留档，可再次回滚\n关闭",
+  "installed": {
+    "ok": true,
+    "total": 2,
+    "items": [
+      {
+        "id": "qa-imported-skill",
+        "kind": "skill",
+        "slug": "qa-imported-skill",
+        "name": "qa-imported-skill",
+        "version": "1.1.0",
+        "installedVersion": "1.1.0",
+        "description": "",
+        "latestVersion": "",
+        "upgradable": false,
+        "installedAt": "2026-11-30T03:23:43.397Z",
+        "isLocal": false
+      },
+      {
+        "id": "qa-market-skill",
+        "kind": "skill",
+        "slug": "qa-market-skill",
+        "name": "qa-market-skill",
+        "version": "1.0.0",
+        "installedVersion": "1.0.0",
+        "description": "",
+        "latestVersion": "",
+        "upgradable": false,
+        "installedAt": "2026-11-30T03:32:36.452Z",
+        "isLocal": false
+      }
+    ],
+    "updateCheck": "skipped"
+  },
+  "disk": "---\nname: qa-market-skill\nversion: 1.0.0\n---\nQA isolated skill\n",
+  "ledger": {
+    "kind": "skill",
+    "storeId": "qa-market-skill",
+    "version": "1.0.0",
+    "installedAt": "2026-11-30T03:32:36.452Z",
+    "source": "installed"
+  }
+}

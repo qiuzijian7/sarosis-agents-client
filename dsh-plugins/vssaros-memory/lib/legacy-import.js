@@ -19,7 +19,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { ENTRY_DELIMITER, parseEntries, serializeEntries, withLock } from './store.js'
+import { ENTRY_DELIMITER, MemoryStore, parseEntries, serializeEntries, withLock } from './store.js'
+import { createMemoryRepository, hostMemoryContext } from './repository.js'
 import { BOT_KEY_RE, slugifyBotId } from './vssaros-bot.js'
 
 export const LEGACY_LEDGER_FILE = 'legacy-agent-memory.json'
@@ -55,10 +56,13 @@ export function legacyEntriesOf(text) {
 const bodyOf = (entry) => String(entry).replace(DATE_PREFIX_RE, '').trim()
 
 /** 把 entries 并进目标文件（按正文去重），返回新增条数。 */
-function mergeInto(dir, file, entries) {
-  return withLock(dir, () => {
-    const path = join(dir, file)
-    const current = existsSync(path) ? parseEntries(readFileSync(path, 'utf8')) : []
+function mergeInto(config, source, entries) {
+  return withLock(config.memoryDir, () => {
+    const target = source.kind === 'bot' ? 'bot' : 'key'
+    const agent = { session: { header: { cwd: source.id } } }
+    const raw = new MemoryStore(config.memoryDir, { entryDatePrefix: false, projectDirResolver: () => source.destDir, botKeyResolver: () => slugifyBotId(source.id) })
+    const store = createMemoryRepository(raw, null)
+    const current = store.entriesOf(target, agent)
     const seen = new Set(current.map(bodyOf))
     const extra = []
     for (const entry of entries) {
@@ -68,10 +72,8 @@ function mergeInto(dir, file, entries) {
       extra.push(entry)
     }
     if (extra.length === 0) return 0
-    mkdirSync(dir, { recursive: true })
-    const tmp = `${path}.tmp.${process.pid}`
-    writeFileSync(tmp, serializeEntries([...current, ...extra]), 'utf8')
-    renameSync(tmp, path)
+    const outcome = store.write(target, [...current, ...extra], agent, hostMemoryContext(agent, { kind: 'legacy-import' }))
+    if (!outcome.ok) throw new Error(outcome.message)
     return extra.length
   })
 }
@@ -181,7 +183,7 @@ export function importLegacyAgentMemory(config, options = {}) {
     }
     try {
       const entries = legacyEntriesOf(text)
-      const added = entries.length > 0 ? mergeInto(src.destDir, src.destFile, entries) : 0
+      const added = entries.length > 0 ? mergeInto(config, src, entries) : 0
       ledger.sources[src.source] = {
         sha1, kind: src.kind, id: src.id, dest: destination, entries: entries.length, added, at: new Date().toISOString(),
         sourceStamp: stableSourceStamp && stableSourceStamp === fileStamp(src.source, now()) ? stableSourceStamp : null,

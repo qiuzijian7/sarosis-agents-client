@@ -1,3 +1,5 @@
+import { humanMemoryContext } from './repository.js'
+import { createHash, randomUUID } from 'node:crypto'
 /**
  * vssaros-memory — in-turn memory review.
  *
@@ -367,6 +369,7 @@ export function enqueueSuggestion(queue, target, content, reason, agent) {
   return queue.mutate((entries) => {
     const normalized = normalizeWhitespace(content)
     const existing = entries.find((entry) => entry.target === target
+      && (!entry.action || entry.action === 'add')
       && (target !== 'key' || (entry.cwd ?? null) === cwd)
       && (normalizeWhitespace(entry.content) === normalized
         || normalizeWhitespace(entry.content).includes(normalized)
@@ -420,11 +423,48 @@ export function enqueueSuggestion(queue, target, content, reason, agent) {
  *   suggestions still process normally.
  * @returns {{lines: string[], remaining: number}} a report for callers.
  */
+/** Queue a concrete mutation against the version the model observed. */
+export function enqueueMemoryMutation(queue, store, action, args, agent) {
+	const rows = store.recordsOf('key', agent)
+	const matches = args.entryId ? rows.filter(row => row.id === args.entryId) : rows.filter(row => row.content.includes(String(args.match ?? '')))
+	if (matches.length !== 1 || (!args.entryId && !String(args.match ?? '').trim())) return { ok: false, message: 'Memory entry does not uniquely match', code: 'ENTRY_MISSING' }
+	const row = matches[0]
+	if (args.expectedRevision !== undefined && args.expectedRevision !== row.revision) return { ok: false, message: 'Memory revision has changed', code: 'REVISION_CONFLICT' }
+	if (action === 'replace' && !String(args.content ?? '').trim()) return { ok: false, message: 'Replacement content is empty', code: 'INVALID_OPERATION' }
+	const operationId = args.operationId ?? randomUUID()
+	return queue.mutate(entries => {
+		const spec = { target: 'key', action, entryId: row.id, expectedRevision: row.revision, match: row.content,
+			content: action === 'replace' ? String(args.content).trim() : row.content, cwd: agent?.session?.header?.cwd ?? null }
+		const signature = createHash('sha256').update(JSON.stringify(spec)).digest('hex')
+		const prior = entries.find(entry => entry.mutationSignature === signature)
+		if (prior) return { ok: true, message: 'Memory mutation already awaits confirmation', operationId: prior.operationId }
+		entries.push({ ...spec, operationId, mutationSignature: signature, time: new Date().toISOString(), sessionId: agent?.session?.id ?? agent?.id ?? null,
+			reason: `${action}: ${row.content}`, hits: 1, source: { actor: 'model', kind: 'tool-candidate', excerpt: row.content } })
+		return { ok: true, message: 'Memory mutation queued for confirmation', operationId }
+	})
+}
+
 export function approveSuggestions(store, todoStore, queue, indices, agent, edits, targets, options = {}) {
   const isTodoEnabled = options.isTodoEnabled ?? (() => true)
   return queue.mutate((entries) => {
     const kept = []
     const lines = []
+	const selected = entries.map((entry, index) => ({ entry, number: index + 1 })).filter(row => indices.includes(row.number) && !row.entry.target.startsWith('todo-'))
+	const mutations = selected.map(({ entry, number }) => {
+		const action = entry.action === 'archive' ? 'archiveEntry' : entry.action ?? 'add'
+		const target = action === 'add' ? targets?.get(number) ?? entry.target : entry.target
+		if (!['memory', 'user', 'key'].includes(target) || !['add', 'replace', 'remove', 'archiveEntry'].includes(action)) throw new Error('Invalid suggestion mutation')
+		const writeAgent = entry.cwd ? { session: { id: entry.sessionId, header: { cwd: entry.cwd } } } : agent
+		const content = edits?.get(number)?.trim() || entry.content
+		return { action, target, agent: writeAgent, context: humanMemoryContext(writeAgent, { kind: 'approved-suggestion', evidence: entry.source }),
+			args: action === 'add' ? [content] : action === 'replace' ? [entry.match, content] : [entry.match],
+			entryId: entry.entryId, expectedRevision: entry.expectedRevision }
+	})
+	let batch
+	if (mutations.length && typeof store.transaction === 'function') {
+		const identity = JSON.stringify(selected.map(({ entry, number }) => [entry.candidateId ?? entry.operationId ?? entry.time, entry, edits?.get(number), targets?.get(number)]))
+		batch = store.transaction(mutations, { operationId: `suggestions:${createHash('sha256').update(identity).digest('hex')}` })
+	}
     entries.forEach((entry, index) => {
       const number = index + 1
       if (!indices.includes(number)) {
@@ -454,7 +494,11 @@ export function approveSuggestions(store, todoStore, queue, indices, agent, edit
       } else {
         try {
           // key 轨无 cwd 时 resolveTarget 会抛错——兜住并保留建议
-          outcome = store.add(target, content, writeAgent)
+			if (batch) outcome = batch.ok ? batch.results[selected.findIndex(row => row.number === number)] : batch
+			else {
+				const operation = mutations[selected.findIndex(row => row.number === number)]
+				outcome = store[operation.action](operation.target, ...operation.args, operation.agent, operation.context)
+			}
         } catch (error) {
           outcome = { ok: false, message: error instanceof Error ? error.message : String(error) }
         }
@@ -525,7 +569,7 @@ export function archiveSuggestions(archive, queue, indices) {
       const stamped = `[${todayStamp()}] ${entry.content}${originTag}${entry.reason ? `\n（归档理由：${entry.reason}）` : ''}`
       // key 建议归档到该项目的 KEY-archive.md（随项目走）
       const outcome = archive.append(entry.target, stamped, entry.cwd ?? undefined)
-      if (outcome.ok) {
+      if (outcome.ok && archive.entriesOf(entry.target, entry.cwd ?? undefined).includes(stamped)) {
         lines.push(`📦 #${number} [${entry.target}] 已归档（不注入，可随时移回主记忆）`)
       } else {
         lines.push(`✗ #${number} [${entry.target}] ${outcome.message}`)
@@ -576,9 +620,12 @@ export function promoteArchived(store, todoStore, archive, target, match, cwd) {
     .trim()
   if (!content) return { ok: false, message: rct('misc.promoteEmpty') }
   const writeAgent = cwd ? { session: { header: { cwd } } } : undefined
+  if (!writeTarget.startsWith('todo-') && typeof store.promoteEntry === 'function') {
+    return store.promoteEntry(writeTarget, raw, content, writeAgent, humanMemoryContext(writeAgent, { kind: 'archive-promotion' }))
+  }
   const outcome = writeTarget.startsWith('todo-')
     ? todoStore.addTodo(writeTarget.slice(5), content, {}, cwd)
-    : store.add(writeTarget, content, writeAgent)
+    : store.add(writeTarget, content, writeAgent, humanMemoryContext(writeAgent, { kind: 'archive-promotion' }))
   if (!outcome.ok) return outcome
   // 清理归档文件走 ArchiveStore.remove（同样两侧归一化）。**必须与上面的
   // hits 用同一套基准**：只修 hits 不修这里的话，转正是成功的，但归档里

@@ -30,6 +30,7 @@ import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
 import { HOST_PORT_PREFERENCE_FILE } from '../../common/dshHostPortPreference.js';
 import {
+	allocateLoopbackHostPort,
 	isLoopbackPortFree,
 	readPreferredHostPort,
 	rememberHostPort,
@@ -68,6 +69,17 @@ suite('dshHarness / host port manager (I/O)', () => {
 		// 每个用例一个独立 home ⇒ 互不干扰，且不会碰到真机偏好
 		home = join(tmpdir(), `dsh-port-io-${process.pid}-${Date.now()}-${counter++}`);
 		await fsp.mkdir(home, { recursive: true });
+	});
+
+	test('首次启动分配显式端口，并在返回前释放监听器', async () => {
+		const port = await allocateLoopbackHostPort();
+		assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Host 必须获得可在热重载后复用的显式端口');
+		const release = await occupyPort(port);
+		try {
+			assert.strictEqual(await isLoopbackPortFree(port), false);
+		} finally {
+			await release();
+		}
 	});
 
 	test('没有偏好文件 ⇒ 0（首次启动，行为与历史 `--port 0` 一致）', async () => {

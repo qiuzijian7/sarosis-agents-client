@@ -198,7 +198,10 @@ suite('dshHarness / 共享 profile 与延迟物化', () => {
 			const binC = path.join(treeC, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 			assert.strictEqual(await isSharedSeedInRuntimeTree(seedA, binC), true, 'dshBin 经 junction 后 realpath 仍同树');
 		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
+			for (const link of ['seed-link', 'seed-link-b', path.join('treeC', 'node_modules')]) {
+				if (fs.existsSync(path.join(root, link))) { fs.unlinkSync(path.join(root, link)); }
+			}
+			fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		}
 	});
 

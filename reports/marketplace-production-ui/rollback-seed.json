@@ -1,0 +1,30 @@
+{
+  "setup": "API seed old fixture version; following upgrade and rollback use UI",
+  "removal": {
+    "ok": true,
+    "changed": true,
+    "targetDir": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\marketplace-production-ui\\qa-data\\skills\\qa-market-skill",
+    "changeReceipt": {
+      "application": "applied",
+      "restartRequired": false,
+      "restartReason": null,
+      "nextStep": null,
+      "stage": "remove",
+      "changed": true
+    }
+  },
+  "seed": {
+    "ok": true,
+    "changed": true,
+    "version": "1.0.0",
+    "fileCount": 1,
+    "changeReceipt": {
+      "application": "applied",
+      "restartRequired": false,
+      "restartReason": null,
+      "nextStep": null,
+      "stage": "install",
+      "changed": true
+    }
+  }
+}

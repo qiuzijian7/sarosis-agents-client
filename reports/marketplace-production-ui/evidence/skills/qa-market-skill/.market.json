@@ -1,0 +1,7 @@
+{
+  "format": "vssaros-market-resource",
+  "version": 1,
+  "storeId": "qa-market-skill",
+  "installedVersion": "1.0.0",
+  "displayName": "QA skill"
+}

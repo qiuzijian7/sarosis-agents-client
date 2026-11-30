@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "total": 1,
+  "items": [
+    {
+      "id": "qa-market-plugin",
+      "kind": "plugin",
+      "slug": "qa-market-plugin",
+      "name": "qa-market-plugin",
+      "packageName": "qa-market-plugin",
+      "version": "1.0.0",
+      "installedVersion": "1.0.0",
+      "description": "",
+      "latestVersion": "",
+      "upgradable": false,
+      "installedAt": "2026-11-30T03:48:29.368Z",
+      "isLocal": false
+    }
+  ],
+  "updateCheck": "skipped"
+}

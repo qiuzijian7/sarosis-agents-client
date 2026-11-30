@@ -146,7 +146,7 @@ function timeCutoff(range: AdvisorHistoryFilters['timeRange']): number | null {
  * strict-session slot 入口。窄屏初始折叠；桌面初始展开。header 与 body portal
  * 共用同一个 session store，因此双入口开合不会造成第二份轮询。
  */
-export function AdvisorHost(props: AdvisorHostProps): JSX.Element {
+export function AdvisorHost(props: AdvisorHostProps): JSX.Element | null {
   const sessionId = String(props.sessionId)
   const { store, snapshot } = useAdvisorSessionStore(sessionId)
   const [expanded, setExpanded] = useState(() => (

@@ -1,0 +1,22 @@
+{
+  "text": "商城工作台\n\nAgent / Skill / MCP / 工作台 / 知识库 —— 安装、升级、发布与维护\n\n原生\n装饰\n更多\n发布\ndsh: warning: 1 entry did not activate qa-market-plugin (qa-market-plugin): failed to import: Error: ENOENT: no such file or directory, open 'C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\marketplace-production-ui\\qa-home\\profiles\\marketplace-qa\\node_modules\\.pnpm\\qa-market-plugin@1.0.0\\node_modules\\qa-market-plugin\\index.js'\n×\n已安装\n发现\n收藏\n我的发布\n管理\n全部\nAgent\nSkill\nMCP\n工作台\n知识库\n插件\nLOCAL RESOURCES / 管理，不是推荐\n已安装资源\n\n资源去向、版本与下一步操作，在一处看清。\n\n检查更新\n刷新清单\n全部资源 · 1\n可升级 · 1\n待处理 · 0\n本机未发布 · 0\n已停用 · 0\n排序\n待处理优先\n名称\n资源类型\n资源 1 / 1\n状态 / 本机版本\n无图标\nQA plugin\n隔离生产验证资源 plugin\n插件 · 商城安装记录\n可升级\nv1.0.0\n›\n单击资源查看详情\n状态不等于能力就绪\n无图标\nQA plugin\n\nplugin:qa-market-plugin\n\n可升级\n概要\n版本\n配置\n资源类型\n插件\n来源\n商城安装记录\n本机版本\n1.0.0\n运行状态\n未验证\n可升级\n\n商城提供新版本。先查看变更、依赖与安装预览，确认后升级。\n\n资源介绍\n\n隔离生产验证资源 plugin\n\n查看完整商品与原图\n升级前检查\n卸载…\n\ndsh: warning: 1 entry did not activate qa-market-plugin (qa-market-plugin): failed to import: Error: ENOENT: no such file or directory, open 'C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\marketplace-production-ui\\qa-home\\profiles\\marketplace-qa\\node_modules\\.pnpm\\qa-market-plugin@1.0.0\\node_modules\\qa-market-plugin\\index.js'\n\n保留预检与确认；安装不代表全部能力已就绪。\n\n已保存",
+  "profile": {
+    "@deepseek-ai/dsh-base": "link:D:/Program Files/VsSaros/resources/app/dsh-runtime/0.2.2-rc.5/node_modules/@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app": "link:D:/Program Files/VsSaros/resources/app/dsh-runtime/0.2.2-rc.5/node_modules/@deepseek-ai/dsh-web-app",
+    "@vssaros/dsh-foundation": "link:C:/Users/qiuzijian/.tcodex/worktrees/memory-optimization/sarosis-agents-client/dsh-plugins/vssaros-foundation",
+    "@vssaros/dsh-marketplace": "link:C:/Users/qiuzijian/.tcodex/worktrees/memory-optimization/sarosis-agents-client/dsh-plugins/vssaros-marketplace",
+    "marketplace-qa-support": "link:C:/Users/qiuzijian/.tcodex/worktrees/memory-optimization/sarosis-agents-client/reports/marketplace-production-ui/qa-plugin",
+    "qa-market-plugin": "1.0.0",
+    "qa-market-workbench": "1.1.0"
+  },
+  "ledger": [
+    {
+      "kind": "plugin",
+      "storeId": "qa-market-plugin",
+      "version": "1.0.0",
+      "packageName": "qa-market-plugin",
+      "installedAt": "2026-11-30T03:33:37.236Z",
+      "source": "installed"
+    }
+  ]
+}

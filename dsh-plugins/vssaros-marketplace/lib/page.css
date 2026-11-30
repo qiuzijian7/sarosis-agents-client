@@ -293,6 +293,26 @@ body {
 }
 .vs-mp-drawer-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .vs-mp-drawer-versions h4 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; }
+.vs-mp-detail-section { margin-top: 22px; min-width: 0; }
+.vs-mp-detail-section h3 { margin: 0 0 12px; font-size: 15px; }
+.vs-mp-detail-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 0 0 12px; }
+.vs-mp-detail-facts dt { color: var(--vs-mp-fg-dim); font-size: 12px; margin-bottom: 4px; }
+.vs-mp-detail-facts dd { margin: 0; overflow-wrap: anywhere; }
+.vs-mp-detail-body { line-height: 1.75; overflow-wrap: anywhere; }
+.vs-mp-detail-body h1, .vs-mp-detail-body h2 { font-size: 20px; line-height: 1.4; margin: 18px 0 10px; }
+.vs-mp-detail-body h3, .vs-mp-detail-body h4 { margin: 16px 0 8px; }
+.vs-mp-detail-body img { max-width: 100%; height: auto; }
+.vs-mp-detail-body table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
+.vs-mp-detail-body th, .vs-mp-detail-body td { border: 1px solid var(--vs-mp-border); padding: 6px 10px; }
+.vs-mp-detail-body blockquote { border-left: 3px solid var(--vs-mp-border); padding-left: 12px; margin-left: 0; }
+.vs-mp-detail-body pre, .vs-mp-detail-files pre { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--vs-mp-panel); border: 1px solid var(--vs-mp-border); border-radius: 6px; }
+.vs-mp-detail-source { font-size: 12px; color: var(--vs-mp-fg-dim); }
+.vs-mp-detail-files select { max-width: 100%; width: 100%; margin-top: 6px; }
+.vs-mp-inventory-inspector .vs-mp-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vs-mp-detail-version-list { list-style: none; padding: 0; }
+.vs-mp-detail-version-list li { padding: 12px 0; border-bottom: 1px solid var(--vs-mp-border); }
+.vs-mp-detail-version-list p { white-space: pre-wrap; }
+@media (max-width: 640px) { .vs-mp-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .vs-mp-drawer-versions ul { list-style: none; margin: 0; padding: 0; }
 .vs-mp-drawer-versions li { padding: 9px 0; border-bottom: 1px solid var(--vs-mp-border); }
 .vs-mp-ver-head { display: flex; align-items: center; gap: 8px; }
@@ -698,6 +718,12 @@ body {
 @container (max-width: 760px) { .vs-mp-inventory-workspace { grid-template-columns: minmax(0,1fr); } .vs-mp-inventory-inspector { display: none; position: static; } .vs-mp-inventory-workspace[data-open=true] .vs-mp-inventory-list-panel { display: none; } .vs-mp-inventory-workspace[data-open=true] .vs-mp-inventory-inspector { display: flex; } .vs-mp-inventory-back { display: inline-flex; } .vs-mp-inventory-row-desc { display: block; } .vs-mp-inspector-section { min-height: 0; } }
 @container (max-width: 420px) { .vs-mp-inventory-row-desc, .vs-mp-inventory-chevron { display: none; } .vs-mp-inventory-filters .vs-mp-btn { font-size: 11px; padding: 5px 8px; } .vs-mp-inventory-sort { width: 100%; justify-content: flex-end; } .vs-mp-inventory-row { gap: 8px; } .vs-mp-inventory-state { max-width: 85px; } }
 .sk-act { opacity: 1; }
+/* Bottom workbench panels can be shorter than the inventory header. Keep rows and actions scrollable. */
+@media (max-height: 640px) {
+	.vs-mp-wrap[data-view=installed] { height: auto; }
+	.vs-mp-wrap[data-view=installed] #vs-mp-main > .vs-mp-inventory { flex: 0 0 auto; }
+	.vs-mp-inventory-workspace { flex: 0 0 auto; height: 540px; max-height: none; }
+}
 .sk-list { grid-template-columns: repeat(auto-fill,minmax(min(100%,300px),1fr)); }
 .vs-mp-overlay { position: fixed; inset: 0; z-index: 60; background: var(--vs-mp-mask); display: flex; justify-content: flex-end; }
 .vs-mp-overlay.wide { align-items: center; justify-content: center; padding: 16px; }
