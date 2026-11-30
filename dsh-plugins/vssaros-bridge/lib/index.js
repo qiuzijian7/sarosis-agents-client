@@ -406,6 +406,7 @@ export function apply(ctx, config = {}) {
 		status: { write: false, run: async () => [200, { ok: true, status: await codebuddy.status() }] },
 		// 不等浏览器那头（可能要几分钟）：先回 202 + "登录中"，页面轮询 status 看结果 ✓（失败原因落在 status().error）
 		signin: { write: true, run: async () => { codebuddy.signIn().catch(() => undefined); return [202, { ok: true, status: await codebuddy.status() }]; } },
+		reauth: { write: true, run: async () => { codebuddy.signIn({ force: true }).catch(() => undefined); return [202, { ok: true, status: await codebuddy.status() }]; } },
 		cancel: { write: true, run: async () => { codebuddy.cancelSignIn(); return [200, { ok: true, status: await codebuddy.status() }]; } },
 		signout: { write: true, run: async () => [200, { ok: true, status: await codebuddy.signOut() }] },
 		refresh: { write: true, run: async () => { await codebuddy.refreshModels(); return [200, { ok: true, status: await codebuddy.status() }]; } },

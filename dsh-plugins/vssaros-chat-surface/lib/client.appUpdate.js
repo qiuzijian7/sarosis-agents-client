@@ -78,6 +78,8 @@ window.__ModuleLoader__.load({
 					percent: typeof app.percent === "number" && isFinite(app.percent) ? app.percent : undefined,
 					message: typeof app.error === "string" ? app.error : undefined,
 					manual: app.manual === true,
+					sessionServicePaused: app.sessionServicePaused === true,
+					busy: app.busy,
 					presentationId: typeof app.presentationId === "number" ? app.presentationId : undefined,
 					releaseNotes: typeof app.releaseNotes === "string" ? app.releaseNotes : undefined,
 					skippedVersion: typeof app.skippedVersion === "string" ? app.skippedVersion : undefined
@@ -98,6 +100,15 @@ window.__ModuleLoader__.load({
 		}
 		function headline(status) {
 			const v = status.availableVersion ? "v" + status.availableVersion : "";
+			if (status.sessionServicePaused) {
+				if (status.phase === "downloaded") {
+					return { title: "更新已安装，等待重启", desc: "会话服务已暂停。请重新启动应用后继续聊天或切换模型。" };
+				}
+				if (status.busy === "installing") {
+					return { title: "正在安装更新", desc: "会话服务暂时停止，安装完成并重启后可继续聊天或切换模型。" };
+				}
+				return { title: "会话服务已暂停", desc: "请查看更新状态，恢复会话服务后再切换模型。" };
+			}
 			switch (status.phase) {
 				case "checking": return { title: "正在检查更新", desc: "当前 v" + status.currentVersion };
 				case "available": return { title: "检测到新版本 " + v, desc: v + " 已发布，同意后开始下载。" };
@@ -118,6 +129,7 @@ window.__ModuleLoader__.load({
 		let currentStatus = null, detailOpen = false, previousFocus = null;
 		let dismissedVersion = null, dismissedPhase = null, dismissedPresentationId = undefined;
 		let accepting = false, installing = false;
+		let actionError = null;
 		let themeObserver = null;
 
 		function ensureStyles() {
@@ -205,12 +217,55 @@ window.__ModuleLoader__.load({
 			try { console.error("[vssaros] app update action failed: " + String((error && error.message) || error)); } catch { /* 无 console */ }
 		}
 		function call(fn) {
-			try { return Promise.resolve(fn()).catch((error) => { reportCallError(error); }); }
-			catch (error) { reportCallError(error); return Promise.resolve(); }
+			actionError = null;
+			render();
+			const failed = error => {
+				reportCallError(error);
+				actionError = "更新操作失败：" + String(error?.message || error || "请稍后重试。");
+				dismissedVersion = null; dismissedPhase = null; dismissedPresentationId = undefined;
+				detailOpen = true;
+				render();
+			};
+			try { return Promise.resolve(fn()).catch(failed); }
+			catch (error) { failed(error); return Promise.resolve(); }
 		}
 		function openUpdate(fallback) {
 			const carrier = window.dshDesktop;
-			return carrier && carrier.protocolVersion === 1 && carrier.updates ? carrier.updates.open() : fallback();
+			return carrier && carrier.protocolVersion === 1 && typeof carrier.updates?.open === "function"
+				? carrier.updates.open() : fallback();
+		}
+
+		/** Both the composer and /model use the official Sessions selection service. */
+		function installModelSelectionGuard(ctx, reveal) {
+			return ctx.inject(["sessions"], scope => scope.effect(() => {
+				const service = scope.get("sessions");
+				const sessions = service[Symbol.for("cordis.original")] || service;
+				const descriptor = Object.getOwnPropertyDescriptor(sessions, "selectModel");
+				const original = sessions.selectModel;
+				if (typeof original !== "function") { return; }
+				let latestStatus;
+				const selectModel = function (...args) {
+					const status = readState() || latestStatus;
+					if (status) { latestStatus = status; }
+					if (!status?.sessionServicePaused) { return Reflect.apply(original, this, args); }
+					reveal(status);
+					return Promise.resolve({ ok: false, error: Object.assign(new Error(headline(status).desc),
+						{ code: "session/update-paused", data: {} }) });
+				};
+				sessions.selectModel = selectModel;
+				return () => {
+					if (sessions.selectModel !== selectModel) { return; }
+					if (descriptor) { Object.defineProperty(sessions, "selectModel", descriptor); }
+					else { delete sessions.selectModel; }
+				};
+			}, "vssaros: model selection during app update"));
+		}
+
+		function revealPausedUpdate(status) {
+			applyStatus(status, "snapshot");
+			dismissedVersion = null; dismissedPhase = null; dismissedPresentationId = undefined;
+			detailOpen = true;
+			render();
 		}
 
 		/** 一次「呈现」的身份：新请求重置忽略，历史快照不重开弹窗。 */
@@ -234,6 +289,7 @@ window.__ModuleLoader__.load({
 			}
 			if (status.phase === "idle") { detailOpen = false; }
 			currentStatus = status;
+			actionError = null;
 			if (host) { host.dataset.updatePhase = status.phase; }
 			if (status.phase === "error") { installing = false; }
 			if (["error", "downloading", "downloaded", "up-to-date"].indexOf(status.phase) >= 0) { accepting = false; }
@@ -257,10 +313,10 @@ window.__ModuleLoader__.load({
 		function render() {
 			if (!host || !content || !currentStatus) { return; }
 			const s = currentStatus;
-			const visible = shouldShow(s, detailOpen)
+			const visible = s.sessionServicePaused || shouldShow(s, detailOpen)
 				|| (detailOpen && (s.phase === "error" || s.phase === "available"));
 			const suppressed = s.manual && s.presentationId !== undefined && s.presentationId === dismissedPresentationId;
-			if (!visible || suppressed || isDismissed(s, dismissedVersion, dismissedPhase)) {
+			if (!visible || !s.sessionServicePaused && (suppressed || isDismissed(s, dismissedVersion, dismissedPhase))) {
 				host.style.display = "none";
 				while (content.firstChild) { content.removeChild(content.firstChild); }
 				return;
@@ -305,6 +361,13 @@ window.__ModuleLoader__.load({
 			desc.className = "au-desc";
 			desc.textContent = s.phase === "error" && s.message ? s.message : h.desc;
 			body.appendChild(desc);
+			if (actionError) {
+				const error = document.createElement("p");
+				error.className = "au-desc";
+				error.setAttribute("role", "alert");
+				error.textContent = actionError;
+				body.appendChild(error);
+			}
 
 			const b = bridge();
 			if (!centered && s.phase === "available") {
@@ -345,7 +408,7 @@ window.__ModuleLoader__.load({
 			const actions = document.createElement("div");
 			actions.className = "au-actions";
 			const addSkip = () => {
-				if (!centered && s.phase !== "up-to-date" && s.phase !== "unsupported"
+				if (!s.sessionServicePaused && !centered && s.phase !== "up-to-date" && s.phase !== "unsupported"
 					&& s.phase !== "error" && s.phase !== "checking") {
 					actions.appendChild(button("忽略", "au-btn au-btn-quiet", () => {
 						call(() => b && b.appUpdateSkip(s.availableVersion || s.currentVersion));
@@ -356,18 +419,24 @@ window.__ModuleLoader__.load({
 			if (s.phase === "available") {
 				addSkip();
 				actions.appendChild(button("更新", "au-btn au-btn-primary", () => {
-					if (!b) { return; }
+					if (accepting) { return; }
 					accepting = true;
-					call(() => openUpdate(() => b.upgradeApp())).finally(() => { accepting = false; render(); });
+					call(() => openUpdate(() => {
+						if (typeof b?.upgradeApp !== "function") { throw new Error("更新服务不可用，请退出应用后重新打开。"); }
+						return b.upgradeApp();
+					})).finally(() => { accepting = false; render(); });
 				}, accepting));
 			} else if (s.phase === "downloading") {
 				addSkip();
 			} else if (s.phase === "downloaded") {
 				addSkip();
 				actions.appendChild(button(installing ? "正在重启…" : "重新启动并安装", "au-btn au-btn-primary", () => {
-					if (!b) { return; }
+					if (installing) { return; }
 					installing = true;
-					call(() => openUpdate(() => b.appUpdateInstall())).finally(() => { installing = false; render(); });
+					call(() => openUpdate(() => {
+						if (typeof b?.appUpdateInstall !== "function") { throw new Error("更新服务不可用，请退出应用后重新打开。"); }
+						return b.appUpdateInstall();
+					})).finally(() => { installing = false; render(); });
 				}, installing));
 			} else if (centered && ["up-to-date", "error", "unsupported"].indexOf(s.phase) >= 0) {
 				if (s.phase === "error") {
@@ -498,6 +567,7 @@ window.__ModuleLoader__.load({
 
 		return {
 			install(ctx) {
+				ctx.effect(() => installModelSelectionGuard(ctx, revealPausedUpdate), "vssaros: app update model guard");
 				try {
 					// ★ 全应用只保留一份：桌面窗口右侧的独立分屏格只是聊天框（2026-10-31 真机事故：
 					//   分窗口时右下角多出一个更新 UI）。判据沿用 client.upgrade.js。
@@ -513,7 +583,7 @@ window.__ModuleLoader__.load({
 					applyStatus(readState(), "snapshot");
 				} catch { /* 装不上就不出现入口，聊天本体不受影响 */ }
 			},
-			__test: { readState, shouldShow, isDismissed, headline, THEME_PROPERTIES }
+			__test: { readState, shouldShow, isDismissed, headline, installModelSelectionGuard, THEME_PROPERTIES }
 		};
 	},
 });

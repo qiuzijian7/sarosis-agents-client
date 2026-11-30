@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, Module } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
 import React from 'react';
@@ -20,7 +21,10 @@ function load() {
 }
 
 const { bundled } = JSON.parse(readFileSync(new URL('../../dsh-compat.json', import.meta.url), 'utf8'));
-const runtime = new URL(`../../../dsh-runtime/${bundled}/node_modules/@deepseek-ai/`, import.meta.url);
+const runtimeRoot = process.env.DSH_RUNTIME_ROOT
+	? pathToFileURL(path.resolve(process.env.DSH_RUNTIME_ROOT) + path.sep)
+	: new URL(`../../../dsh-runtime/${bundled}/`, import.meta.url);
+const runtime = new URL("node_modules/@deepseek-ai/", runtimeRoot);
 const entries = [
 	['ConversationController', 'dsh-client-ui-conversation/src/client/service.ts'],
 	['Session', 'dsh-api-session-controller/src/client/sessions/session.ts'],

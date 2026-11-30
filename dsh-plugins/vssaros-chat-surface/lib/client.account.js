@@ -242,11 +242,14 @@ window.__ModuleLoader__.load({
 		 * ⚠ 旧宿主没有这个 ownerProp ⇒ 回落页面桥 `openSettings`（打开 IDE 设置），并**明说**，
 		 *   不许"点了没反应"✗。
 		 */
-		function openDshSettings() {
+		function openDshSettings(sectionId) {
 			if (ownerProps && typeof ownerProps.openSettings === "function") {
-				try { ownerProps.openSettings(); return; } catch { /* 落到桥兜底 ✓ */ }
+				try { ownerProps.openSettings(sectionId); return true; } catch { /* 落到桥兜底 ✓ */ }
 			}
+			// 模型认证恢复必须留在 DSH 设置；缺少导航契约时由调用方给出手动路径。
+			if (sectionId) { return false; }
 			runMenuAction("openSettings");
+			return false;
 		}
 
 		/**
@@ -477,6 +480,7 @@ window.__ModuleLoader__.load({
 		}
 
 		exports.install = install;
+		exports.openDshSettings = openDshSettings;
 		// 仅测试用：守卫 ⑪ **先跑 install**（拿 chrome 上下文）再渲染/断言 ✓
 		exports.__test = {
 			AUTH_EVENT, SLOT, TOF_API,

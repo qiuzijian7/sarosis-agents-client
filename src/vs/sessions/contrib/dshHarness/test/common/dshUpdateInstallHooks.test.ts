@@ -19,7 +19,7 @@
  * 这份测试钉结构，不测行为：
  *   ① 钩子必须在 spawn **之前**（晚了等于没放锁）；
  *   ② 必须带超时（卡死的钩子不许把安装拖死）；
- *   ③ 失败不阻断（兜底是 restartreplace，不是装不上）；
+ *   ③ 失败拒绝安装并保留已下载的更新，以便重试；
  *   ④ sessions 侧必须真的注册了（否则 platform 层只是空跑）；
  *   ⑤ platform 层的钩子文件不许反向依赖 sessions（分层）。
  *
@@ -69,11 +69,13 @@ suite('自动安装更新前必须释放占用者（否则弹「必须重新启�
 			'钩子必须早于 spawn（晚了 = 安装器已经带着 /nocloseapplications 起来了 ⇒ 锁还在 ⇒ 弹重启提示）✗');
 	});
 
-	test('安装准备必须排他且先于标记；拒绝准备保留下载结果', () => {
+	test('安装准备必须排他，Updating先于释放Host；拒绝准备保留下载结果', () => {
 		const src = stripComments(read(WIN32_UPDATE));
 		const apply = methodBody(src, 'protected override async doApplyUpdate()');
 		assert.ok(apply.indexOf('this.preparingInstall = true') < apply.indexOf('await runBeforeUpdateInstallHooks('));
-		assert.ok(apply.indexOf('await runBeforeUpdateInstallHooks(') < apply.indexOf('State.Updating('));
+		assert.ok(apply.indexOf('State.Updating(') < apply.indexOf('await runBeforeUpdateInstallHooks('));
+		assert.ok(apply.indexOf('await runBeforeUpdateInstallHooks(') < apply.indexOf("writeFile(this.availableUpdate.updateFilePath, 'flag')"));
+		assert.match(apply, /this\.setState\(State\.Downloaded\(update, explicit, this\._overwrite\)\)/);
 		assert.match(src, /this\.state\.type === StateType\.Downloaded && this\.availableUpdate\) \{\s*throw err;/);
 		const relaunch = src.slice(src.indexOf('handleRelaunch('), src.indexOf('protected override async initialize'));
 		assert.match(relaunch, /this\.preparedRawUpdate !== this\.availableUpdate/);
@@ -105,8 +107,13 @@ suite('自动安装更新前必须释放占用者（否则弹「必须重新启�
 		//   （本文件里就有 `taskkill /T`、glob 之类）会吞掉中间大段 ⇒ 实测把注册行一起删没了（假红）。
 		//   ⇒ 改成"逐行排除注释行"，既不受块注释影响，也不会把注释里的话当代码。
 		const codeLines = read(CHANNEL).split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l));
-		const hit = codeLines.find(l => l.includes('registerBeforeUpdateInstallHook('));
-		assert.ok(hit !== undefined, '主进程 dsh 通道必须注册"安装前释放"钩子 ✗');
+		const code = codeLines.join('\n');
+		const start = code.indexOf('this._register(registerBeforeUpdateInstallHook(');
+		const end = code.indexOf('}));', start);
+		assert.ok(start >= 0 && end > start, '安装准备注册必须存在');
+		const hit = code.slice(start, end);
+		assert.ok(hit.indexOf('this._views.beginAppUpdate()') < hit.indexOf('await this._supervisor.prepareForAppUpdate(token)'),
+			'停止Host之前必须先发布更新暂停状态');
 		assert.match(hit, /this\._supervisor\.prepareForAppUpdate\(token\)/,
 			'注册内容必须检查任务和实际退出，而非盲目停止');
 	});

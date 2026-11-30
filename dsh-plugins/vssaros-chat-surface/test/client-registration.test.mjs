@@ -13,9 +13,10 @@ import test from 'node:test';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const owner = '@vssaros/dsh-chat-surface';
-const chunks = ['client.promptTransport.js', 'client.interactionRecovery.js', 'client.submissionControls.js'];
+const chunks = ['client.promptTransport.js', 'client.interactionRecovery.js', 'client.submissionControls.js', 'client.modelAccounts.js', 'client.account.js', 'client.appUpdate.js'];
 const { bundled } = JSON.parse(fs.readFileSync(path.join(ROOT, 'dsh-plugins/dsh-compat.json'), 'utf8'));
-const result = await build({ entryPoints: [path.join(ROOT, `dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh-client-modules/src/client/system.ts`)], bundle: true, format: 'esm', platform: 'browser', write: false });
+const runtimeRoot = process.env.DSH_RUNTIME_ROOT || path.join(ROOT, `dsh-runtime/${bundled}`);
+const result = await build({ entryPoints: [path.join(runtimeRoot, 'node_modules/@deepseek-ai/dsh-client-modules/src/client/system.ts')], bundle: true, format: 'esm', platform: 'browser', write: false });
 const { ClientModuleSystem } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 
 function fixture(mutate = value => value) {
@@ -40,7 +41,7 @@ function fixture(mutate = value => value) {
 	return { system, requests };
 }
 
-test('three critical chunks register and materialize through the actual bundled module loader', async () => {
+test('recovery and account chunks register and materialize through the actual bundled module loader', async () => {
 	const f = fixture();
 	const main = await f.system.import(owner);
 	for (const name of chunks) {
@@ -49,7 +50,9 @@ test('three critical chunks register and materialize through the actual bundled 
 		assert.ok(first.__test);
 		assert.equal(await main.loadChunk(name), first);
 	}
-	assert.equal(f.requests.length, 3);
+	const models = await main.loadChunk('client.modelAccounts.js');
+	assert.equal(await models.__test.openCodeBuddySettings(), false);
+	assert.equal(f.requests.length, 6);
 });
 
 test('the real loader rejects missing owner, wrong owner and wrong chunk instead of tests accepting any factory', async () => {
