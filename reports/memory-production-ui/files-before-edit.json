@@ -1,0 +1,126 @@
+{
+  "files": [
+    {
+      "key": "project",
+      "title": "项目日志",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "project",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\projects\\8231258570e9\\MEMORY.md"
+    },
+    {
+      "key": "key",
+      "title": "项目关键记忆 KEY.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "project",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\projects\\8231258570e9\\KEY.md"
+    },
+    {
+      "key": "archive-key",
+      "title": "项目关键记忆归档 KEY-archive.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "project",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\projects\\8231258570e9\\KEY-archive.md"
+    },
+    {
+      "key": "daily",
+      "title": "今日日志",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\daily\\2026-11-29.md"
+    },
+    {
+      "key": "user",
+      "title": "用户档案 USER.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\USER.md"
+    },
+    {
+      "key": "memory",
+      "title": "长期记忆 MEMORY.md",
+      "available": true,
+      "exists": true,
+      "truncated": false,
+      "content": "[2026-11-29] QA_GLOBAL_MEMORY_20261129: production UI synthetic fact.",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\MEMORY.md",
+      "records": [
+        {
+          "id": "48c81c5d-7150-4a4a-9ec7-16affcdaf210",
+          "contentHash": "f335e549c6ef3fef9347502334dc64c66fcca3c30288192c415826d68253d1c1",
+          "revision": 2,
+          "pinned": true,
+          "source": {
+            "actor": "human",
+            "sessionId": "session-5b005a65-3b6b-4ad3-be43-192826d15f9c",
+            "cwd": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\fixture-project",
+            "seq": null,
+            "contentHash": null,
+            "excerpt": "",
+            "kind": "ui"
+          },
+          "previousSources": [],
+          "status": "confirmed",
+          "updatedAt": "2026-11-28T16:02:55.379Z",
+          "content": "[2026-11-29] QA_GLOBAL_MEMORY_20261129: production UI synthetic fact."
+        }
+      ]
+    },
+    {
+      "key": "archive-user",
+      "title": "归档用户 USER-archive.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\USER-archive.md"
+    },
+    {
+      "key": "archive-memory",
+      "title": "归档记忆 MEMORY-archive.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\memories\\MEMORY-archive.md"
+    },
+    {
+      "key": "agents",
+      "title": "全局规则 AGENTS.md",
+      "available": true,
+      "exists": false,
+      "truncated": false,
+      "content": "",
+      "scope": "global",
+      "path": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\AGENTS.md"
+    }
+  ],
+  "cwd": "C:\\Users\\qiuzijian\\.tcodex\\worktrees\\memory-optimization\\sarosis-agents-client\\reports\\memory-production-ui\\host-home-valid\\fixture-project",
+  "branch": null,
+  "branches": [
+    "dsh-86b756a2-26d3",
+    "main"
+  ],
+  "workspaceId": null,
+  "roots": [],
+  "workspaceKey": null,
+  "botKey": null,
+  "scope": null
+}

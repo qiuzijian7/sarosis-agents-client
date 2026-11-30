@@ -1,0 +1,23 @@
+{
+  "exported": {
+    "schema": 1,
+    "groups": [
+      {
+        "id": "default",
+        "name": "默认收藏",
+        "items": [
+          "skill:qa-market-skill"
+        ]
+      },
+      {
+        "id": "g-mx2owe98",
+        "name": "QA 更名收藏",
+        "items": []
+      }
+    ]
+  },
+  "afterReload": {
+    "skin": "decorative",
+    "text": "商城工作台\n\nAgent / Skill / MCP / 工作台 / 知识库 —— 安装、升级、发布与维护\n\n最近更新\n最热\n按名称\n小\n中\n大\n原生\n装饰\n更多\n发布\n已安装\n发现\n收藏\n我的发布\n管理\n全部\nAgent\nSkill\nMCP\n工作台\n知识库\n插件\n收藏的资源\n\n按用途整理；收藏和安装互不影响\n\n导入 / 导出\n新建分组\n全部收藏 · 1\n默认收藏 · 1\nQA 更名收藏 · 0\nskill:qa-market-skill\n\n正在读取真实商品…\n\n移出收藏\n\n收藏与设置已读取\n\n收藏与设置已读取"
+  }
+}

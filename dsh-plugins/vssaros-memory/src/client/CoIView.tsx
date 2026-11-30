@@ -483,6 +483,12 @@ function t(key: DictKey): string {
   return DICT[LANG][key] ?? DICT.en[key] ?? key
 }
 
+/** Preserve unrecognized scopes while translating the documented scope values. */
+function scopeLabel(scope: string): string {
+  if (scope === 'session' || scope === 'project' || scope === 'global') return t(`scope.${scope}`)
+  return scope
+}
+
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -1135,7 +1141,7 @@ function TasksPane({ dsSessionId }: { dsSessionId?: string }): JSX.Element {
                 <span className="coi-mono coi-task-id">{task.id}</span>
                 <span className="coi-task-adapter">{task.adapterId}</span>
                 <span className="coi-task-prompt" title={task.prompt}>{trunc(task.prompt)}</span>
-                <span className="coi-badge">{t('scope.' + task.scope) ?? task.scope}</span>
+                <span className="coi-badge">{scopeLabel(task.scope)}</span>
                 <span className="coi-muted coi-task-time">{fmtTime(task.createdAt)}</span>
               </button>
             )
@@ -1185,7 +1191,7 @@ function TasksPane({ dsSessionId }: { dsSessionId?: string }): JSX.Element {
                 </div>
                 <div className="coi-meta-row">
                   <span className="coi-label">{t('tasks.scope')}</span>
-                  <span className="coi-badge">{t('scope.' + detail.scope) ?? detail.scope}</span>
+                  <span className="coi-badge">{scopeLabel(detail.scope)}</span>
                 </div>
                 {detail.branch !== null && (
                   <div className="coi-meta-row">
@@ -1275,7 +1281,7 @@ function TasksPane({ dsSessionId }: { dsSessionId?: string }): JSX.Element {
         <div className="coi-modal" onClick={() => setFullLog(false)}>
           <div className="coi-modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="coi-modal-head">
-              <span className="coi-mono coi-small">{t('tasks.log')} — {detail.id}（{detail.adapterId} {t('scope.' + detail.scope) ?? detail.scope}）</span>
+              <span className="coi-mono coi-small">{t('tasks.log')} — {detail.id}（{detail.adapterId} {scopeLabel(detail.scope)}）</span>
               <button type="button" className="coi-btn coi-btn-mini" onClick={() => setFullLog(false)}>✕</button>
             </div>
             <pre ref={fullLogRef} className="coi-log coi-log-full">{log === '' ? t('tasks.logEmpty') : log}</pre>
@@ -1366,7 +1372,7 @@ function SessionsPane({ dsSessionId }: { dsSessionId?: string }): JSX.Element {
             {s.activeTaskId !== null && s.activeTaskId !== '' && (
               <span title={`${t('sessions.locked')}：${s.activeTaskId}`}>🔒</span>
             )}
-            <span className="coi-badge">{t('scope.' + s.scope) ?? s.scope}</span>
+            <span className="coi-badge">{scopeLabel(s.scope)}</span>
             <span>{s.adapterId}</span>
             {s.branch !== null && <span className="coi-muted coi-mono coi-small">{s.branch}</span>}
             <span className="coi-muted coi-small">{t('sessions.lastSeen')} {fmtTime(s.lastSeen)}</span>

@@ -56,8 +56,9 @@ test('运行时校验拒绝非法值：枚举 / 非整数 / 越界', () => {
 })
 
 test('dreamOptionsOf：空运行时回落到产品默认', () => {
-  assert.deepEqual(dreamOptionsOf(), { groupSize: 20, maxFiles: 500, approvalMode: 'report' })
-  assert.deepEqual(dreamOptionsOf(null), { groupSize: 20, maxFiles: 500, approvalMode: 'report' })
+  const defaults = { groupSize: 20, maxFiles: 500, approvalMode: 'report', budget: { maxTokens: 250000, maxTurns: 100 }, retries: 2 }
+  assert.deepEqual(dreamOptionsOf(), defaults)
+  assert.deepEqual(dreamOptionsOf(null), defaults)
 })
 
 test('dreamOptionsOf：运行时值生效，非法/越界一律夹回合法区间', () => {

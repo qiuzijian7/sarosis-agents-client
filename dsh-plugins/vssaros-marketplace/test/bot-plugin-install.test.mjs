@@ -139,7 +139,7 @@ test('marketplace real action uploads, installs, upgrades and removes Bot plugin
 	assert.equal(first.ok, true, first.error);
 	assert.equal(first.packageName, '@demo/bot-plugin');
 	assert.equal(installCount, 1);
-	const map = await action('installed', {});
+	const map = await action('installed', { checkUpdates: true });
 	assert.equal(map.ok, true, map.error);
 	assert.equal(map.items.find(row => row.storeId === 'demo-bot' || row.slug === 'demo-bot').upgradable, true);
 	const updated = await action('upgrade', { kind: 'agent', slug: 'demo-bot', version: '1.1.0' });

@@ -59,7 +59,7 @@ test('文件修补覆盖全新产物及同版本复用，不改动无关内容',
 test('prepack 的复用与新安装分支均接入修补', () => {
 	const source = readFileSync(join(root, 'build', 'prepack-dsh-runtime.mjs'), 'utf8');
 	assert.match(source, /if \(actual0 === version\) \{\s*patchPiAiUsage\(target\);/);
-	assert.match(source, /patchPiAiUsage\(target\);\s*prune\(target\);\s*console\.log\(`\[prepack-dsh\] done:/);
+	assert.match(source, /patchPiAiUsage\(target\);\s*patchDshProfileMoves\(target\);\s*prune\(target\);\s*console\.log\(`\[prepack-dsh\] done:/);
 });
 
 test('随包真实解析器支持新增字段', t => {

@@ -331,7 +331,9 @@ const DEFAULT_ITEMS = [
 			function sidebarLayoutV1Enabled(ctx) {
 				let config = null;
 				try { config = ctx && ctx.fiber && ctx.fiber.entry && ctx.fiber.entry.options && ctx.fiber.entry.options.config; } catch { /* 老宿主没有 fiber */ }
-				const direct = ctx && typeof ctx.config === "function" ? ctx.config() : (ctx && ctx.config);
+				let direct = null;
+				// Runtime clients may not expose config as an injected service.
+				try { direct = ctx && typeof ctx.config === "function" ? ctx.config() : (ctx && ctx.config); } catch { /* Use entry options and the default below. */ }
 				if ((config && config.sidebarLayoutV1 === false) || (direct && direct.sidebarLayoutV1 === false)) { return false; }
 				if ((config && config.sidebarLayoutV1 === true) || (direct && direct.sidebarLayoutV1 === true)) { return true; }
 				try { if (window.__vssarosSidebarLayoutV1 === false) { return false; } if (window.__vssarosSidebarLayoutV1 === true) { return true; } } catch { /* window 不可读 */ }

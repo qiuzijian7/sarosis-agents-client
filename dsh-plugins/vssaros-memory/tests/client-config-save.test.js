@@ -51,6 +51,7 @@ const PANEL_KEYS = [
   'keyProgressiveDisclosure',
   'keyFullInjectThreshold',
   'keyFullInjectCharLimit',
+  'memoryInjectionTokenBudget',
 ]
 
 /** 截取 saveConfig 里 `const patch = { ... }` 那一段。 */
@@ -93,7 +94,13 @@ test('RuntimeConfig 接口字段与保存键一致（类型即契约）', () => 
   assert.notEqual(start, -1)
   const end = source.indexOf('\n}', start)
   const body = source.slice(start, end)
-  const fields = [...body.matchAll(/^\s{2}([a-zA-Z]+)\??:/gm)].map((m) => m[1]).sort()
+  const fields = [...body.matchAll(/^\s+([a-zA-Z]+)\??:/gm)].map((m) => m[1]).sort()
   const sent = [...SOURCE_PATCH.matchAll(/([a-zA-Z]+):\s*draft\.\1/g)].map((m) => m[1]).sort()
   assert.deepEqual(sent, fields, 'RuntimeConfig 声明了字段但 saveConfig 没发送（或反之）')
+})
+
+test('产品设置页把总预算放在记忆注入分组，并允许关闭注入', () => {
+	const text = readFileSync(join(ROOT, '..', 'vssaros-chat-surface', 'lib', 'client.conversationViews.js'), 'utf8')
+	const group = text.slice(text.indexOf('id: "key", title: "记忆注入"'), text.indexOf('id: "modules", title: "功能模块"'))
+	assert.match(group, /key: "memoryInjectionTokenBudget"[^\n]+type: "int", min: 0/)
 })

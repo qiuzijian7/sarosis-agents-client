@@ -47,6 +47,7 @@ import { exportPortable, importPortable, previewPortable } from './portable.js';
 import { listPublishables, deriveVersion } from './localResources.js';
 import { bindFoundation } from './foundationRef.js';
 import { readPreferences, updatePreferences } from './preferences.js';
+import { operationStatus, startOperation } from './operationJobs.js';
 // ★ 2026-10-23（用户「都转移到 dsh 侧实现」）：mcp 装完要注册进 `<数据根>/mcp.json`
 import { checkMcpConfigOsv, readMcpJson, readMcpPackageConfig, registerMcpServer, removeMcpCompletely, setMcpEnabled, mcpJsonPath, writeMcpJson } from './mcpInstall.js';
 // ★ 2026-10-27（用户：贴 GitHub 链接自动填写并发布）
@@ -353,6 +354,10 @@ export async function apply(ctx, config) {
 	}
 
 	async function runLocal(op, params) {
+		if (op === 'packageFiles') {
+			const result = await market().packageFiles(String(params.slug ?? ''), String(params.version ?? ''), typeof params.file === 'string' ? params.file : undefined);
+			return typeof result === 'string' ? { ok: true, content: result } : { ok: true, files: Array.isArray(result?.files) ? result.files : [] };
+		}
 		if (op === 'publishables') { return listLocalPublishables(); }
 		// ★ 2026-11-10 P2：便携包导出/预览（只读；base64 走 JSON 通道，不新增路由）
 		if (op === 'exportPortable' || op === 'previewPortable') {
@@ -433,8 +438,9 @@ export async function apply(ctx, config) {
 			const pkg = await market().detail(slug);
 			const versions = Array.isArray(pkg?.versions) ? pkg.versions : [];
 			const wanted = String(params.version ?? '').trim();
+			const latest = String(pkg.latest_version ?? pkg.latestVersion ?? '');
 			const row = wanted ? versions.find(v => v.version === wanted)
-				: versions.find(v => v.is_latest === true) ?? versions[0];
+				: versions.find(v => v.version === latest) ?? versions.find(v => v.is_latest === true) ?? versions[0];
 			if (!row) { throw new Error(`「${slug}」没有可用版本`); }
 			const kind = String(pkg.kind ?? '');
 			const dist = row.manifest?.distribution ?? null;
@@ -575,7 +581,7 @@ export async function apply(ctx, config) {
 				return { ok: true, ...local };
 			}
 		}
-		// installed：本地台账 + **落地物核对** + 升级检查（全是 dsh 侧自己的 HTTP ✓）
+		// 本机清单不等待远端；用户点“检查更新”时才请求商城，离线也能管理已安装资源。
 		//
 		// ★ 2026-10-29：台账只增不减 ⇒ 落地物已消失的条目**不再列出**
 		//   （真机实测：台账 143 条、磁盘只剩 21 个 ⇒ 页签里一堆幽灵条目，
@@ -613,11 +619,14 @@ export async function apply(ctx, config) {
 		}
 		if (alive.length === 0 && locals.length === 0) { return { ok: true, total: 0, items: [] }; }
 		let updatable = new Map();
-		if (alive.length) {
+		let updateCheck = 'skipped';
+		if (alive.length && params.checkUpdates === true) {
 			try {
 				const updates = await market().checkUpgrades(alive.map(e => ({ kind: e.kind, storeId: e.storeId, version: e.version })));
 				updatable = new Map(updates.map(u => [`${u.kind}:${u.storeId}`, String(u.latest ?? '')]));
+				updateCheck = 'checked';
 			} catch (e) {
+				updateCheck = 'failed';
 				// 升级检查失败**不阻断**已安装列表（列表本身仍有用 ✓）
 				console.warn(`[marketplace] installed: 升级检查失败（不影响列表）：${String(e?.message ?? e)}`);
 			}
@@ -630,7 +639,7 @@ export async function apply(ctx, config) {
 		//   分类时已安装折叠组仍混着别的 kind）。折叠组与页签共用这份 items。
 		const wantedKind = String(params?.kind || '').trim();
 		const items = wantedKind ? allItems.filter(it => it.kind === wantedKind) : allItems;
-		return { ok: true, total: items.length, items };
+		return { ok: true, total: items.length, items, updateCheck };
 	}
 
 	/**
@@ -811,9 +820,10 @@ export async function apply(ctx, config) {
 		const detailPkg = await market().detail(slug);
 		const versions = Array.isArray(detailPkg?.versions) ? detailPkg.versions : [];
 		const wanted = String(params.version ?? '').trim();
+		const latest = String(detailPkg.latest_version ?? detailPkg.latestVersion ?? '');
 		const versionRow = wanted
 			? versions.find(v => v.version === wanted)
-			: versions.find(v => v.is_latest === true) ?? versions[0];
+			: versions.find(v => v.version === latest) ?? versions.find(v => v.is_latest === true) ?? versions[0];
 		if (!versionRow) {
 			throw new Error(`「${slug}」没有可用版本${wanted ? `（找不到 ${wanted}）` : ''}`);
 		}
@@ -943,14 +953,15 @@ export async function apply(ctx, config) {
 	function mgmtErrorText(e) {
 		if (e === null || e === undefined) { return '商城没返回原因'; }
 		if (typeof e === 'string') { return e; }
-		return String(e.message ?? e.code ?? e.name ?? JSON.stringify(e));
+		if (e.code === 'stop-profile') { return '此插件正在运行，当前 Host 未启用热重载。请先停止使用该 profile 的 Host，再通过插件管理器卸载。'; }
+		return String(e.diagnostic ?? e.message ?? e.code ?? e.name ?? JSON.stringify(e));
 	}
 
 	/** 版本级 / 包级 distribution（与 IDE 的 distributionOfVersion 同口径）。 */
 	function distributionOf(detail, version) {
 		const versions = Array.isArray(detail?.versions) ? detail.versions : [];
 		const hit = versions.find(v => String(v?.version) === version);
-		return (hit && (hit.distribution || hit.manifest?.distribution)) || detail?.distribution || null;
+		return (hit && (hit.manifest?.distribution || hit.distribution)) || detail?.distribution || null;
 	}
 
 	/**
@@ -1119,9 +1130,26 @@ export async function apply(ctx, config) {
 		const dist = distributionOf(detail, version);
 		const built = await specForDistribution(dist, slug, version);
 		if (built.error) { return { ok: false, error: built.error }; }
-		const r = await pm.installBundle(built.spec, { enabled: true });
+		let r;
+		let restore;
+		if (op === 'upgrade') {
+			const current = (await readInstalled(root)).find(entry => entry.kind === kind && entry.storeId === slug);
+			if (!current?.packageName || current.packageName !== built.name) { throw new Error('升级不能更换已安装插件包名'); }
+			if (typeof pm.updateBundle !== 'function') { return { ok: false, error: '当前插件管理器不支持升级，请更新 Host 后重试' }; }
+			const update = await pm.updateBundle(current.packageName, version, dist.type === 'github-source' ? { spec: built.spec } : undefined);
+			r = update?.result;
+			restore = update?.restore;
+		} else {
+			r = await pm.installBundle(built.spec, { enabled: true });
+		}
 		if (!r || r.error || r.ok === false || !['applied', 'restart-required'].includes(r.application)) {
-			return { ok: false, error: r?.error ? mgmtErrorText(r.error) : '插件管理器未确认安装', application: r?.application ?? 'failed' };
+			let error = r?.error ? mgmtErrorText(r.error) : '插件管理器未确认安装';
+			if (restore) {
+				error += ['applied', 'restart-required'].includes(restore.application) && !restore.error
+					? '；原版本已重新安装，请重启 Host 后核验运行状态。'
+					: '；恢复原版本也失败：' + mgmtErrorText(restore.error) + '。请通过插件管理器修复并重启 Host。';
+			}
+			return { ok: false, error, application: r?.application ?? 'failed', ...(restore ? { restoreApplication: restore.application ?? 'failed' } : {}) };
 		}
 		await upsertInstalled(root, { kind, storeId: slug, version, packageName: built.name || '' });
 		return {
@@ -1166,9 +1194,12 @@ export async function apply(ctx, config) {
 		}
 		// 插件 / 工作台：先试 dsh 侧（pluginManager）；它说做不了（null）再退回 IDE
 		if (target === 'local-plugin') {
-			const local = await runLocalPlugin(op, params);
-			if (local) { return local; }
-			return callIde(op, params);
+			installedSnapshot = undefined;
+			try {
+				const local = await runLocalPlugin(op, params);
+				if (local) { return local; }
+				return await callIde(op, params);
+			} finally { installedSnapshot = undefined; }
 		}
 		if (target === 'local-publish') { return runLocalPublish(op, params); }
 		// local-http：编辑元数据 / 管理员审核（纯 HTTP，服务端判权）
@@ -1181,6 +1212,7 @@ export async function apply(ctx, config) {
 					...(typeof params.description === 'string' ? { description: params.description } : {}),
 					...(typeof params.category === 'string' ? { category: params.category } : {}),
 					...(typeof params.icon === 'string' ? { icon: params.icon } : {}),
+					...(typeof params.cover === 'string' ? { cover: params.cover } : {}),
 					...(typeof params.visibility === 'string' ? { visibility: params.visibility } : {}),
 					...(Array.isArray(params.tags) ? { tags: params.tags } : {}),
 				},
@@ -1444,6 +1476,7 @@ export async function apply(ctx, config) {
 <script src="${ROUTE_PREFIX}/vendor/react.js"></script>
 <script src="${ROUTE_PREFIX}/vendor/react-dom.js"></script>
 <script src="${ROUTE_PREFIX}/client.state.js"></script>
+<script src="${ROUTE_PREFIX}/client.detail.js"></script>
 <script src="${ROUTE_PREFIX}/client.ui.js"></script>
 <script src="${ROUTE_PREFIX}/client.js"></script>
 </body>
@@ -1569,6 +1602,28 @@ export async function apply(ctx, config) {
 				res.end(JSON.stringify(body));
 			};
 			try {
+				if (req.method === 'GET' && url.pathname.startsWith(`${ROUTE_PREFIX}/api/operations/`)) {
+					json(200, operationStatus(state.dataRoot, url.pathname.slice(`${ROUTE_PREFIX}/api/operations/`.length)));
+					return;
+				}
+				if (req.method === 'POST' && url.pathname === `${ROUTE_PREFIX}/api/operations`) {
+					const parsed = JSON.parse(await readBody(req, 12 * 1024 * 1024));
+					const op = String(parsed.op ?? '');
+					const params = parsed.params ?? {};
+					if (!['install', 'upgrade', 'uninstall', 'setPluginEnabled'].includes(op)) {
+						json(200, { ok: false, error: '此动作不支持后台执行' });
+						return;
+					}
+					const task = startOperation(state.dataRoot, String(parsed.requestId ?? ''), op, params, async () => {
+						const target = resolveOp(op, params);
+						return withChangeReceipt(target === 'ide' ? await callIde(op, params) : await runLocalByTarget(target, op, params), op);
+					});
+					// Commit the acknowledgement before a plugin mutation can dispose the web server.
+					if (typeof res.once === 'function') { res.once('finish', () => setImmediate(task.run)); }
+					else { setImmediate(task.run); }
+					json(202, { ok: true, jobId: task.job.id });
+					return;
+				}
 				// ── 页面外壳 ────────────────────────────────────
 				if (req.method === 'GET' && (url.pathname === ROUTE_PREFIX || url.pathname === `${ROUTE_PREFIX}/`)) {
 					res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1589,9 +1644,9 @@ export async function apply(ctx, config) {
 				// ── 客户端 chunk（页面自己加载）────────────────────
 				// ⚠ 必须 `no-store`：没有缓存头时浏览器会按启发式缓存 ⇒ 改了 client.js
 				//   页面却还是旧的（"我改的没生效"的头号伪故障，与 vendor 的 immutable 相反）✗
-				if (req.method === 'GET' && ['client.state.js', 'client.ui.js'].some(file => url.pathname === `${ROUTE_PREFIX}/${file}`)) {
+				if (req.method === 'GET' && ['client.state.js', 'client.ui.js', 'client.detail.js'].some(file => url.pathname === `${ROUTE_PREFIX}/${file}`)) {
 					const { readFile } = await import('node:fs/promises');
-					const file = url.pathname.endsWith('/client.state.js') ? 'client.state.js' : 'client.ui.js';
+					const file = url.pathname.slice(ROUTE_PREFIX.length + 1);
 					res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
 					res.end(await readFile(new URL(file, import.meta.url), 'utf8'));
 					return;

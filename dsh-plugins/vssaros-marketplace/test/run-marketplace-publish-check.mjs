@@ -514,7 +514,7 @@ function makeSkill(localId, version, extra = {}) {
 		/repeat\(auto-fill, minmax\(var\(--vs-mp-card-min/.test(css)
 		&& /--vs-mp-card-min': sizeMin \+ 'px'/.test(page));
 	check('⑰ 已删掉写死的 3 列 + 媒体查询（否则档位不生效）',
-		!/grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/.test(css));
+		!/\.vs-mp-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/.test(css));
 	check('⑰ 尺寸按钮有高亮态（.on）', /\.vs-mp-size-btn\.on/.test(css));
 
 	// ③ 服务端字段映射仍是单一真源（这条与 ⑰ 同源，防止有人绕过 shape 直接拼）

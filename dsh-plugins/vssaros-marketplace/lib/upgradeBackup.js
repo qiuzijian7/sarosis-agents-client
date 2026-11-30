@@ -1,10 +1,11 @@
 // @vssaros/dsh-marketplace — 升级备份点：列举 / 计划 / 恢复（★ 2026-11-23）
 //
 // 背景：`installers.js::backupBeforeUpgrade` 升级前会把旧目录复制到
-//   `<数据根>/.upgrade-backup/<id>-<ts>/`（`ts` = ISO 时间把 `:` / `.` 换成 `-`），
+//   `<资源根>/.upgrade-backup/<id>-<ts>/`（`ts` = ISO 时间把 `:` / `.` 换成 `-`），
 //   但**一直没有「列出来 / 恢复」的入口** ⇒ 备份只能靠人工翻目录，等于没有回滚能力 ✗。
 //
 // 本模块是这条链路的**单一真源**（纯判据 + IO，零网络、零 IDE 依赖）：
+//   · 按资源类型扫描安装器真实备份目录，兼容旧数据根备份；
 //   · 只认能解析出 `<id>-<ts>` 的目录，别的（含本次回滚留下的 pre-restore）一律跳过；
 //   · 恢复时先把**当前**版本原子挪到备份区，再把备份**复制**回目标（备份点保留 ⇒ 可重复回滚）；
 //   · 中途失败要把当前版本放回去，绝不留下半个目录；
@@ -14,7 +15,8 @@
 
 import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { assertSafeStoreId, targetRootOf } from './installers.js';
+import { assertSafeStoreId, installedVersionOf, targetRootOf } from './installers.js';
+import { readInstalled, upsertInstalled } from './installedLedger.js';
 
 export const BACKUP_DIR = '.upgrade-backup';
 
@@ -40,19 +42,26 @@ export function parseBackupDirName(name) {
  * **不是错误**（面板显示「暂无可回滚版本」即可）。
  */
 export async function listRollbackPoints({ dataRoot, kind = '', storeId = '' } = {}) {
-	const root = join(String(dataRoot ?? ''), BACKUP_DIR);
-	let entries = [];
-	try { entries = await readdir(root, { withFileTypes: true }); } catch { return []; }
+	const requested = String(kind ?? '');
+	const kinds = ['skill', 'agent', 'mcp', 'knowledge'];
+	if (requested && !kinds.includes(requested)) { return []; }
+	const roots = [{ root: join(String(dataRoot ?? ''), BACKUP_DIR), kind: requested }];
+	for (const resourceKind of requested ? [requested] : kinds) {
+		roots.push({ root: join(targetRootOf(String(dataRoot ?? ''), resourceKind), BACKUP_DIR), kind: resourceKind });
+	}
 	const out = [];
-	for (const ent of entries) {
-		if (!ent.isDirectory()) { continue; }
-		const parsed = parseBackupDirName(ent.name);
-		if (!parsed) { continue; }
-		if (storeId && parsed.id !== String(storeId)) { continue; }
-		const dir = join(root, ent.name);
-		let createdAt = parsed.ts;
-		try { createdAt = new Date((await stat(dir)).mtimeMs).toISOString(); } catch { /* 用目录名里的时间戳兜底 */ }
-		out.push({ id: parsed.id, ts: parsed.ts, kind: String(kind ?? ''), createdAt, name: ent.name, dir });
+	for (const location of roots) {
+		let entries;
+		try { entries = await readdir(location.root, { withFileTypes: true }); } catch { continue; }
+		for (const ent of entries) {
+			if (!ent.isDirectory()) { continue; }
+			const parsed = parseBackupDirName(ent.name);
+			if (!parsed || (storeId && parsed.id !== String(storeId))) { continue; }
+			const dir = join(location.root, ent.name);
+			let createdAt = parsed.ts;
+			try { createdAt = new Date((await stat(dir)).mtimeMs).toISOString(); } catch { /* 用目录名里的时间戳兜底 */ }
+			out.push({ id: parsed.id, ts: parsed.ts, kind: location.kind, createdAt, name: ent.name, dir });
+		}
 	}
 	out.sort((a, b) => b.ts.localeCompare(a.ts) || b.name.localeCompare(a.name));
 	return out;
@@ -83,7 +92,7 @@ export async function restoreRollbackPoint({ dataRoot, kind, storeId, ts } = {})
 	catch (e) { return { ok: false, error: String(e?.message ?? e) }; }
 	if (!plan.ok) { return { ok: false, error: plan.reason }; }
 
-	const backupRoot = join(String(dataRoot), BACKUP_DIR);
+	const backupRoot = join(targetRootOf(String(dataRoot), plan.kind), BACKUP_DIR);
 	await mkdir(backupRoot, { recursive: true });
 	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 	const savedCurrent = join(backupRoot, `${plan.id}-${stamp}-pre-restore`);
@@ -96,6 +105,9 @@ export async function restoreRollbackPoint({ dataRoot, kind, storeId, ts } = {})
 	}
 	try {
 		await cp(plan.backupDir, plan.targetDir, { recursive: true });
+		const entry = (await readInstalled(dataRoot, { strict: true })).find(row => row.kind === plan.kind && row.storeId === plan.id);
+		const version = await installedVersionOf({ dataRoot, kind: plan.kind, storeId: plan.id });
+		if (entry && version) { await upsertInstalled(dataRoot, { ...entry, version }); }
 		return { ok: true, id: plan.id, kind: plan.kind, ts: plan.ts, restoredFrom: plan.ts, currentSavedTo: moved };
 	} catch (e) {
 		try { await rm(plan.targetDir, { recursive: true, force: true }); } catch { /* 本来就没写进去 */ }

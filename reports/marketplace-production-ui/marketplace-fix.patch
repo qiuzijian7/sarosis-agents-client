@@ -1,0 +1,1744 @@
+diff --git a/build/prepack-dsh-runtime.mjs b/build/prepack-dsh-runtime.mjs
+index 55082096144..b21c7674dd7 100644
+--- a/build/prepack-dsh-runtime.mjs
++++ b/build/prepack-dsh-runtime.mjs
+@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
+ import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
+ import { SEED_GENERATOR_REVISION, archiveSeedPlugin, relativizeSeedPaths } from './saros/seed-package.mjs';
+ import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
++import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
+ 
+ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+ const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
+@@ -240,6 +241,7 @@ if (existsSync(bin) && !force) {
+ 	const actual0 = execFileSync(process.execPath, [bin, '--version'], { encoding: 'utf8' }).trim().split(/\r?\n/).pop();
+ 	if (actual0 === version) {
+ 		patchPiAiUsage(target);
++		patchDshProfileMoves(target);
+ 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
+ 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
+ 		process.exit(0);
+@@ -275,6 +277,7 @@ if (actual !== version) {
+ }
+ 
+ patchPiAiUsage(target);
++patchDshProfileMoves(target);
+ prune(target);
+ console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
+ 
+diff --git a/dsh-plugins/check-marketplace-client.mjs b/dsh-plugins/check-marketplace-client.mjs
+index c279a45906e..d0e731418a5 100644
+--- a/dsh-plugins/check-marketplace-client.mjs
++++ b/dsh-plugins/check-marketplace-client.mjs
+@@ -820,7 +820,7 @@ for (const file of [clientFile, indexFile]) {
+ 	}
+ }
+ 
+-// ── 14. 「已安装」折叠组（★ 2026-11-10，复刻「工具」工作台 .sk-fold）────
++// ── 14. 独立「已安装」资源管理页 ─────────────────────────────────
+ //
+ // 为什么守：MCP 等分类页签里已装/可装商品原本混在同一张网格里。用户要求像
+ //   「工具」工作台那样把已装项单独折叠。最容易退化的是「只画了折叠头却忘了
+@@ -842,15 +842,23 @@ for (const file of [clientFile, indexFile]) {
+ 		ok('顶层页签：已安装排在发现前，默认打开仍为发现');
+ 	} else { fail('顶层页签顺序或默认打开页不符合要求'); }
+ 	const mockupFile = path.join(root, '..', 'doc', 'marketplace-open-market-ui-mockup.html');
+-	const mockup = fs.existsSync(mockupFile) ? fs.readFileSync(mockupFile, 'utf8') : '';
+-	const navMatch = mockup.match(/function renderNav\(\)\{const tabs=\[([\s\S]*?)\];/);
+-	const nav = navMatch ? navMatch[1] : '';
+-	if (nav.indexOf("['installed'") === 0 && nav.indexOf("['discover'") > nav.indexOf("['installed'")) {
+-		ok('原型导航与生产一致：已安装排在发现前');
+-	} else { fail('原型页签顺序未同步'); }
+-	if (/async function refreshInstalled\(\)/.test(ui) && /action\('installed', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /setInstalledItems\(results\[0\]\.items/.test(ui)) {
+-		ok('lib/client.js：商城页签额外取 installed（磁盘核对过的真实已装清单）');
+-	} else { fail('lib/client.js：折叠组没有独立数据源 ⇒ 会显示幽灵/漏项'); }
++	if (fs.existsSync(mockupFile)) {
++		const mockup = fs.readFileSync(mockupFile, 'utf8');
++		const navMatch = mockup.match(/function renderNav\(\)\{const tabs=\[([\s\S]*?)\];/);
++		const nav = navMatch ? navMatch[1] : '';
++		if (nav.indexOf("['installed'") === 0 && nav.indexOf("['discover'") > nav.indexOf("['installed'")) {
++			ok('原型导航与生产一致：已安装排在发现前');
++		} else { fail('原型页签顺序未同步'); }
++	} else { console.log('  - 可选原型文件不存在，生产导航由 MAIN_TABS 守卫校验'); }
++	const refreshStart = ui.indexOf('async function refreshInstalled(checkUpdates)');
++	const refreshEnd = ui.indexOf('useEffect(function ()', refreshStart);
++	const refresh = refreshStart >= 0 && refreshEnd > refreshStart ? ui.slice(refreshStart, refreshEnd) : '';
++	if (/action\('installed', \{ checkUpdates: checkUpdates === true \}, \{ signal: token\.signal \}\)/.test(refresh)
++		&& /setInstalledItems\(result\.items/.test(refresh)
++		&& refresh.indexOf('setInstalledItems(') < refresh.indexOf('await mcpRequest')
++		&& !refresh.includes('Promise.all(')) {
++		ok('lib/client.js：先显示本机 installed 清单，再同步 MCP；升级检查需要显式开启');
++	} else { fail('lib/client.js：本机清单被 MCP 或远端升级检查阻塞'); }
+ 	if (/tab === 'installed' \? installedItems\.filter/.test(ui) && ui.includes('!kind || it.kind === kind')) {
+ 		ok('已安装页按真实清单分类与搜索，不额外扫描每一行');
+ 	} else { fail('已安装页缺真实分类过滤'); }
+@@ -916,10 +924,10 @@ for (const file of [clientFile, indexFile]) {
+ 	if (/run\('saveMcpConfig', \{ text: text \}, ''\)/.test(ui) && /JSON\.parse\(text\)/.test(ui)) {
+ 		ok('lib/client.js：弹层先本地校验 JSON，再走 saveMcpConfig（Host 备份+落盘）');
+ 	} else { fail('lib/client.js：保存链没接上或跳过 JSON 校验'); }
+-	if (/action\('mcpConfig', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /setMcpState\(results\[1\]\)/.test(ui)
++	if (/action\('mcpConfig', \{\}, \{ signal: token\.signal \}\)/.test(ui) && /var mcp = await mcpRequest/.test(ui) && /setMcpState\(mcp\)/.test(ui)
+ 		&& /servers: mcpServerMap/.test(ui)) {
+-		ok('lib/client.js：mcp.json 的 servers 是折叠组 MCP 行开关/描述的实时真源');
+-	} else { fail('lib/client.js：折叠组没接 mcp 实时状态 ⇒ 配置改了 item 不会变'); }
++		ok('lib/client.js：mcp.json 的 servers 是已安装 MCP 行开关/描述的实时真源');
++	} else { fail('lib/client.js：已安装页没接 MCP 实时状态 ⇒ 配置改了 item 不会变'); }
+ 	if (/mcpConfig', \{ digestOnly: true \}/.test(ui) && /setInterval\(function \(\)/.test(ui)
+ 		&& /mcpDigestRef\.current/.test(ui) && /void fetchPage\(1, false\)/.test(ui)) {
+ 		ok('lib/client.js：2s digest 轮询检测外部改动 ⇒ item 状态自动更新（非仅保存时手动刷）');
+@@ -1141,7 +1149,7 @@ for (const file of [clientFile, indexFile]) {
+ }
+ 
+ {
+-	const files = ['client.state.js', 'client.ui.js', 'preferences.js'];
++	const files = ['client.state.js', 'client.detail.js', 'client.ui.js', 'preferences.js'];
+ 	const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8'));
+ 	const host = fs.readFileSync(indexFile, 'utf8');
+ 	for (const file of files) {
+@@ -1149,7 +1157,7 @@ for (const file of [clientFile, indexFile]) {
+ 		try { execFileSync(process.execPath, ['--check', path.join(pluginDir, 'lib', file)], { stdio: 'pipe', windowsHide: true }); ok(file + '：模块存在、已进包且语法通过'); }
+ 		catch { fail(file + '：语法错误'); }
+ 	}
+-	if (host.indexOf('/client.state.js') < host.indexOf('/client.ui.js') && host.indexOf('/client.ui.js') < host.indexOf('/client.js')) { ok('状态 → UI → 页面编排的加载顺序正确'); }
++	if (host.indexOf('/client.state.js') < host.indexOf('/client.detail.js') && host.indexOf('/client.detail.js') < host.indexOf('/client.ui.js') && host.indexOf('/client.ui.js') < host.indexOf('/client.js')) { ok('状态 → 详情 → UI → 页面编排的加载顺序正确'); }
+ 	else { fail('新商城脚本加载顺序错误'); }
+ 	const state = fs.readFileSync(path.join(pluginDir, 'lib', 'client.state.js'), 'utf8');
+ 	const ui = fs.readFileSync(path.join(pluginDir, 'lib', 'client.ui.js'), 'utf8');
+diff --git a/dsh-plugins/check-marketplace-knowledge.mjs b/dsh-plugins/check-marketplace-knowledge.mjs
+index 7afdb8d2fd4..c97edfc57a9 100644
+--- a/dsh-plugins/check-marketplace-knowledge.mjs
++++ b/dsh-plugins/check-marketplace-knowledge.mjs
+@@ -186,7 +186,8 @@ await check('★ 闭环：打包 → 安装 → 登记（装完在注册表里
+ await check('★ 已安装：本地知识库透传真实库名/描述/相对目录（不能只带 storeId）', () => {
+ 	if (!/displayName:\s*String\(it\.name\)/.test(idxSrc)) { throw new Error('installed op 没透传 displayName'); }
+ 	if (!/description:\s*String\(it\.description\)/.test(idxSrc)) { throw new Error('installed op 没透传 description'); }
+-	if (!/entry\.displayName\s*\|\|\s*entry\.storeId/.test(shapeSrc)) { throw new Error('toInstalledItem 仍拿 storeId 当显示名'); }
++	const named = shape.toInstalledItem({ kind: 'knowledge', storeId: 'opaque-id', packageName: 'fallback-package', displayName: '团队知识库', version: '1' });
++	if (named.name !== '团队知识库') { throw new Error('toInstalledItem 未优先使用本地知识库真实名称'); }
+ });
+ await check('★ 已安装：按分类过滤（选「知识库」时不该混入其它 kind）', () => {
+ 	if (!/wantedKind/.test(idxSrc) || !/allItems\.filter\(it => it\.kind === wantedKind\)/.test(idxSrc)) {
+diff --git a/dsh-plugins/vssaros-marketplace/lib/client.js b/dsh-plugins/vssaros-marketplace/lib/client.js
+index ad8079832a5..8c88909e714 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/client.js
++++ b/dsh-plugins/vssaros-marketplace/lib/client.js
+@@ -280,6 +280,10 @@
+ 	async function action(op, params, options) {
+ 		if (['list', 'detail', 'installed', 'mcpConfig', 'preferencesRead', 'reviewList'].indexOf(op) >= 0) { return readClient.read(op, params, options); }
+ 		readClient.invalidate();
++		if (['install', 'upgrade', 'uninstall', 'setPluginEnabled'].indexOf(op) >= 0) {
++			try { return await window.MarketplaceState.runOperation(op, params); }
++			finally { readClient.invalidate(); }
++		}
+ 		var res;
+ 		try {
+ 			res = await fetch('/x/marketplace/api/action', {
+@@ -346,8 +350,9 @@
+ 		//   但这里一直没用 ⇒ 装完的卡片仍然显示「安装」按钮（点了会覆盖重装）✗
+ 		var installedVer = typeof pkg.installedVersion === 'string' ? pkg.installedVersion : '';
+ 		var installed = installedVer !== '';
++		var removed = pkg.status === 'removed';
+ 		var statusTag = pkg.status && pkg.status !== 'active'
+-			? h('span', { className: 'vs-mp-tag warn' }, pkg.status === 'pending_review' ? '待审核' : String(pkg.status))
++			? h('span', { className: 'vs-mp-tag warn' }, pkg.status === 'pending_review' ? '待审核' : removed ? '已下架' : String(pkg.status))
+ 			: null;
+ 		var distTag = pkg.distributionType && pkg.distributionType !== 'bundle'
+ 			? h('span', { className: 'vs-mp-tag' }, String(pkg.distributionType))
+@@ -378,9 +383,11 @@
+ 		var botLine = botSummaryText(pkg);
+ 
+ 		var actions = [
+-			h('button', { key: 'd', className: 'vs-mp-btn', onClick: function () { props.onDetail(pkg.slug, pkg.kind); } }, '详情')
++			h('button', { key: 'd', className: 'vs-mp-btn', disabled: removed, onClick: function () { props.onDetail(pkg.slug, pkg.kind); } }, '详情')
+ 		];
+-		if (upgradable) {
++		if (removed) {
++			actions.push(h('button', { key: 'i', className: 'vs-mp-btn', disabled: true }, '已下架'));
++		} else if (upgradable) {
+ 			actions.push(h('button', { key: 'u', className: 'vs-mp-btn primary', onClick: function () { props.onUpgrade(pkg); } }, '升级'));
+ 		} else if (installed) {
+ 			// 已装且没有新版本 ⇒ 按钮就地变成「已安装」（禁用：避免误点成覆盖重装）
+@@ -428,7 +435,7 @@
+ 						h('span', { className: 'vs-mp-kindtag' }, KIND_LABEL[pkg.kind] || String(pkg.kind)),
+ 						statusTag, distTag, instTag, upTag
+ 					),
+-					h('button', { className: 'vs-mp-card-title vs-mp-title-btn', onClick: function () { props.onDetail(pkg.slug, pkg.kind); }, title: textOf(pkg.name) || pkg.slug }, textOf(pkg.name) || textOf(pkg.slug))
++					h('button', { className: 'vs-mp-card-title vs-mp-title-btn', disabled: removed, onClick: function () { props.onDetail(pkg.slug, pkg.kind); }, title: textOf(pkg.name) || pkg.slug }, textOf(pkg.name) || textOf(pkg.slug))
+ 				)
+ 			),
+ 			h('div', { className: 'vs-mp-card-meta' },
+@@ -737,6 +744,9 @@
+ 			),
+ 			h('div', { className: 'vs-mp-drawer-desc' }, textOf(d.description) || '这个商品暂时还没有填写介绍。'),
+ 			h('div', { className: 'vs-mp-drawer-actions' }, actions),
++			h(window.MarketplaceDetail.Metadata, { pkg: d }),
++			h(window.MarketplaceDetail.Body, { pkg: d }),
++			h(window.MarketplaceDetail.Files, { pkg: d, loadFiles: props.loadFiles }),
+ 			h('div', { className: 'vs-mp-drawer-versions' },
+ 				h('h4', null, '版本'),
+ 				versions.length === 0
+@@ -745,10 +755,13 @@
+ 						return h('li', { key: 'v-' + v.version },
+ 							h('div', { className: 'vs-mp-ver-head' },
+ 								h('span', { className: 'vs-mp-ver-num' }, String(v.version)),
+-								v.isLatest ? h('span', { className: 'vs-mp-tag ok' }, '最新') : null,
++								v === window.MarketplaceDetail.latestOf(d) ? h('span', { className: 'vs-mp-tag ok' }, '最新') : null,
+ 								v.size ? h('span', { className: 'vs-mp-ver-size' }, Math.round(Number(v.size) / 1024) + ' KB') : null
+ 							),
+ 							v.changelog ? h('div', { className: 'vs-mp-ver-note' }, String(v.changelog)) : null,
++							h('div', { className: 'vs-mp-ver-note' }, '发布时间：' + window.MarketplaceDetail.dateOf(v.created_at)),
++							v.distribution ? h('div', { className: 'vs-mp-ver-note' }, '发布源：' + String(v.distribution.type || '') + ' · ' + String(v.distribution.name || v.distribution.url || '')) : null,
++							v.sha256 ? h('details', null, h('summary', null, '完整性 SHA-256'), h('code', null, String(v.sha256))) : null,
+ 							perm.canDelete === true
+ 								? h('button', { className: 'vs-mp-link', onClick: function () { props.onDeleteVersion(v.version); } }, '下架此版本')
+ 								: null
+@@ -1037,6 +1050,7 @@
+ 		var _installedKnown = useState(false), installedKnown = _installedKnown[0];
+ 		var _restartReceipts = useState({}), restartReceipts = _restartReceipts[0];
+ 		var loadInstalledMetadata = useCallback(function (pkg, signal) { return action('detail', { kind: pkg.kind, slug: pkg.slug }, { signal: signal }); }, []);
++		var loadPackageFiles = useCallback(function (params, signal) { return action('packageFiles', params, { signal: signal }); }, []);
+ 		var discovery = tab === 'market' && !q && !category && sort === 'recent' && pageRef.current === 1;
+ 		useEffect(function () { return operations.subscribe(function () { operationTick[1](function (n) { return n + 1; }); }); }, [operations]);
+ 		useEffect(function () {
+@@ -1071,16 +1085,22 @@
+ 			if (isFavorite(pkg)) { removeFavorite(id); return; }
+ 			void changePreferences({ type: 'favorite', groupId: favoriteGroup === 'all' ? 'default' : favoriteGroup, item: id, saved: true });
+ 		}
+-		async function refreshInstalled() {
++		async function refreshInstalled(checkUpdates) {
+ 			var token = gates.begin('installed');
+ 			_installedBusy[1](true);
+-			var results = await Promise.all([action('installed', {}, { signal: token.signal }), action('mcpConfig', {}, { signal: token.signal })]);
++			var mcpRequest = action('mcpConfig', {}, { signal: token.signal });
++			var result = await action('installed', { checkUpdates: checkUpdates === true }, { signal: token.signal });
+ 			if (!token.current()) { return; }
+ 			_installedBusy[1](false);
+-			if (results[0].ok) { setInstalledItems(results[0].items || []); _installedKnown[1](true); }
+-			else { setMsg({ kind: 'error', text: '本机清单读取失败，保留上次记录：' + String(results[0].error || '') }); }
+-			if (results[1].ok) { setMcpState(results[1]); mcpDigestRef.current = String(results[1].digest || ''); }
+-			else { setMcpState(null); setMsg({ kind: 'error', text: 'MCP 状态未读取：' + String(results[1].error || '') }); }
++			if (result.ok) {
++				setInstalledItems(result.items || []); _installedKnown[1](true);
++				if (result.updateCheck === 'failed') { setMsg({ kind: 'error', text: '升级检查未完成，本机已安装清单已读取，请稍后重试检查更新。' }); }
++				else if (result.updateCheck === 'checked') { setMsg({ kind: 'ok', text: '升级检查已完成' }); }
++			} else { setMsg({ kind: 'error', text: '本机清单读取失败，保留上次记录：' + String(result.error || '') }); }
++			var mcp = await mcpRequest;
++			if (!token.current()) { return; }
++			if (mcp.ok) { setMcpState(mcp); mcpDigestRef.current = String(mcp.digest || ''); }
++			else { setMcpState(null); setMsg({ kind: 'error', text: 'MCP 状态未读取：' + String(mcp.error || '') }); }
+ 		}
+ 		useEffect(function () { void refreshInstalled(); }, []);
+ 		useEffect(function () { if (tab === 'installed') { void refreshInstalled(); } }, [tab]);
+@@ -1483,7 +1503,7 @@
+ 			if (!pkg || !pkg.slug || pkg.installable === false) { return; }
+ 			var token = gates.begin('preview');
+ 			gates.cancel('detail'); setDetail(null); setMsg(null);
+-			var res = await action('previewInstall', { slug: pkg.slug });
++			var res = await action('previewInstall', { slug: pkg.slug, version: upgrade ? pkg.latestVersion || pkg.version : undefined });
+ 			if (!token.current()) { return; }
+ 			if (!res || res.ok === false) {
+ 				setMsg({ kind: 'error', text: '预览取不到：' + String((res && res.error) || '未知错误') });
+@@ -1583,6 +1603,8 @@
+ 				return;
+ 				}
+ 				var fresh = await action('rollbackList', {});
++				await refreshInstalled();
++				readClient.invalidate(); void currentFetch.current(1, false);
+ 				setRollback({
+ 				items: (fresh && Array.isArray(fresh.items)) ? fresh.items : rollback.items,
+ 				busy: false, error: '',
+@@ -1771,8 +1793,8 @@
+ 				saving: savingPreferences, status: preferenceStatus }) : tab === 'installed'
+ 				? h(window.MarketplaceUI.InstalledManager, { items: shownItems, metadata: catalogMetadata.current, busy: installedBusy,
+ 					servers: mcpServerMap, serversKnown: Boolean(mcpState), operations: operations, PkgIcon: PkgIcon, PkgCover: PkgCover,
+-					loadMetadata: loadInstalledMetadata, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
+-					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onRefresh: refreshInstalled,
++					loadMetadata: loadInstalledMetadata, loadFiles: loadPackageFiles, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
++					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onRefresh: refreshInstalled, onCheckUpdates: function () { void refreshInstalled(true); },
+ 					onPublishLocal: function (it) { void openPublish({ kind: it.kind, localId: it.localId || it.slug, name: textOf(it.name) }); } })
+ 				: h(React.Fragment, null, discovery ? h('div', { className: 'vs-mp-section-head' }, h('h2', null, '浏览全部资源')) : null,
+ 					shownItems.length === 0 ? h('div', { className: 'vs-mp-empty', role: 'status' }, busy ? '正在加载…' : '没有匹配的商品，可调整筛选或刷新。')
+@@ -1783,6 +1805,7 @@
+ 
+ 			// ── 抽屉 ──────────────────────────────────────────────
+ 			detail ? h(DetailDrawer, {
++				loadFiles: loadPackageFiles,
+ 				detail: Object.assign({}, detail, { upgradable: Boolean(upgradeMap[window.MarketplaceState.itemKey(detail)]) }), operations: operations, favorite: isFavorite(detail), onFavorite: toggleFavorite, savingPreferences: savingPreferences,
+ 				onClose: function () { gates.cancel('detail'); setDetail(null); },
+ 				onPublish: function () {
+@@ -1809,7 +1832,9 @@
+ 					void run('deletePackage', { kind: detail.kind, slug: detail.slug }, '已下架').then(function (r) { if (r) { setDetail(null); } });
+ 				},
+ 				onDeleteVersion: function (version) {
+-					void run('deleteVersion', { kind: detail.kind, slug: detail.slug, version: version }, '已下架该版本');
++					void run('deleteVersion', { kind: detail.kind, slug: detail.slug, version: version }, '已下架该版本').then(function (r) {
++						if (r) { void openDetail(detail.slug, detail.kind); }
++					});
+ 				}
+ 			}) : null,
+ 
+diff --git a/dsh-plugins/vssaros-marketplace/lib/client.state.js b/dsh-plugins/vssaros-marketplace/lib/client.state.js
+index 555d7554931..b5dfc63faab 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/client.state.js
++++ b/dsh-plugins/vssaros-marketplace/lib/client.state.js
+@@ -42,6 +42,44 @@
+ 		if (!value || typeof value !== 'object') { return value; }
+ 		var out = {}; Object.keys(value).sort().forEach(function (key) { out[key] = stable(value[key]); }); return out;
+ 	}
++	/** Submit once by request id; reconnect only to read the actual mutation receipt. */
++	async function runOperation(op, params, options) {
++		options = options || {};
++		var fetchImpl = options.fetchImpl || window.fetch.bind(window);
++		var wait = options.wait || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
++		var requestId = options.requestId || window.crypto.randomUUID();
++		var jobId;
++		async function request(url, init) {
++			var controller = new AbortController();
++			var timer = setTimeout(function () { controller.abort(); }, options.requestTimeoutMs || 10000);
++			try {
++				var response = await fetchImpl(url, Object.assign({ credentials: 'same-origin', cache: 'no-store', signal: controller.signal }, init));
++				if (response.status === 401 || response.status === 403) { return { ok: false, error: '商城会话失效或没有访问权限，请重新打开工作台后刷新清单核验；不要重复提交安装' }; }
++				if (!response.ok) { throw new Error('商城通道 HTTP ' + response.status); }
++				return await response.json();
++			} finally { clearTimeout(timer); }
++		}
++		for (var attempt = 0; attempt < 3; attempt++) {
++			try {
++				var accepted = await request('/x/marketplace/api/operations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: op, params: params || {}, requestId: requestId }) });
++				if (!accepted || accepted.ok === false) { return accepted || { ok: false, error: '商城没有有效回执' }; }
++				jobId = accepted.jobId;
++				if (!jobId) { return { ok: false, error: '商城没有返回操作编号，请刷新清单核验' }; }
++				break;
++			} catch (error) { if (attempt < 2) { await wait(750); } }
++		}
++		if (!jobId) { return { ok: false, error: '商城暂时无法返回操作编号，请刷新清单核验；不要重复提交安装' }; }
++		var deadline = Date.now() + (options.timeoutMs || 300000);
++		while (Date.now() < deadline) {
++			await wait(750);
++			try {
++				var status = await request('/x/marketplace/api/operations/' + encodeURIComponent(jobId), { method: 'GET' });
++				if (!status || status.ok === false) { return status || { ok: false, error: '商城没有有效回执' }; }
++				if (!status.pending) { return status.result || { ok: false, error: '商城操作没有有效回执' }; }
++			} catch (error) { /* The same origin may briefly stop accepting connections during HMR. */ }
++		}
++		return { ok: false, error: '商城操作仍未返回结果，请刷新清单核验；不要重复提交安装' };
++	}
+ 	function createReadClient(options) {
+ 		options = options || {};
+ 		var endpoint = options.endpoint || '/x/marketplace/api/action', fetchImpl = options.fetchImpl || window.fetch.bind(window);
+@@ -113,6 +151,7 @@
+ 	window.MarketplaceState = {
+ 		itemKey: itemKey, mergePage: mergePage, createGate: createGate,
+ 		createOperations: createOperations, createReadClient: createReadClient,
++		runOperation: runOperation,
+ 		groupRollbackPoints: groupRollbackPoints, pickRollbackPoint: pickRollbackPoint
+ 	};
+ })();
+diff --git a/dsh-plugins/vssaros-marketplace/lib/client.ui.js b/dsh-plugins/vssaros-marketplace/lib/client.ui.js
+index 9192478b02e..0f1ce92bd87 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/client.ui.js
++++ b/dsh-plugins/vssaros-marketplace/lib/client.ui.js
+@@ -131,7 +131,7 @@
+ 			if (!item || item.isLocal || records[key] || !props.loadMetadata) { return; }
+ 			var active = true, controller = new AbortController();
+ 			void props.loadMetadata(item, controller.signal).then(function (r) {
+-				if (active && r && r.ok && resourceKey(r) === key) { metadata[1](function (old) { var next = Object.assign({}, old); if (Object.keys(next).length >= 30) { delete next[Object.keys(next)[0]]; } next[key] = { name: r.name, icon: r.icon, cover: r.cover, description: r.description }; return next; }); }
++				if (active && r && r.ok && resourceKey(r) === key) { metadata[1](function (old) { var next = Object.assign({}, old); if (Object.keys(next).length >= 30) { delete next[Object.keys(next)[0]]; } next[key] = r; return next; }); }
+ 			});
+ 			return function () { active = false; controller.abort(); };
+ 		}, [key, props.loadMetadata]);
+@@ -149,16 +149,19 @@
+ 		}
+ 		function detailBody(p) {
+ 			var view = enriched(p), s = status(p), full = records[resourceKey(p)] || (props.metadata || {})[resourceKey(p)] || p;
++			var detail = window.MarketplaceDetail;
+ 			if (panel === 'config') { return configBody(p); }
+ 			if (panel === 'version') { return h('div', { className: 'vs-mp-inspector-section' }, h('h3', null, '版本与更新'),
+ 				h('div', { className: 'vs-mp-version-compare' }, fact('本机版本', p.installedVersion || p.version), h(Icon, { name: 'arrow' }), fact('商城更新版本', p.latestVersion || '尚未检出新版本')),
+ 				h('p', { className: 'vs-mp-muted' }, '未检出更新不等于兼容性验证通过。未知状态不宣称已是最新。'),
+ 				h('ol', { className: 'vs-mp-upgrade-steps' }, ['查看变更与依赖', '安装预览与明确确认', '验证落盘与实际生效'].map(function (text, i) { return h('li', { key: text }, h('span', null, i + 1), text); })),
++					Array.isArray(full.versions) ? h('ul', { className: 'vs-mp-detail-version-list' }, full.versions.map(function (version) { return h('li', { key: version.version }, h('strong', null, 'v' + version.version + (version.isLatest || version.version === full.version ? ' · 最新' : '')), h('p', null, version.changelog || '未提供更新说明'), detail ? h('small', null, detail.dateOf(version.created_at) + ' · ' + detail.sizeOf(version.size)) : null); })) : null,
+ 				btn('查看版本记录', function () { props.onDetail(p.slug, p.kind); })); }
+ 			return h('div', { className: 'vs-mp-inspector-section' }, h('div', { className: 'vs-mp-resource-facts' }, fact('资源类型', resourceLabels[p.kind] || p.kind), fact('来源', p.isLocal ? '本机未发布' : '商城安装记录'), fact('本机版本', p.installedVersion || p.version), fact('运行状态', '未验证')),
+ 				h('div', { className: 'vs-mp-inspector-callout' }, h('strong', null, s.name), h('p', null, s.note)),
+ 				h('h3', null, '资源介绍'), h('p', { className: 'vs-mp-inventory-description' }, full.description || p.description || '未提供介绍，可查看完整资源详情。'),
+ 				view.cover && props.PkgCover ? h('div', { className: 'vs-mp-inspector-preview' }, h('small', null, '商城原始缩略图'), h(props.PkgCover, { pkg: view })) : null,
++				detail && records[resourceKey(p)] ? h(React.Fragment, null, h(detail.Metadata, { pkg: full }), h(detail.Body, { pkg: full }), h(detail.Files, { pkg: full, loadFiles: props.loadFiles })) : null,
+ 				btn('查看完整商品与原图', function () { props.onDetail(p.slug, p.kind); }, { className: 'vs-mp-link' }));
+ 		}
+ 		function actions(p) {
+@@ -173,7 +176,7 @@
+ 		}
+ 		return h('section', { className: 'vs-mp-inventory', 'data-installed-manager': true },
+ 			h('div', { className: 'vs-mp-inventory-heading' }, h('div', null, h('div', { className: 'vs-mp-eyebrow' }, 'LOCAL RESOURCES / 管理，不是推荐'), h('h2', null, '已安装资源'), h('p', null, '资源去向、版本与下一步操作，在一处看清。')),
+-				h('div', { className: 'vs-mp-tools' }, btn('检查更新', props.onRefresh, { disabled: props.busy }), btn('刷新清单', props.onRefresh, { disabled: props.busy }))),
++				h('div', { className: 'vs-mp-tools' }, btn('检查更新', props.onCheckUpdates || props.onRefresh, { disabled: props.busy }), btn('刷新清单', props.onRefresh, { disabled: props.busy }))),
+ 			h('div', { className: 'vs-mp-inventory-controls' }, h('nav', { className: 'vs-mp-inventory-filters', 'aria-label': '安装资源状态筛选' }, [['all', '全部资源'], ['update', '可升级'], ['attention', '待处理'], ['local', '本机未发布'], ['disabled', '已停用']].map(function (entry) {
+ 				return btn(entry[1] + ' · ' + sources.filter(function (p) { return match(p, entry[0]); }).length, function () { filtering[1](entry[0]); setOpen(false); }, { key: entry[0], 'aria-pressed': filter === entry[0], 'data-installed-filter': entry[0] });
+ 			})), h('label', { className: 'vs-mp-inventory-sort' }, '排序 ', h('select', { className: 'vs-mp-input', value: order, 'aria-label': '安装资源排序', onChange: function (e) { ordering[1](e.target.value); } }, [['attention', '待处理优先'], ['name', '名称'], ['type', '资源类型']].map(function (entry) { return h('option', { key: entry[0], value: entry[0] }, entry[1]); })))),
+diff --git a/dsh-plugins/vssaros-marketplace/lib/dispatch.js b/dsh-plugins/vssaros-marketplace/lib/dispatch.js
+index e4184b5db69..50301e7bcf6 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/dispatch.js
++++ b/dsh-plugins/vssaros-marketplace/lib/dispatch.js
+@@ -25,7 +25,7 @@ import { PUBLISHABLE_KINDS } from './publisher.js';
+ // ★ 2026-11-10（P0 安全与信任）：`previewInstall` = 安装前把包内容摊开给人看、
+ //   `safeModePlan` = 列出可安全停用的第三方插件；两者都不写盘、不改商城 ⇒ 只读 ✓
+ // ★ 2026-11-10：mcpConfig = 读整份 mcp.json（弹层数据 + 2s digest 轮询），只读 ✓
+-export const LOCAL_READ_OPS = new Set(['list', 'detail', 'installed', 'publishables', 'reviewList', 'inspectGithub', 'preflightPublish', 'listSkillHub', 'previewInstall', 'safeModePlan', 'mcpConfig', 'rollbackList']);
++export const LOCAL_READ_OPS = new Set(['list', 'detail', 'packageFiles', 'installed', 'publishables', 'reviewList', 'inspectGithub', 'preflightPublish', 'listSkillHub', 'previewInstall', 'safeModePlan', 'mcpConfig', 'rollbackList']);
+ 
+ // ★ 2026-11-10 P2：离线便携包。导出/预览不写盘 ⇒ 只读；导入落盘 ⇒ 必须算写操作
+ //   （不能塞进 LOCAL_READ_OPS，否则会绕过 P0 的「写操作要确认」链）。
+diff --git a/dsh-plugins/vssaros-marketplace/lib/index.js b/dsh-plugins/vssaros-marketplace/lib/index.js
+index f2f24248ca5..8069746cf20 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/index.js
++++ b/dsh-plugins/vssaros-marketplace/lib/index.js
+@@ -47,6 +47,7 @@ import { exportPortable, importPortable, previewPortable } from './portable.js';
+ import { listPublishables, deriveVersion } from './localResources.js';
+ import { bindFoundation } from './foundationRef.js';
+ import { readPreferences, updatePreferences } from './preferences.js';
++import { operationStatus, startOperation } from './operationJobs.js';
+ // ★ 2026-10-23（用户「都转移到 dsh 侧实现」）：mcp 装完要注册进 `<数据根>/mcp.json`
+ import { checkMcpConfigOsv, readMcpJson, readMcpPackageConfig, registerMcpServer, removeMcpCompletely, setMcpEnabled, mcpJsonPath, writeMcpJson } from './mcpInstall.js';
+ // ★ 2026-10-27（用户：贴 GitHub 链接自动填写并发布）
+@@ -357,6 +358,10 @@ export async function apply(ctx, config) {
+ 	}
+ 
+ 	async function runLocal(op, params) {
++		if (op === 'packageFiles') {
++			const result = await market().packageFiles(String(params.slug ?? ''), String(params.version ?? ''), typeof params.file === 'string' ? params.file : undefined);
++			return typeof result === 'string' ? { ok: true, content: result } : { ok: true, files: Array.isArray(result?.files) ? result.files : [] };
++		}
+ 		if (op === 'publishables') { return listLocalPublishables(); }
+ 		// ★ 2026-11-10 P2：便携包导出/预览（只读；base64 走 JSON 通道，不新增路由）
+ 		if (op === 'exportPortable' || op === 'previewPortable') {
+@@ -437,8 +442,9 @@ export async function apply(ctx, config) {
+ 			const pkg = await market().detail(slug);
+ 			const versions = Array.isArray(pkg?.versions) ? pkg.versions : [];
+ 			const wanted = String(params.version ?? '').trim();
++			const latest = String(pkg.latest_version ?? pkg.latestVersion ?? '');
+ 			const row = wanted ? versions.find(v => v.version === wanted)
+-				: versions.find(v => v.is_latest === true) ?? versions[0];
++				: versions.find(v => v.version === latest) ?? versions.find(v => v.is_latest === true) ?? versions[0];
+ 			if (!row) { throw new Error(`「${slug}」没有可用版本`); }
+ 			const kind = String(pkg.kind ?? '');
+ 			const dist = row.manifest?.distribution ?? null;
+@@ -579,7 +585,7 @@ export async function apply(ctx, config) {
+ 				return { ok: true, ...local };
+ 			}
+ 		}
+-		// installed：本地台账 + **落地物核对** + 升级检查（全是 dsh 侧自己的 HTTP ✓）
++		// 本机清单不等待远端；用户点“检查更新”时才请求商城，离线也能管理已安装资源。
+ 		//
+ 		// ★ 2026-10-29：台账只增不减 ⇒ 落地物已消失的条目**不再列出**
+ 		//   （真机实测：台账 143 条、磁盘只剩 21 个 ⇒ 页签里一堆幽灵条目，
+@@ -617,11 +623,14 @@ export async function apply(ctx, config) {
+ 		}
+ 		if (alive.length === 0 && locals.length === 0) { return { ok: true, total: 0, items: [] }; }
+ 		let updatable = new Map();
+-		if (alive.length) {
++		let updateCheck = 'skipped';
++		if (alive.length && params.checkUpdates === true) {
+ 			try {
+ 				const updates = await market().checkUpgrades(alive.map(e => ({ kind: e.kind, storeId: e.storeId, version: e.version })));
+ 				updatable = new Map(updates.map(u => [`${u.kind}:${u.storeId}`, String(u.latest ?? '')]));
++				updateCheck = 'checked';
+ 			} catch (e) {
++				updateCheck = 'failed';
+ 				// 升级检查失败**不阻断**已安装列表（列表本身仍有用 ✓）
+ 				console.warn(`[marketplace] installed: 升级检查失败（不影响列表）：${String(e?.message ?? e)}`);
+ 			}
+@@ -634,7 +643,7 @@ export async function apply(ctx, config) {
+ 		//   分类时已安装折叠组仍混着别的 kind）。折叠组与页签共用这份 items。
+ 		const wantedKind = String(params?.kind || '').trim();
+ 		const items = wantedKind ? allItems.filter(it => it.kind === wantedKind) : allItems;
+-		return { ok: true, total: items.length, items };
++		return { ok: true, total: items.length, items, updateCheck };
+ 	}
+ 
+ 	/**
+@@ -815,9 +824,10 @@ export async function apply(ctx, config) {
+ 		const detailPkg = await market().detail(slug);
+ 		const versions = Array.isArray(detailPkg?.versions) ? detailPkg.versions : [];
+ 		const wanted = String(params.version ?? '').trim();
++		const latest = String(detailPkg.latest_version ?? detailPkg.latestVersion ?? '');
+ 		const versionRow = wanted
+ 			? versions.find(v => v.version === wanted)
+-			: versions.find(v => v.is_latest === true) ?? versions[0];
++			: versions.find(v => v.version === latest) ?? versions.find(v => v.is_latest === true) ?? versions[0];
+ 		if (!versionRow) {
+ 			throw new Error(`「${slug}」没有可用版本${wanted ? `（找不到 ${wanted}）` : ''}`);
+ 		}
+@@ -947,14 +957,15 @@ export async function apply(ctx, config) {
+ 	function mgmtErrorText(e) {
+ 		if (e === null || e === undefined) { return '商城没返回原因'; }
+ 		if (typeof e === 'string') { return e; }
+-		return String(e.message ?? e.code ?? e.name ?? JSON.stringify(e));
++		if (e.code === 'stop-profile') { return '此插件正在运行，当前 Host 未启用热重载。请先停止使用该 profile 的 Host，再通过插件管理器卸载。'; }
++		return String(e.diagnostic ?? e.message ?? e.code ?? e.name ?? JSON.stringify(e));
+ 	}
+ 
+ 	/** 版本级 / 包级 distribution（与 IDE 的 distributionOfVersion 同口径）。 */
+ 	function distributionOf(detail, version) {
+ 		const versions = Array.isArray(detail?.versions) ? detail.versions : [];
+ 		const hit = versions.find(v => String(v?.version) === version);
+-		return (hit && (hit.distribution || hit.manifest?.distribution)) || detail?.distribution || null;
++		return (hit && (hit.manifest?.distribution || hit.distribution)) || detail?.distribution || null;
+ 	}
+ 
+ 	/**
+@@ -1123,9 +1134,26 @@ export async function apply(ctx, config) {
+ 		const dist = distributionOf(detail, version);
+ 		const built = await specForDistribution(dist, slug, version);
+ 		if (built.error) { return { ok: false, error: built.error }; }
+-		const r = await pm.installBundle(built.spec, { enabled: true });
++		let r;
++		let restore;
++		if (op === 'upgrade') {
++			const current = (await readInstalled(root)).find(entry => entry.kind === kind && entry.storeId === slug);
++			if (!current?.packageName || current.packageName !== built.name) { throw new Error('升级不能更换已安装插件包名'); }
++			if (typeof pm.updateBundle !== 'function') { return { ok: false, error: '当前插件管理器不支持升级，请更新 Host 后重试' }; }
++			const update = await pm.updateBundle(current.packageName, version, dist.type === 'github-source' ? { spec: built.spec } : undefined);
++			r = update?.result;
++			restore = update?.restore;
++		} else {
++			r = await pm.installBundle(built.spec, { enabled: true });
++		}
+ 		if (!r || r.error || r.ok === false || !['applied', 'restart-required'].includes(r.application)) {
+-			return { ok: false, error: r?.error ? mgmtErrorText(r.error) : '插件管理器未确认安装', application: r?.application ?? 'failed' };
++			let error = r?.error ? mgmtErrorText(r.error) : '插件管理器未确认安装';
++			if (restore) {
++				error += ['applied', 'restart-required'].includes(restore.application) && !restore.error
++					? '；原版本已重新安装，请重启 Host 后核验运行状态。'
++					: '；恢复原版本也失败：' + mgmtErrorText(restore.error) + '。请通过插件管理器修复并重启 Host。';
++			}
++			return { ok: false, error, application: r?.application ?? 'failed', ...(restore ? { restoreApplication: restore.application ?? 'failed' } : {}) };
+ 		}
+ 		await upsertInstalled(root, { kind, storeId: slug, version, packageName: built.name || '' });
+ 		return {
+@@ -1170,9 +1198,12 @@ export async function apply(ctx, config) {
+ 		}
+ 		// 插件 / 工作台：先试 dsh 侧（pluginManager）；它说做不了（null）再退回 IDE
+ 		if (target === 'local-plugin') {
+-			const local = await runLocalPlugin(op, params);
+-			if (local) { return local; }
+-			return callIde(op, params);
++			installedSnapshot = undefined;
++			try {
++				const local = await runLocalPlugin(op, params);
++				if (local) { return local; }
++				return await callIde(op, params);
++			} finally { installedSnapshot = undefined; }
+ 		}
+ 		if (target === 'local-publish') { return runLocalPublish(op, params); }
+ 		// local-http：编辑元数据 / 管理员审核（纯 HTTP，服务端判权）
+@@ -1185,6 +1216,7 @@ export async function apply(ctx, config) {
+ 					...(typeof params.description === 'string' ? { description: params.description } : {}),
+ 					...(typeof params.category === 'string' ? { category: params.category } : {}),
+ 					...(typeof params.icon === 'string' ? { icon: params.icon } : {}),
++					...(typeof params.cover === 'string' ? { cover: params.cover } : {}),
+ 					...(typeof params.visibility === 'string' ? { visibility: params.visibility } : {}),
+ 					...(Array.isArray(params.tags) ? { tags: params.tags } : {}),
+ 				},
+@@ -1448,6 +1480,7 @@ export async function apply(ctx, config) {
+ <script src="${ROUTE_PREFIX}/vendor/react.js"></script>
+ <script src="${ROUTE_PREFIX}/vendor/react-dom.js"></script>
+ <script src="${ROUTE_PREFIX}/client.state.js"></script>
++<script src="${ROUTE_PREFIX}/client.detail.js"></script>
+ <script src="${ROUTE_PREFIX}/client.ui.js"></script>
+ <script src="${ROUTE_PREFIX}/client.js"></script>
+ </body>
+@@ -1573,6 +1606,28 @@ export async function apply(ctx, config) {
+ 				res.end(JSON.stringify(body));
+ 			};
+ 			try {
++				if (req.method === 'GET' && url.pathname.startsWith(`${ROUTE_PREFIX}/api/operations/`)) {
++					json(200, operationStatus(state.dataRoot, url.pathname.slice(`${ROUTE_PREFIX}/api/operations/`.length)));
++					return;
++				}
++				if (req.method === 'POST' && url.pathname === `${ROUTE_PREFIX}/api/operations`) {
++					const parsed = JSON.parse(await readBody(req, 12 * 1024 * 1024));
++					const op = String(parsed.op ?? '');
++					const params = parsed.params ?? {};
++					if (!['install', 'upgrade', 'uninstall', 'setPluginEnabled'].includes(op)) {
++						json(200, { ok: false, error: '此动作不支持后台执行' });
++						return;
++					}
++					const task = startOperation(state.dataRoot, String(parsed.requestId ?? ''), op, params, async () => {
++						const target = resolveOp(op, params);
++						return withChangeReceipt(target === 'ide' ? await callIde(op, params) : await runLocalByTarget(target, op, params), op);
++					});
++					// Commit the acknowledgement before a plugin mutation can dispose the web server.
++					if (typeof res.once === 'function') { res.once('finish', () => setImmediate(task.run)); }
++					else { setImmediate(task.run); }
++					json(202, { ok: true, jobId: task.job.id });
++					return;
++				}
+ 				// ── 页面外壳 ────────────────────────────────────
+ 				if (req.method === 'GET' && (url.pathname === ROUTE_PREFIX || url.pathname === `${ROUTE_PREFIX}/`)) {
+ 					res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+@@ -1593,9 +1648,9 @@ export async function apply(ctx, config) {
+ 				// ── 客户端 chunk（页面自己加载）────────────────────
+ 				// ⚠ 必须 `no-store`：没有缓存头时浏览器会按启发式缓存 ⇒ 改了 client.js
+ 				//   页面却还是旧的（"我改的没生效"的头号伪故障，与 vendor 的 immutable 相反）✗
+-				if (req.method === 'GET' && ['client.state.js', 'client.ui.js'].some(file => url.pathname === `${ROUTE_PREFIX}/${file}`)) {
++				if (req.method === 'GET' && ['client.state.js', 'client.ui.js', 'client.detail.js'].some(file => url.pathname === `${ROUTE_PREFIX}/${file}`)) {
+ 					const { readFile } = await import('node:fs/promises');
+-					const file = url.pathname.endsWith('/client.state.js') ? 'client.state.js' : 'client.ui.js';
++					const file = url.pathname.slice(ROUTE_PREFIX.length + 1);
+ 					res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+ 					res.end(await readFile(new URL(file, import.meta.url), 'utf8'));
+ 					return;
+diff --git a/dsh-plugins/vssaros-marketplace/lib/marketClient.js b/dsh-plugins/vssaros-marketplace/lib/marketClient.js
+index 8357e6f17ac..d7449cd67bc 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/marketClient.js
++++ b/dsh-plugins/vssaros-marketplace/lib/marketClient.js
+@@ -296,7 +296,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 	 * @param {string} urlPath 以 `/` 开头、不含 `/api/v1`
+ 	 * @param {object} [body]
+ 	 */
+-	async function request(method, urlPath, body) {
++	async function request(method, urlPath, body, opts = {}) {
+ 		const once = async (token) => {
+ 			const headers = {};
+ 			if (body !== undefined) { headers['content-type'] = 'application/json'; }
+@@ -304,6 +304,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 			return fetchImpl(`${apiBase()}${urlPath}`, {
+ 				method,
+ 				headers,
++				...(opts.signal ? { signal: opts.signal } : {}),
+ 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+ 			});
+ 		};
+@@ -321,6 +322,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 		if (!resp.ok) {
+ 			throw new Error(describeMarketError(resp.status, text));
+ 		}
++		if (opts.responseText) { return text; }
+ 		if (!text) { return undefined; }
+ 		try { return JSON.parse(text); } catch { return undefined; }
+ 	}
+@@ -418,6 +420,17 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 		return request('GET', `/packages/${encodeURIComponent(slug)}`);
+ 	}
+ 
++	/** Read the server's authenticated file preview without downloading or installing the archive. */
++	async function packageFiles(slug, version, file) {
++		if (!slug || !version) { throw new Error('包内容预览需要商品标识和版本'); }
++		const base = `/packages/${encodeURIComponent(slug)}/versions/${encodeURIComponent(version)}/files`;
++		if (typeof file === 'string') {
++			if (!file || file.length > 2048 || file.includes('\0') || file.split(/[\\/]/).includes('..') || /^[\\/]|^[a-z]:/i.test(file)) { throw new Error('包内文件路径无效'); }
++			return request('GET', `${base}/content?path=${encodeURIComponent(file)}`, undefined, { responseText: true });
++		}
++		return request('GET', base);
++	}
++
+ 	/**
+ 	 * 编辑包元数据（作者或管理员；服务端 `assertAuthor` 判权）。
+ 	 *
+@@ -448,7 +461,16 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 	 */
+ 	async function reviewList() {
+ 		const res = await request('GET', '/admin/review');
+-		return { items: Array.isArray(res?.items) ? res.items : [], total: Number(res?.total) || 0 };
++		const items = Array.isArray(res?.items) ? res.items : [];
++		// Older admin endpoints omit permissions. Read the detail endpoint's server decision instead of inferring rights.
++		for (let offset = 0; offset < items.length; offset += 8) {
++			await Promise.all(items.slice(offset, offset + 8).map(async item => {
++				if (item.permissions || !item.slug) { return; }
++				const pkg = await detail(item.slug);
++				item.permissions = pkg?.permissions ?? null;
++			}));
++		}
++		return { items, total: Number(res?.total) || 0 };
+ 	}
+ 
+ 	/** 管理员：改包状态（`active` 通过 / `removed` 拒绝下架 / `pending_review` 打回）。 */
+@@ -467,10 +489,20 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 	}
+ 
+ 	/** 升级检查（批量）。 */
+-	async function checkUpgrades(items) {
++	async function checkUpgrades(items, { timeoutMs = 8000 } = {}) {
+ 		if (!Array.isArray(items) || items.length === 0) { return []; }
+-		const res = await request('POST', '/upgrade/check', { items });
+-		return Array.isArray(res?.updates) ? res.updates : [];
++		const controller = new AbortController();
++		let timer;
++		const expired = new Promise((_, reject) => {
++			timer = setTimeout(() => {
++				controller.abort();
++				reject(new Error('升级检查超时，本机清单仍可使用'));
++			}, timeoutMs);
++		});
++		try {
++			const res = await Promise.race([request('POST', '/upgrade/check', { items }, { signal: controller.signal }), expired]);
++			return Array.isArray(res?.updates) ? res.updates : [];
++		} finally { clearTimeout(timer); }
+ 	}
+ 
+ 	/**
+@@ -483,7 +515,7 @@ export function createMarketClient({ credentials, config, log = () => { }, fetch
+ 	}
+ 
+ 	return {
+-		login, request, download, upload, list, detail, checkUpgrades,
++		login, request, download, upload, list, detail, packageFiles, checkUpgrades,
+ 		reviewList, reviewSetStatus, reviewSetFeatured, updatePackage,
+ 		tofTicketSources,
+ 		endpoint: root, tofTicket,
+diff --git a/dsh-plugins/vssaros-marketplace/lib/page.css b/dsh-plugins/vssaros-marketplace/lib/page.css
+index 099ade79dcb..6a9fd704854 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/page.css
++++ b/dsh-plugins/vssaros-marketplace/lib/page.css
+@@ -293,6 +293,26 @@ body {
+ }
+ .vs-mp-drawer-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+ .vs-mp-drawer-versions h4 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; }
++.vs-mp-detail-section { margin-top: 22px; min-width: 0; }
++.vs-mp-detail-section h3 { margin: 0 0 12px; font-size: 15px; }
++.vs-mp-detail-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 0 0 12px; }
++.vs-mp-detail-facts dt { color: var(--vs-mp-fg-dim); font-size: 12px; margin-bottom: 4px; }
++.vs-mp-detail-facts dd { margin: 0; overflow-wrap: anywhere; }
++.vs-mp-detail-body { line-height: 1.75; overflow-wrap: anywhere; }
++.vs-mp-detail-body h1, .vs-mp-detail-body h2 { font-size: 20px; line-height: 1.4; margin: 18px 0 10px; }
++.vs-mp-detail-body h3, .vs-mp-detail-body h4 { margin: 16px 0 8px; }
++.vs-mp-detail-body img { max-width: 100%; height: auto; }
++.vs-mp-detail-body table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
++.vs-mp-detail-body th, .vs-mp-detail-body td { border: 1px solid var(--vs-mp-border); padding: 6px 10px; }
++.vs-mp-detail-body blockquote { border-left: 3px solid var(--vs-mp-border); padding-left: 12px; margin-left: 0; }
++.vs-mp-detail-body pre, .vs-mp-detail-files pre { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--vs-mp-panel); border: 1px solid var(--vs-mp-border); border-radius: 6px; }
++.vs-mp-detail-source { font-size: 12px; color: var(--vs-mp-fg-dim); }
++.vs-mp-detail-files select { max-width: 100%; width: 100%; margin-top: 6px; }
++.vs-mp-inventory-inspector .vs-mp-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++.vs-mp-detail-version-list { list-style: none; padding: 0; }
++.vs-mp-detail-version-list li { padding: 12px 0; border-bottom: 1px solid var(--vs-mp-border); }
++.vs-mp-detail-version-list p { white-space: pre-wrap; }
++@media (max-width: 640px) { .vs-mp-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+ .vs-mp-drawer-versions ul { list-style: none; margin: 0; padding: 0; }
+ .vs-mp-drawer-versions li { padding: 9px 0; border-bottom: 1px solid var(--vs-mp-border); }
+ .vs-mp-ver-head { display: flex; align-items: center; gap: 8px; }
+@@ -698,6 +718,12 @@ body {
+ @container (max-width: 760px) { .vs-mp-inventory-workspace { grid-template-columns: minmax(0,1fr); } .vs-mp-inventory-inspector { display: none; position: static; } .vs-mp-inventory-workspace[data-open=true] .vs-mp-inventory-list-panel { display: none; } .vs-mp-inventory-workspace[data-open=true] .vs-mp-inventory-inspector { display: flex; } .vs-mp-inventory-back { display: inline-flex; } .vs-mp-inventory-row-desc { display: block; } .vs-mp-inspector-section { min-height: 0; } }
+ @container (max-width: 420px) { .vs-mp-inventory-row-desc, .vs-mp-inventory-chevron { display: none; } .vs-mp-inventory-filters .vs-mp-btn { font-size: 11px; padding: 5px 8px; } .vs-mp-inventory-sort { width: 100%; justify-content: flex-end; } .vs-mp-inventory-row { gap: 8px; } .vs-mp-inventory-state { max-width: 85px; } }
+ .sk-act { opacity: 1; }
++/* Bottom workbench panels can be shorter than the inventory header. Keep rows and actions scrollable. */
++@media (max-height: 640px) {
++	.vs-mp-wrap[data-view=installed] { height: auto; }
++	.vs-mp-wrap[data-view=installed] #vs-mp-main > .vs-mp-inventory { flex: 0 0 auto; }
++	.vs-mp-inventory-workspace { flex: 0 0 auto; height: 540px; max-height: none; }
++}
+ .sk-list { grid-template-columns: repeat(auto-fill,minmax(min(100%,300px),1fr)); }
+ .vs-mp-overlay { position: fixed; inset: 0; z-index: 60; background: var(--vs-mp-mask); display: flex; justify-content: flex-end; }
+ .vs-mp-overlay.wide { align-items: center; justify-content: center; padding: 16px; }
+diff --git a/dsh-plugins/vssaros-marketplace/lib/shape.js b/dsh-plugins/vssaros-marketplace/lib/shape.js
+index 76c668599e3..91d4f90df70 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/shape.js
++++ b/dsh-plugins/vssaros-marketplace/lib/shape.js
+@@ -65,7 +65,7 @@ function baseOf(pkg) {
+ 		tags: Array.isArray(p.tags) ? p.tags.map(textOf).filter(Boolean) : [],
+ 		status: p.status ?? 'active',
+ 		distributionType: p.distribution_type ?? 'bundle',
+-		distribution: p.distribution_meta ?? null,
++		distribution: p.distribution ?? p.distribution_meta ?? null,
+ 		permissions: p.permissions ?? null,
+ 		// ★ 2026-11-09：Bot 组合包的组件摘要。列表侧由服务端冗余 `bot`（或 `manifest.bot`），
+ 		//   详情侧还能从 versions[].manifest.bot 读到；两者同源，避免「列表没有、详情有」。
+@@ -126,6 +126,10 @@ export function toPackageDetail(pkg, opts = {}) {
+ 		// 编辑表单要回显 ⇒ 必须带
+ 		visibility: p.visibility ?? 'public',
+ 		featured: p.featured === true,
++		detail_md: textOf(p.detail_md),
++		detail_source: textOf(p.detail_source),
++		detail_fetched_at: p.detail_fetched_at ?? null,
++		source: textOf(p.source),
+ 		versions: (Array.isArray(p.versions) ? p.versions : []).map(v => ({
+ 			id: v.id,
+ 			version: v.version,
+@@ -133,6 +137,8 @@ export function toPackageDetail(pkg, opts = {}) {
+ 			sha256: v.sha256 ?? '',
+ 			size: v.asset_size ?? 0,
+ 			isLatest: v.is_latest === true,
++			created_at: v.created_at ?? null,
++			distribution: v.manifest?.distribution ?? v.distribution ?? null,
+ 			manifest: v.manifest ?? null,
+ 		})),
+ 	};
+@@ -154,8 +160,10 @@ export function toInstalledItem(entry, latest = '') {
+ 		kind: entry.kind,
+ 		slug: entry.storeId,
+ 		// ★ 2026-11-10：本地知识库用 `知识库列表/<文件夹>` 的真实名字，不再拿容器 id
+-		//   （`ext-f0e1fcee`）当显示名。台账商品没有 displayName ⇒ 仍按旧行为用 storeId。
+-		name: entry.displayName || entry.storeId,
++		//   （`ext-f0e1fcee`）当显示名。插件优先展示实际包名，最后回退商城标识。
++		name: entry.displayName || entry.packageName || entry.storeId,
++		...(entry.packageName ? { packageName: entry.packageName } : {}),
++		...(entry.format ? { format: entry.format } : {}),
+ 		version: entry.version,
+ 		// ★ 2026-10-29：已安装页签的卡片也必须带 `installedVersion`
+ 		//   —— 否则卡片按"没装"渲染，会出现「已安装列表里的商品显示『安装』按钮」✗
+diff --git a/dsh-plugins/vssaros-marketplace/lib/upgradeBackup.js b/dsh-plugins/vssaros-marketplace/lib/upgradeBackup.js
+index c21f153c15f..673462c8bcd 100644
+--- a/dsh-plugins/vssaros-marketplace/lib/upgradeBackup.js
++++ b/dsh-plugins/vssaros-marketplace/lib/upgradeBackup.js
+@@ -1,10 +1,11 @@
+ // @vssaros/dsh-marketplace — 升级备份点：列举 / 计划 / 恢复（★ 2026-11-23）
+ //
+ // 背景：`installers.js::backupBeforeUpgrade` 升级前会把旧目录复制到
+-//   `<数据根>/.upgrade-backup/<id>-<ts>/`（`ts` = ISO 时间把 `:` / `.` 换成 `-`），
++//   `<资源根>/.upgrade-backup/<id>-<ts>/`（`ts` = ISO 时间把 `:` / `.` 换成 `-`），
+ //   但**一直没有「列出来 / 恢复」的入口** ⇒ 备份只能靠人工翻目录，等于没有回滚能力 ✗。
+ //
+ // 本模块是这条链路的**单一真源**（纯判据 + IO，零网络、零 IDE 依赖）：
++//   · 按资源类型扫描安装器真实备份目录，兼容旧数据根备份；
+ //   · 只认能解析出 `<id>-<ts>` 的目录，别的（含本次回滚留下的 pre-restore）一律跳过；
+ //   · 恢复时先把**当前**版本原子挪到备份区，再把备份**复制**回目标（备份点保留 ⇒ 可重复回滚）；
+ //   · 中途失败要把当前版本放回去，绝不留下半个目录；
+@@ -14,7 +15,8 @@
+ 
+ import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+ import { join } from 'node:path';
+-import { assertSafeStoreId, targetRootOf } from './installers.js';
++import { assertSafeStoreId, installedVersionOf, targetRootOf } from './installers.js';
++import { readInstalled, upsertInstalled } from './installedLedger.js';
+ 
+ export const BACKUP_DIR = '.upgrade-backup';
+ 
+@@ -40,19 +42,26 @@ export function parseBackupDirName(name) {
+  * **不是错误**（面板显示「暂无可回滚版本」即可）。
+  */
+ export async function listRollbackPoints({ dataRoot, kind = '', storeId = '' } = {}) {
+-	const root = join(String(dataRoot ?? ''), BACKUP_DIR);
+-	let entries = [];
+-	try { entries = await readdir(root, { withFileTypes: true }); } catch { return []; }
++	const requested = String(kind ?? '');
++	const kinds = ['skill', 'agent', 'mcp', 'knowledge'];
++	if (requested && !kinds.includes(requested)) { return []; }
++	const roots = [{ root: join(String(dataRoot ?? ''), BACKUP_DIR), kind: requested }];
++	for (const resourceKind of requested ? [requested] : kinds) {
++		roots.push({ root: join(targetRootOf(String(dataRoot ?? ''), resourceKind), BACKUP_DIR), kind: resourceKind });
++	}
+ 	const out = [];
+-	for (const ent of entries) {
+-		if (!ent.isDirectory()) { continue; }
+-		const parsed = parseBackupDirName(ent.name);
+-		if (!parsed) { continue; }
+-		if (storeId && parsed.id !== String(storeId)) { continue; }
+-		const dir = join(root, ent.name);
+-		let createdAt = parsed.ts;
+-		try { createdAt = new Date((await stat(dir)).mtimeMs).toISOString(); } catch { /* 用目录名里的时间戳兜底 */ }
+-		out.push({ id: parsed.id, ts: parsed.ts, kind: String(kind ?? ''), createdAt, name: ent.name, dir });
++	for (const location of roots) {
++		let entries;
++		try { entries = await readdir(location.root, { withFileTypes: true }); } catch { continue; }
++		for (const ent of entries) {
++			if (!ent.isDirectory()) { continue; }
++			const parsed = parseBackupDirName(ent.name);
++			if (!parsed || (storeId && parsed.id !== String(storeId))) { continue; }
++			const dir = join(location.root, ent.name);
++			let createdAt = parsed.ts;
++			try { createdAt = new Date((await stat(dir)).mtimeMs).toISOString(); } catch { /* 用目录名里的时间戳兜底 */ }
++			out.push({ id: parsed.id, ts: parsed.ts, kind: location.kind, createdAt, name: ent.name, dir });
++		}
+ 	}
+ 	out.sort((a, b) => b.ts.localeCompare(a.ts) || b.name.localeCompare(a.name));
+ 	return out;
+@@ -83,7 +92,7 @@ export async function restoreRollbackPoint({ dataRoot, kind, storeId, ts } = {})
+ 	catch (e) { return { ok: false, error: String(e?.message ?? e) }; }
+ 	if (!plan.ok) { return { ok: false, error: plan.reason }; }
+ 
+-	const backupRoot = join(String(dataRoot), BACKUP_DIR);
++	const backupRoot = join(targetRootOf(String(dataRoot), plan.kind), BACKUP_DIR);
+ 	await mkdir(backupRoot, { recursive: true });
+ 	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+ 	const savedCurrent = join(backupRoot, `${plan.id}-${stamp}-pre-restore`);
+@@ -96,6 +105,9 @@ export async function restoreRollbackPoint({ dataRoot, kind, storeId, ts } = {})
+ 	}
+ 	try {
+ 		await cp(plan.backupDir, plan.targetDir, { recursive: true });
++		const entry = (await readInstalled(dataRoot, { strict: true })).find(row => row.kind === plan.kind && row.storeId === plan.id);
++		const version = await installedVersionOf({ dataRoot, kind: plan.kind, storeId: plan.id });
++		if (entry && version) { await upsertInstalled(dataRoot, { ...entry, version }); }
+ 		return { ok: true, id: plan.id, kind: plan.kind, ts: plan.ts, restoredFrom: plan.ts, currentSavedTo: moved };
+ 	} catch (e) {
+ 		try { await rm(plan.targetDir, { recursive: true, force: true }); } catch { /* 本来就没写进去 */ }
+diff --git a/dsh-plugins/vssaros-marketplace/package.json b/dsh-plugins/vssaros-marketplace/package.json
+index a1767c648fb..918cd2cc36c 100644
+--- a/dsh-plugins/vssaros-marketplace/package.json
++++ b/dsh-plugins/vssaros-marketplace/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@vssaros/dsh-marketplace",
+-  "version": "0.3.36",
++  "version": "0.3.37",
+   "description": "VsSaros marketplace: real resource discovery, grouped favorites, native and local decorative themes, installation, upgrade, publishing and review in the dsh Host.",
+   "private": true,
+   "type": "module",
+@@ -12,6 +12,7 @@
+   },
+   "files": [
+     "lib/index.js",
++    "lib/operationJobs.js",
+     "lib/client.js",
+     "lib/workbench.js",
+     "lib/agentTools.js",
+@@ -46,11 +47,12 @@
+     "cordis.patch.yml",
+     "lib/vendor/react.production.min.js",
+     "lib/vendor/react-dom.production.min.js",
+-    "lib/vendor/README.txt",
++    "lib/vendor/README.md",
+     "lib/vendor/LICENSE.react",
+     "lib/pluginArchive.js",
+     "lib/client.state.js",
+     "lib/client.ui.js",
++    "lib/client.detail.js",
+     "lib/preferences.js",
+     "lib/installPreflight.js"
+   ],
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-marketplace-publish-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-marketplace-publish-check.mjs
+index e3d280ae3a4..74c902fd3c5 100644
+--- a/dsh-plugins/vssaros-marketplace/test/run-marketplace-publish-check.mjs
++++ b/dsh-plugins/vssaros-marketplace/test/run-marketplace-publish-check.mjs
+@@ -514,7 +514,7 @@ function makeSkill(localId, version, extra = {}) {
+ 		/repeat\(auto-fill, minmax\(var\(--vs-mp-card-min/.test(css)
+ 		&& /--vs-mp-card-min': sizeMin \+ 'px'/.test(page));
+ 	check('⑰ 已删掉写死的 3 列 + 媒体查询（否则档位不生效）',
+-		!/grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/.test(css));
++		!/\.vs-mp-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/.test(css));
+ 	check('⑰ 尺寸按钮有高亮态（.on）', /\.vs-mp-size-btn\.on/.test(css));
+ 
+ 	// ③ 服务端字段映射仍是单一真源（这条与 ⑰ 同源，防止有人绕过 shape 直接拼）
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-marketplace-selfhosted-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-marketplace-selfhosted-check.mjs
+index ce6887f2e14..d733cc72875 100644
+--- a/dsh-plugins/vssaros-marketplace/test/run-marketplace-selfhosted-check.mjs
++++ b/dsh-plugins/vssaros-marketplace/test/run-marketplace-selfhosted-check.mjs
+@@ -468,7 +468,7 @@ function fakeFetch(handler) {
+ 	const uiScript = source.indexOf('<script src="${ROUTE_PREFIX}/client.ui.js">');
+ 	const appScript = source.indexOf('<script src="${ROUTE_PREFIX}/client.js">');
+ 	check('页面共享模块顺序：React 后 state/ui/app', stateScript >= 0 && uiScript > stateScript && appScript > uiScript);
+-	check('共享资源只允许两个明确脚本，不开放任意文件', source.includes("['client.state.js', 'client.ui.js'].some") && source.includes("'cache-control': 'no-store'"));
++	check('共享资源只允许明确客户端脚本，不开放任意文件', source.includes("['client.state.js', 'client.ui.js', 'client.detail.js'].some") && source.includes("'cache-control': 'no-store'"));
+ 	const handler = source.slice(source.indexOf('async function runLocalByTarget'));
+ 	check('偏好操作在 HTTP 市场认证之前独立处理', handler.indexOf("target === 'local-preferences'") >= 0 && handler.indexOf("target === 'local-preferences'") < handler.indexOf('const m = market();'));
+ }
+diff --git a/src/vs/sessions/contrib/dshHarness/electron-main/dshHostPortManager.ts b/src/vs/sessions/contrib/dshHarness/electron-main/dshHostPortManager.ts
+index 9594d4f39f8..792df99b5b5 100644
+--- a/src/vs/sessions/contrib/dshHarness/electron-main/dshHostPortManager.ts
++++ b/src/vs/sessions/contrib/dshHarness/electron-main/dshHostPortManager.ts
+@@ -11,8 +11,9 @@
+  *
+  * ## 两条纪律
+  *
+- * ① **失败一律回落 0**（`--port 0` = OS 分配）：端口稳定是**优化**，不是启动前置条件。
+- *    读不到文件、探测报错、端口被占 —— 全部走 0，绝不因此让 Host 起不来。
++ * ① 先复用可用偏好，否则分配并释放一个回环端口，再把明确端口交给 Host。
++ *    `--port 0` 会在热重组 webserver 时重新分配端口，令已有商城页面失联。
++ *    分配失败仍回落 0，不能因此阻止 Host 启动。
+  * ② **只在真正 ready 之后写**：偏好值必须来自 `connection.origin`（模型看到的那一份），
+  *    而不是我们请求的端口 —— 否则"请求 X 但实际监听 Y"时会把错的端口记下来，
+  *    下次探测到 Y 空闲却拿到 X，反而更不稳定。
+@@ -85,6 +86,27 @@ export async function isLoopbackPortFree(port: number): Promise<boolean> {
+ 	});
+ }
+ 
++/** Select an explicit port for this invocation so webserver reloads keep the desktop origin. */
++export async function allocateLoopbackHostPort(): Promise<number> {
++	return new Promise<number>(resolve => {
++		const server = createServer();
++		let settled = false;
++		const finish = (port: number): void => {
++			if (settled) { return; }
++			settled = true;
++			clearTimeout(timer);
++			try { server.close(() => resolve(port)); } catch { resolve(0); }
++		};
++		const timer = setTimeout(() => finish(0), 2_000);
++		server.once('error', () => finish(0));
++		server.once('listening', () => {
++			const address = server.address();
++			finish(address && typeof address !== 'string' ? address.port : 0);
++		});
++		try { server.listen(0, '127.0.0.1'); } catch { finish(0); }
++	});
++}
++
+ /**
+  * 决定本次 Host 的监听端口：上次用过的端口若仍空闲就复用它，否则回落 0。
+  *
+diff --git a/src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts b/src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts
+index 31104b7bf3b..b2c6ab5ced2 100644
+--- a/src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts
++++ b/src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts
+@@ -56,7 +56,7 @@ import { normalizeExistingPath, readStoreMetadataValue, repairStoreMetadataConte
+ import { DshHostLeaseStore, pidAlive } from './dshHostLeaseStore.js';
+ import { stagePluginDir } from './dshPluginStaging.js';
+ import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
+-import { readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
++import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
+ import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
+ import { repairBundledPluginFiles, repairProfileDeps } from './dshProfileDepsRepair.js';
+ import { copyProfileSeed, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
+@@ -2038,6 +2038,10 @@ export class DshHostSupervisor extends Disposable {
+ 						}
+ 					}
+ 				}
++				if (hostPort === 0) {
++					hostPort = await allocateLoopbackHostPort();
++					if (hostPort) { this._appendLog(`allocated explicit Host port ${hostPort} for stable webserver reloads`); }
++				}
+ 				const args = ['--import', pathToFileURL(sessionIdentityPreload).href, ...buildHostArgs(dsh.bin, profile, overlays, hostPort)];
+ 				// ★★ 2026-10-29（真机：装完最新版本起不来 ⇒ 桌面窗口报「控制桥不可用（Host 未运行）」）：
+ 				//   Host 侧日志给出了真因：
+diff --git a/src/vs/sessions/contrib/dshHarness/electron-main/dshSharedProfile.ts b/src/vs/sessions/contrib/dshHarness/electron-main/dshSharedProfile.ts
+index 73762409cd8..ded85d7284f 100644
+--- a/src/vs/sessions/contrib/dshHarness/electron-main/dshSharedProfile.ts
++++ b/src/vs/sessions/contrib/dshHarness/electron-main/dshSharedProfile.ts
+@@ -41,6 +41,21 @@ async function removeLink(link: string): Promise<void> {
+ 	}
+ }
+ 
++/** Defender may temporarily keep a copied dependency tree open after its last file is written. */
++async function renameMaterializedTree(from: string, to: string): Promise<void> {
++	const delays = [100, 250, 500, 1_000, 2_000];
++	for (let attempt = 0; ; attempt++) {
++		try {
++			await fsp.rename(from, to);
++			return;
++		} catch (error) {
++			const code = (error as NodeJS.ErrnoException).code;
++			if ((code !== 'EPERM' && code !== 'EBUSY') || attempt >= delays.length) { throw error; }
++			await new Promise<void>(resolve => setTimeout(resolve, delays[attempt]));
++		}
++	}
++}
++
+ /** `<runtimeRoot>/node_modules/@deepseek-ai/dsh/lib/bin.js` → `<runtimeRoot>`；形状不符返回 `undefined`。 */
+ export function runtimeRootOfDshBin(dshBin: string): string | undefined {
+ 	const parts = dshBin.replace(/\\/g, '/').split('/');
+@@ -157,7 +172,7 @@ export async function materializeSharedProfile(profileDir: string): Promise<void
+ 		await copyDirectoryConcurrently(source, temp, { dereference: true });
+ 		await removeLink(link);
+ 		unlinked = true;
+-		await fsp.rename(temp, link);
++		await renameMaterializedTree(temp, link);
+ 	} catch (e) {
+ 		if (unlinked) {
+ 			await fsp.symlink(source, link, 'junction').catch(() => undefined);
+diff --git a/src/vs/sessions/contrib/dshHarness/test/common/dshHostPortManager.test.ts b/src/vs/sessions/contrib/dshHarness/test/common/dshHostPortManager.test.ts
+index 310eaa5ba71..82d31037fb2 100644
+--- a/src/vs/sessions/contrib/dshHarness/test/common/dshHostPortManager.test.ts
++++ b/src/vs/sessions/contrib/dshHarness/test/common/dshHostPortManager.test.ts
+@@ -30,6 +30,7 @@ import { tmpdir } from 'os';
+ import { join } from '../../../../../base/common/path.js';
+ import { HOST_PORT_PREFERENCE_FILE } from '../../common/dshHostPortPreference.js';
+ import {
++	allocateLoopbackHostPort,
+ 	isLoopbackPortFree,
+ 	readPreferredHostPort,
+ 	rememberHostPort,
+@@ -70,6 +71,17 @@ suite('dshHarness / host port manager (I/O)', () => {
+ 		await fsp.mkdir(home, { recursive: true });
+ 	});
+ 
++	test('首次启动分配显式端口，并在返回前释放监听器', async () => {
++		const port = await allocateLoopbackHostPort();
++		assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Host 必须获得可在热重载后复用的显式端口');
++		const release = await occupyPort(port);
++		try {
++			assert.strictEqual(await isLoopbackPortFree(port), false);
++		} finally {
++			await release();
++		}
++	});
++
+ 	test('没有偏好文件 ⇒ 0（首次启动，行为与历史 `--port 0` 一致）', async () => {
+ 		assert.strictEqual(await readPreferredHostPort(home), undefined, '缺文件应读成 undefined 而不是抛错');
+ 		assert.strictEqual(await resolveHostPort(home), 0, '没有偏好时必须回落 0');
+diff --git a/build/saros/patch-dsh-profile-moves.mjs b/build/saros/patch-dsh-profile-moves.mjs
+new file mode 100644
+index 00000000000..90e5cd62b53
+--- /dev/null
++++ b/build/saros/patch-dsh-profile-moves.mjs
+@@ -0,0 +1,40 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { readFileSync, writeFileSync } from 'node:fs';
++import { join } from 'node:path';
++
++const CONSTRUCTOR = '\t\tthis.linkedTargets = new Map(resolution.linkedRoots.map((root) => [root.name, root.realPath]));';
++const PUBLISH = '\t\tfor (const { name, realPath } of successor.linkedRoots) targets.set(name, realPath);';
++const TARGET = '\t\t\tconst target = root?.realPath ?? (entry?.scope === "profile" ? canonicalPath(entry.packageDir) : void 0);';
++const CONSTRUCTOR_PATCH = `${CONSTRUCTOR}\n\t\t// VsSaros: remember npm profile targets across remove/install upgrade generations.\n\t\tfor (const name of resolution.localPackageNames) this.linkedTargets.set(name, canonicalPath(join(resolution.profileDir, "node_modules", name)));`;
++const PUBLISH_PATCH = `${PUBLISH}\n\t\tfor (const name of successor.localPackageNames) targets.set(name, canonicalPath(join(successor.profileDir, "node_modules", name)));`;
++const TARGET_PATCH = '\t\t\tconst target = root?.realPath ?? (entry?.scope === "profile" ? canonicalPath(entry.packageDir) : successor.localPackageNames.includes(name) ? canonicalPath(join(successor.profileDir, "node_modules", name)) : void 0);';
++
++/** Track npm package moves as well as linked roots; preserve the upstream restart checks. */
++export function patchDshProfileMovesSource(source) {
++	const constructorPatched = source.includes(CONSTRUCTOR_PATCH);
++	const publishPatched = source.includes(PUBLISH_PATCH);
++	const targetPatched = source.includes(TARGET_PATCH);
++	if (constructorPatched && publishPatched && targetPatched) { return source; }
++	if (constructorPatched || publishPatched || targetPatched || source.split(CONSTRUCTOR).length !== 2 || source.split(PUBLISH).length !== 2 || source.split(TARGET).length !== 2) {
++		throw new Error('DSH profile resolution source differs from the reviewed patch; refusing a partial repair');
++	}
++	return source.replace(CONSTRUCTOR, CONSTRUCTOR_PATCH).replace(PUBLISH, PUBLISH_PATCH).replace(TARGET, TARGET_PATCH);
++}
++
++/** Apply to the build runtime, including when reusing an existing installation. */
++export function patchDshProfileMoves(runtimeDir) {
++	const packageDir = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-app-boot');
++	const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
++	if (manifest.name !== '@deepseek-ai/dsh-app-boot' || manifest.version !== '0.2.2-rc.5') {
++		throw new Error(`DSH profile move patch requires reviewed dsh-app-boot 0.2.2-rc.5; received ${manifest.name}@${manifest.version}`);
++	}
++	const path = join(packageDir, 'lib', 'index.js');
++	const source = readFileSync(path, 'utf8');
++	const patched = patchDshProfileMovesSource(source);
++	if (patched !== source) { writeFileSync(path, patched, 'utf8'); }
++	return { patched: patched !== source, version: manifest.version };
++}
+diff --git a/build/saros/patch-dsh-profile-moves.test.mjs b/build/saros/patch-dsh-profile-moves.test.mjs
+new file mode 100644
+index 00000000000..f0a5810287d
+--- /dev/null
++++ b/build/saros/patch-dsh-profile-moves.test.mjs
+@@ -0,0 +1,73 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'node:assert/strict';
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join, sep } from 'node:path';
++import { test } from 'node:test';
++import { patchDshProfileMoves, patchDshProfileMovesSource } from './patch-dsh-profile-moves.mjs';
++
++const fixture = '\t\tthis.linkedTargets = new Map(resolution.linkedRoots.map((root) => [root.name, root.realPath]));\n\t\tfor (const { name, realPath } of successor.linkedRoots) targets.set(name, realPath);\n\t\t\tconst target = root?.realPath ?? (entry?.scope === "profile" ? canonicalPath(entry.packageDir) : void 0);';
++
++test('runtime patch is idempotent and refuses drift or partially patched input', () => {
++	const patched = patchDshProfileMovesSource(fixture);
++	assert.equal(patchDshProfileMovesSource(patched), patched);
++	for (const source of ['', fixture + fixture, fixture.replace('const target', 'let target'), patched.replace('for (const name of successor.localPackageNames)', 'for (const name of [])')]) {
++		assert.throws(() => patchDshProfileMovesSource(source), /refusing a partial repair/);
++	}
++});
++
++test('file repair is version guarded and build reuse and fresh paths both call it', t => {
++	const runtime = mkdtempSync(join(tmpdir(), 'dsh-profile-moves-'));
++	t.after(() => rmSync(runtime, { recursive: true, force: true }));
++	const pkg = join(runtime, 'node_modules/@deepseek-ai/dsh-app-boot');
++	mkdirSync(join(pkg, 'lib'), { recursive: true });
++	const manifest = join(pkg, 'package.json');
++	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }));
++	writeFileSync(join(pkg, 'lib/index.js'), fixture);
++	assert.deepEqual([patchDshProfileMoves(runtime), patchDshProfileMoves(runtime)], [{ patched: true, version: '0.2.2-rc.5' }, { patched: false, version: '0.2.2-rc.5' }]);
++	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.3' }));
++	assert.throws(() => patchDshProfileMoves(runtime), /requires reviewed/);
++	const prepack = readFileSync(new URL('../prepack-dsh-runtime.mjs', import.meta.url), 'utf8');
++	assert.equal(prepack.match(/patchDshProfileMoves\(target\);/g)?.length, 2);
++});
++
++test('real upstream router follows repeated npm moves and restoration, retaining restart guards', t => {
++	const runtime = process.env.DSH_NODE_MODULES;
++	if (!runtime) { t.skip('Set DSH_NODE_MODULES to run the actual target-runtime router'); return; }
++	const source = patchDshProfileMovesSource(readFileSync(join(runtime, '@deepseek-ai/dsh-app-boot/lib/index.js'), 'utf8'));
++	const start = source.indexOf('var MovedDirectories = class');
++	const end = source.indexOf('function internalModules()', start);
++	assert.ok(start > 0 && end > start, 'Actual upstream router must be present');
++	class RestartRequired extends Error {}
++	const Router = new Function('compileResolution', 'canonicalPath', 'join', 'sep', 'spellings', 'sameResolution', 'existsSync', 'ResolutionRestartRequired', source.slice(start, end) + '\nreturn ResolutionRouter;')(
++		resolution => ({ ...resolution, entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: realpathSync(entry.packageDir) }])), localPackageNames: new Set(resolution.localPackageNames) }),
++		realpathSync, join, sep, dir => [dir + sep], (a, b) => a === b, existsSync, RestartRequired,
++	);
++	const root = mkdtempSync(join(tmpdir(), 'npm-profile-moves-'));
++	const link = join(root, 'node_modules/qa-plugin');
++	mkdirSync(join(root, 'node_modules'), { recursive: true });
++	const dirs = ['1.0', '1.1', '1.2'].map(version => {
++		const dir = join(root, 'store', version);
++		mkdirSync(dir, { recursive: true });
++		writeFileSync(join(dir, 'index.js'), version);
++		return dir;
++	});
++	t.after(() => { if (existsSync(link)) { unlinkSync(link); } rmSync(root, { recursive: true, force: true }); });
++	const table = local => ({ profilesDir: root, profileDir: root, entries: [], linkedRoots: [], localPackageNames: local ? ['qa-plugin'] : [] });
++	symlinkSync(dirs[0], link, 'junction');
++	const router = new Router(table(true), () => []);
++	const switchTo = dir => { router.replace(table(false)); unlinkSync(link); symlinkSync(dir, link, 'junction'); router.replace(table(true)); };
++	const oldFile = join(dirs[0], 'index.js');
++	for (const dir of [dirs[1], dirs[2], dirs[1], dirs[0]]) {
++		switchTo(dir);
++		assert.equal(router.relocate(oldFile, join(root, 'entry.js')), join(dir, 'index.js'));
++	}
++	assert.equal(router.relocate(oldFile, join(dirs[0], 'consumer.js')), oldFile, 'Existing importer retains its package');
++	const entry = { name: 'carried', packageDir: dirs[0], scope: 'profile' };
++	const carried = new Router({ ...table(false), entries: [entry] }, () => []);
++	assert.throws(() => carried.replace({ ...table(false), entries: [{ ...entry, packageDir: dirs[1] }] }), RestartRequired);
++});
+diff --git a/dsh-plugins/vssaros-marketplace/lib/client.detail.js b/dsh-plugins/vssaros-marketplace/lib/client.detail.js
+new file mode 100644
+index 00000000000..730b9291414
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/lib/client.detail.js
+@@ -0,0 +1,122 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++(function () {
++	'use strict';
++	var React = window.React, h = React.createElement;
++	var allowed = new Set(['div', 'section', 'article', 'p', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'pre', 'code', 'blockquote', 'strong', 'em', 'b', 'i', 'a', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'figure', 'figcaption']);
++	function safeUrl(value, source, image) {
++		var text = String(value || '').replace(/[\u0000-\u0020\u007f]/g, '');
++		if (!text) { return ''; }
++		if (image && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(text)) { return text; }
++		try {
++			var url = new URL(text, /^https?:\/\//i.test(source || '') ? source : window.location.href);
++			return ['http:', 'https:'].includes(url.protocol) || !image && url.protocol === 'mailto:' ? url.href : '';
++		} catch (_) { return ''; }
++	}
++	function escapeHtml(value) { return String(value).replace(/[&<>"']/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]; }); }
++	function inline(text) {
++		return escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
++			.replace(/!\[([^\]]*)\]\(([^\s)]+)\)/g, '<img alt="$1" src="$2">').replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, '<a href="$2">$1</a>');
++	}
++	/** Read-only rich content, following the reference marketplace's tag allowlist. */
++	function detailHtml(raw, source) {
++		var content = String(raw || ''), html = '';
++		// Literal HTML inside Markdown code fences must remain code, not select HTML rendering.
++		var outsideCode = content.replace(/^\s*```[^\n]*\n[\s\S]*?(?:^\s*```[^\n]*$|$(?![\s\S]))/gm, '').replace(/`[^`]*`/g, '');
++		if (/<\s*(div|section|article|p|h[1-6]|ul|ol|pre|img|table|blockquote)\b/i.test(outsideCode)) { html = content; }
++		else {
++			var code = false, list = '', lines = content.replace(/\r\n/g, '\n').split('\n'), table = false;
++			function cells(line) { return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (cell) { return cell.trim(); }); }
++			lines.forEach(function (line, index) {
++				if (/^\s*```/.test(line)) { if (list) { html += '</' + list + '>'; list = ''; } html += code ? '</code></pre>' : '<pre><code>'; code = !code; return; }
++				if (code) { html += escapeHtml(line) + '\n'; return; }
++				var separator = function (row) { return row && row.includes('|') && cells(row).every(function (cell) { return /^:?-{3,}:?$/.test(cell); }); };
++				if (table && separator(line)) { return; }
++				if (table && line.includes('|') && line.trim()) { html += '<tr>' + cells(line).map(function (cell) { return '<td>' + inline(cell) + '</td>'; }).join('') + '</tr>'; return; }
++				if (table) { html += '</tbody></table>'; table = false; }
++				if (line.includes('|') && separator(lines[index + 1])) {
++					if (list) { html += '</' + list + '>'; list = ''; }
++					html += '<table><thead><tr>' + cells(line).map(function (cell) { return '<th>' + inline(cell) + '</th>'; }).join('') + '</tr></thead><tbody>'; table = true; return;
++				}
++				var item = /^\s*(?:[-*]|\d+[.)])\s+(.*)/.exec(line), heading = /^\s*(#{1,6})\s+(.*)/.exec(line);
++				if (item) { var type = /^\s*\d/.test(line) ? 'ol' : 'ul'; if (list && list !== type) { html += '</' + list + '>'; list = ''; } if (!list) { html += '<' + type + '>'; list = type; } html += '<li>' + inline(item[1]) + '</li>'; return; }
++				if (list) { html += '</' + list + '>'; list = ''; }
++				if (heading) { html += '<h' + heading[1].length + '>' + inline(heading[2]) + '</h' + heading[1].length + '>'; }
++				else if (line.trim()) { html += '<p>' + inline(line) + '</p>'; }
++			});
++			if (list) { html += '</' + list + '>'; } if (table) { html += '</tbody></table>'; } if (code) { html += '</code></pre>'; }
++		}
++		var doc = new DOMParser().parseFromString(html, 'text/html');
++		function clean(parent) {
++			Array.from(parent.children).forEach(function (element) {
++				var tag = element.tagName.toLowerCase();
++				if (!allowed.has(tag)) { element.remove(); return; }
++				Array.from(element.attributes).forEach(function (attribute) {
++					var name = attribute.name.toLowerCase();
++					if (['title', 'alt'].includes(name)) { return; }
++					if (tag === 'a' && name === 'href' || tag === 'img' && name === 'src') {
++						var url = safeUrl(attribute.value, source, tag === 'img');
++						if (url) { element.setAttribute(name, url); return; }
++					}
++					element.removeAttribute(attribute.name);
++				});
++				if (tag === 'a') { element.setAttribute('target', '_blank'); element.setAttribute('rel', 'noopener noreferrer'); }
++				if (tag === 'img') { element.setAttribute('loading', 'lazy'); element.setAttribute('referrerpolicy', 'no-referrer'); }
++				clean(element);
++			});
++		}
++		clean(doc.body); return doc.body.innerHTML;
++	}
++	function dateOf(value) {
++		if (value === null || value === undefined || value === '') { return '未提供'; }
++		var date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value);
++		return Number.isNaN(date.getTime()) ? '未提供' : date.toLocaleDateString('zh-CN');
++	}
++	function sizeOf(value) { var bytes = Number(value); return !Number.isFinite(bytes) || bytes <= 0 ? '外部发布源 / 未提供大小' : bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB'; }
++	function latestOf(pkg) { var versions = pkg.versions || []; return versions.find(function (v) { return v.version === pkg.version; }) || versions.find(function (v) { return v.isLatest; }) || versions[0]; }
++	function fact(label, value) { return h('div', { key: label }, h('dt', null, label), h('dd', null, value === 0 ? '0' : value || '未提供')); }
++	function Metadata(props) {
++		var p = props.pkg, latest = latestOf(p), distribution = latest && latest.distribution || p.distribution || {};
++		return h('section', { className: 'vs-mp-detail-section' }, h('h3', null, '资源信息'), h('dl', { className: 'vs-mp-detail-facts' },
++			fact('作者', p.author), fact('分类', p.category || '未分类'), fact('下载量', p.downloads), fact('资源标识', p.slug), fact('最新版本', p.version), fact('更新时间', dateOf(p.updated_at)),
++			fact('可见性', p.visibility === 'private' ? '私有' : '公开'), fact('发布源', distribution.type || p.distributionType || 'bundle'), fact('包名 / 仓库', distribution.name || distribution.url || distribution.repository), fact('创建时间', dateOf(p.created_at))),
++			Array.isArray(p.tags) && p.tags.length ? h('div', { className: 'vs-mp-tagrow' }, p.tags.map(function (tag) { return h('span', { key: tag, className: 'vs-mp-tag' }, String(tag)); })) : null);
++	}
++	function Body(props) {
++		var p = props.pkg, source = safeUrl(p.detail_source), isPage = source && !/\/(index|display|plugins)\.json($|\?)/i.test(source);
++		return h('section', { className: 'vs-mp-detail-section' }, h('h3', null, '资源详情'),
++			p.detail_md ? h('div', { className: 'vs-mp-detail-body', dangerouslySetInnerHTML: { __html: detailHtml(p.detail_md, p.detail_source) } })
++				: h('p', { className: 'vs-mp-detail-body' }, p.description || '暂未提供详情正文。'),
++			p.detail_source || p.detail_fetched_at ? h('p', { className: 'vs-mp-detail-source' }, '内容来源：', isPage ? h('a', { href: source, target: '_blank', rel: 'noopener noreferrer' }, '查看原始页面') : p.source || '上游数据源', p.detail_fetched_at ? ' · 抓取于 ' + dateOf(p.detail_fetched_at) : '') : null);
++	}
++	function Files(props) {
++		var pkg = props.pkg, latest = latestOf(pkg), version = latest && latest.version;
++		var canRead = ['skill', 'knowledge'].includes(pkg.kind) && latest && Number(latest.size) > 0 && props.loadFiles;
++		var listing = React.useState({ busy: false, files: [], error: '' }), state = listing[0], selected = React.useState(''), file = selected[0];
++		var reading = React.useState({ busy: false, content: '', error: '' }), content = reading[0];
++		React.useEffect(function () {
++			if (!canRead) { return; } var active = true, controller = new AbortController();
++			listing[1]({ busy: true, files: [], error: '' }); selected[1]('');
++			void props.loadFiles({ slug: pkg.slug, version: version }, controller.signal).then(function (r) {
++				if (!active) { return; } var files = r && r.ok && Array.isArray(r.files) ? r.files.filter(function (f) { return typeof f === 'string'; }) : [];
++				listing[1]({ busy: false, files: files, error: r && r.ok ? '' : String(r && r.error || '包内容读取失败') });
++				selected[1](files.find(function (f) { return /(^|\/)skill\.md$/i.test(f); }) || files.find(function (f) { return /(^|\/)readme\.md$/i.test(f); }) || files.find(function (f) { return /\.md$/i.test(f); }) || files[0] || '');
++			}).catch(function (error) {
++				if (active) { listing[1]({ busy: false, files: [], error: String(error && error.message || '包内容读取失败') }); }
++			});
++			return function () { active = false; controller.abort(); };
++		}, [pkg.slug, version, Boolean(canRead), props.loadFiles]);
++		React.useEffect(function () {
++			if (!file || !canRead) { return; } var active = true, controller = new AbortController();
++			reading[1]({ busy: true, content: '', error: '' });
++			void props.loadFiles({ slug: pkg.slug, version: version, file: file }, controller.signal).then(function (r) { if (active) { reading[1]({ busy: false, content: r && r.ok ? String(r.content || '') : '', error: r && r.ok ? '' : String(r && r.error || '文件内容读取失败') }); } }).catch(function (error) { if (active) { reading[1]({ busy: false, content: '', error: String(error && error.message || '文件内容读取失败') }); } });
++			return function () { active = false; controller.abort(); };
++		}, [pkg.slug, version, file, Boolean(canRead), props.loadFiles]);
++		if (!canRead) { return null; }
++		return h('section', { className: 'vs-mp-detail-section' }, h('h3', null, '包内容 · v' + version), state.busy ? h('p', { role: 'status' }, '正在读取包内文件…') : state.error ? h('p', { role: 'alert' }, state.error)
++			: !state.files.length ? h('p', null, '该版本暂无可预览的文件') : h('div', { className: 'vs-mp-detail-files' }, h('div', null, h('label', null, '包内文件', h('select', { value: file, onChange: function (event) { selected[1](event.target.value); } }, state.files.map(function (path) { return h('option', { key: path, value: path }, path); })))), content.busy ? h('p', { role: 'status' }, '正在读取文件…') : content.error ? h('p', { role: 'alert' }, content.error) : h('pre', { 'aria-label': '文件内容' }, content.content)));
++	}
++	window.MarketplaceDetail = { Metadata: Metadata, Body: Body, Files: Files, detailHtml: detailHtml, latestOf: latestOf, dateOf: dateOf, sizeOf: sizeOf };
++})();
+diff --git a/dsh-plugins/vssaros-marketplace/lib/operationJobs.js b/dsh-plugins/vssaros-marketplace/lib/operationJobs.js
+new file mode 100644
+index 00000000000..ad7222a7ad4
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/lib/operationJobs.js
+@@ -0,0 +1,43 @@
++import { randomUUID } from 'node:crypto';
++
++// Kept outside the injected webServer scope: rebuilding that service must retain receipts.
++const jobs = new Map();
++const retentionMs = 15 * 60 * 1000;
++const maxJobs = 64;
++
++export function startOperation(root, requestId, op, params, execute) {
++	if (!root || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) { throw new Error('商城操作缺少有效请求编号'); }
++	const key = root + ':' + requestId;
++	const signature = JSON.stringify({ op, params });
++	const existing = jobs.get(key);
++	if (existing) {
++		if (existing.signature !== signature) { throw new Error('商城请求编号已用于另一操作'); }
++		return { job: existing, run: existing.run };
++	}
++	for (const [id, job] of jobs) {
++		if (job.result && Date.now() - job.finishedAt > retentionMs) { jobs.delete(id); }
++	}
++	if (jobs.size >= maxJobs) {
++		const completed = [...jobs].find(([, job]) => job.result);
++		if (completed) { jobs.delete(completed[0]); }
++		else { throw new Error('商城操作队列已满，请等待当前操作完成'); }
++	}
++	const job = { id: randomUUID(), root, signature, result: null, started: false, finishedAt: 0 };
++	jobs.set(key, job);
++	job.run = () => {
++		if (job.started) { return; }
++		job.started = true;
++		Promise.resolve().then(execute).then(result => {
++			job.result = result || { ok: false, error: '商城操作没有有效回执' };
++		}, error => {
++			job.result = { ok: false, error: String(error?.message ?? error), ...(typeof error?.code === 'string' && error.code.startsWith('E_') ? { installCode: error.code, ...(error.backup ? { backup: error.backup } : {}) } : {}) };
++		}).finally(() => { job.finishedAt = Date.now(); });
++	};
++	return { job, run: job.run };
++}
++
++export function operationStatus(root, id) {
++	const job = [...jobs.values()].find(job => job.root === root && job.id === id);
++	if (!job) { return { ok: false, error: '商城操作回执不存在或已过期，请刷新清单核验；不要重复提交安装' }; }
++	return { ok: true, pending: !job.result, ...(job.result ? { result: job.result } : {}) };
++}
+diff --git a/dsh-plugins/vssaros-marketplace/lib/vendor/README.md b/dsh-plugins/vssaros-marketplace/lib/vendor/README.md
+new file mode 100644
+index 00000000000..a2e2765c346
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/lib/vendor/README.md
+@@ -0,0 +1,6 @@
++This directory contains the React and React DOM production UMD bundles used by
++the self-hosted Marketplace page. Both bundles are distributed under the MIT
++license; the accompanying copyright and license text is in LICENSE.react.
++
++The page loads these local assets before the Marketplace scripts. It does not
++require a public CDN or the Host chunk loader to render its interface.
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-installed-offline-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-installed-offline-check.mjs
+new file mode 100644
+index 00000000000..583bebc90e5
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-installed-offline-check.mjs
+@@ -0,0 +1,68 @@
++import assert from 'node:assert/strict';
++import { mkdtemp, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { Readable } from 'node:stream';
++import { test } from 'node:test';
++import { apply } from '../lib/index.js';
++import { upsertInstalled } from '../lib/installedLedger.js';
++import { createMarketClient, MARKET_JWT_REF } from '../lib/marketClient.js';
++import { toInstalledItem } from '../lib/shape.js';
++
++test('本机已安装插件清单不依赖远端升级接口或登录', async () => {
++	const root = await mkdtemp(join(tmpdir(), 'marketplace-offline-'));
++	const originalFetch = globalThis.fetch;
++	const disposers = [];
++	let handler;
++	let remoteCalls = 0;
++	globalThis.fetch = async () => { remoteCalls++; throw new Error('offline'); };
++	const services = {
++		webServer: { register: route => { handler = route.handler; return () => {}; } },
++		connection: { requestRejection: () => null },
++	};
++	const ctx = {
++		on: () => () => {},
++		effect: fn => { const dispose = fn(); if (typeof dispose === 'function') { disposers.push(dispose); } return dispose; },
++	};
++	ctx.inject = (keys, fn) => {
++		if (keys.every(key => key in services)) { fn({ ...ctx, ...services }); }
++	};
++	try {
++		await upsertInstalled(root, { kind: 'plugin', storeId: 'opaque-market-slug', packageName: 'billion-context', version: '0.1.217' });
++		await apply(ctx, { dataRoot: root });
++		async function installed(params) {
++			const req = Readable.from([Buffer.from(JSON.stringify({ op: 'installed', params }))]);
++			Object.assign(req, { method: 'POST', url: '/x/marketplace/api/action' });
++			let body;
++			await handler(req, { writeHead: () => {}, end: text => { body = JSON.parse(text); } });
++			return body;
++		}
++		const local = await installed({ kind: 'plugin' });
++		assert.deepEqual({ ok: local.ok, total: local.total, name: local.items[0].name, version: local.items[0].installedVersion, updateCheck: local.updateCheck, remoteCalls },
++			{ ok: true, total: 1, name: 'billion-context', version: '0.1.217', updateCheck: 'skipped', remoteCalls: 0 });
++		const checked = await installed({ kind: 'plugin', checkUpdates: true });
++		assert.deepEqual({ ok: checked.ok, total: checked.total, updateCheck: checked.updateCheck }, { ok: true, total: 1, updateCheck: 'failed' });
++	} finally {
++		for (const dispose of disposers.reverse()) { dispose(); }
++		globalThis.fetch = originalFetch;
++		await rm(root, { recursive: true, force: true });
++	}
++});
++
++test('升级检查在网络不返回或凭据不返回时均有截止时间', async () => {
++	for (const hangingCredentials of [false, true]) {
++		let signal;
++		const client = createMarketClient({
++			credentials: { resolve: async ref => hangingCredentials ? new Promise(() => {}) : ref === MARKET_JWT_REF ? { value: 'fixture-token' } : undefined },
++			config: { marketEndpoint: 'http://localhost' },
++			fetchImpl: async (_, opts) => { signal = opts.signal; return new Promise(() => {}); },
++		});
++		await assert.rejects(client.checkUpgrades([{ kind: 'plugin', storeId: 'demo', version: '1' }], { timeoutMs: 25 }), /升级检查超时/);
++		if (!hangingCredentials) { assert.equal(signal.aborted, true); }
++	}
++});
++
++test('不透明商城标识保留，同时用实际 npm 包名展示并支持搜索', () => {
++	const item = toInstalledItem({ kind: 'plugin', storeId: 'opaque-id', packageName: 'billion-context', version: '1' });
++	assert.deepEqual({ slug: item.slug, name: item.name, packageName: item.packageName }, { slug: 'opaque-id', name: 'billion-context', packageName: 'billion-context' });
++});
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-marketplace-detail-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-marketplace-detail-check.mjs
+new file mode 100644
+index 00000000000..fb13c5add4a
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-marketplace-detail-check.mjs
+@@ -0,0 +1,59 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import assert from 'node:assert/strict';
++import { readFile } from 'node:fs/promises';
++import { createRequire } from 'node:module';
++import { test } from 'node:test';
++import vm from 'node:vm';
++import { toPackageDetail, toPackageSummary } from '../lib/shape.js';
++import { createMarketClient, MARKET_JWT_REF } from '../lib/marketClient.js';
++import { resolveOp, WRITE_OPS } from '../lib/dispatch.js';
++
++const require = createRequire(import.meta.url);
++const { JSDOM } = require('jsdom');
++const dom = new JSDOM('', { url: 'http://127.0.0.1:9000/x/marketplace/' });
++const sandbox = vm.createContext({ window: { location: dom.window.location, React: {} }, DOMParser: dom.window.DOMParser, URL, Set });
++vm.runInContext(await readFile(new URL('../lib/client.detail.js', import.meta.url), 'utf8'), sandbox);
++const detail = sandbox.window.MarketplaceDetail;
++
++test('detail preserves reference marketplace rich fields without bloating list summaries', () => {
++	const raw = { slug: 'qa', detail_md: { zh: '# 使用说明' }, detail_source: 'https://example.test/docs', detail_fetched_at: 123, source: 'upstream', versions: [{ version: '1', created_at: 456, distribution: { type: 'npm', name: 'qa' }, manifest: {} }] };
++	const value = toPackageDetail(raw);
++	assert.deepEqual({ body: value.detail_md, source: value.detail_source, fetched: value.detail_fetched_at, version: value.versions[0].created_at, distribution: value.versions[0].distribution }, { body: '# 使用说明', source: raw.detail_source, fetched: 123, version: 456, distribution: raw.versions[0].distribution });
++	assert.equal('detail_md' in toPackageSummary(raw), false);
++	const versionDistribution = { type: 'npm', name: 'version-package' };
++	const effective = { type: 'npm', name: 'latest-package' };
++	const rich = toPackageDetail({ ...raw, distribution: effective, distribution_meta: { type: 'npm', name: 'old-package' }, versions: [{ version: 'old' }, { version: 'latest', is_latest: true, distribution: { type: 'npm', name: 'old-version' }, manifest: { distribution: versionDistribution } }] });
++	assert.deepEqual({ package: rich.distribution, version: rich.versions[1].distribution, selected: detail.latestOf(rich).version }, { package: effective, version: versionDistribution, selected: 'latest' });
++});
++
++test('HTML sanitization retains structured content and resolves source-relative links safely', () => {
++	const output = detail.detailHtml('<h2>使用</h2><script>alert(1)</script><iframe src="/x"></iframe><img src="./image.png" onerror="evil()"><a href="java\tscript:alert(1)">bad</a><a href="/docs">guide</a><table><tr><td>works</td></tr></table>', 'https://example.test/pkg/qa');
++	const parsed = new JSDOM(output).window.document;
++	assert.deepEqual({ heading: parsed.querySelector('h2').textContent, forbidden: parsed.querySelectorAll('script,iframe,[onerror],a[href^="javascript"]').length, image: parsed.querySelector('img').src, guide: parsed.querySelectorAll('a')[1].href, table: parsed.querySelector('td').textContent }, { heading: '使用', forbidden: 0, image: 'https://example.test/pkg/image.png', guide: 'https://example.test/docs', table: 'works' });
++});
++
++test('Markdown displays headings, code, lists and source links while escaping literal code HTML', () => {
++	const output = detail.detailHtml('# Usage\n- **step**\n```js\n<img onerror="bad()">\n```\n[guide](./guide)\n![bad](javascript:alert)', 'https://example.test/docs/qa');
++	const parsed = new JSDOM(output).window.document;
++	assert.deepEqual({ heading: parsed.querySelector('h1').textContent, item: parsed.querySelector('li strong').textContent, code: parsed.querySelector('pre code').textContent.trim(), link: parsed.querySelector('a').href, badImage: parsed.querySelector('img').hasAttribute('src') }, { heading: 'Usage', item: 'step', code: '<img onerror="bad()">', link: 'https://example.test/docs/guide', badImage: false });
++});
++
++test('authenticated file API preserves plain text, encodes paths and rejects traversal before fetch', async () => {
++	const calls = [];
++	const client = createMarketClient({ credentials: { resolve: async ref => ({ value: ref === MARKET_JWT_REF ? 'qa' : '' }) }, config: { marketEndpoint: 'https://example.test' }, fetchImpl: async (url, options) => { calls.push({ url, token: options.headers.authorization }); return new Response(url.includes('/content?') ? '{"literal": true}\n# README' : JSON.stringify({ files: ['SKILL.md'] })); } });
++	assert.deepEqual(await client.packageFiles('qa/name', '1.0'), { files: ['SKILL.md'] });
++	assert.equal(await client.packageFiles('qa/name', '1.0', 'scripts/a b.js'), '{"literal": true}\n# README');
++	assert.ok(calls[1].url.includes('/qa%2Fname/versions/1.0/files/content?path=scripts%2Fa%20b.js'));
++	assert.equal(calls[1].token, 'Bearer qa');
++	for (const file of ['../secret', '/absolute', 'C:\\secret', 'nested\\..\\secret']) { await assert.rejects(() => client.packageFiles('qa', '1', file), /路径无效/); }
++	assert.equal(calls.length, 2);
++	assert.deepEqual({ route: resolveOp('packageFiles'), write: WRITE_OPS.has('packageFiles') }, { route: 'local-read', write: false });
++});
++
++test('Markdown renders ordered steps and tables from the reference detail body', () => {
++	const parsed = new JSDOM(detail.detailHtml('1. Install\n2. Verify\n\n|Capability|Notes|\n|---|---|\n|List|**visible**|')).window.document;
++	assert.deepEqual({ steps: [...parsed.querySelectorAll('ol li')].map(node => node.textContent), headings: [...parsed.querySelectorAll('th')].map(node => node.textContent), value: parsed.querySelector('td strong').textContent }, { steps: ['Install', 'Verify'], headings: ['Capability', 'Notes'], value: 'visible' });
++});
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-operation-jobs-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-operation-jobs-check.mjs
+new file mode 100644
+index 00000000000..5d86cc5aad2
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-operation-jobs-check.mjs
+@@ -0,0 +1,49 @@
++import assert from 'node:assert/strict';
++import { readFile } from 'node:fs/promises';
++import { randomUUID } from 'node:crypto';
++import { test } from 'node:test';
++import vm from 'node:vm';
++import { operationStatus, startOperation } from '../lib/operationJobs.js';
++
++const flush = () => new Promise(resolve => setImmediate(resolve));
++
++test('后台变更只执行一次，真实完成与失败回执可跨 WebServer 重建读取', async () => {
++	const root = randomUUID(), requestId = randomUUID();
++	let calls = 0, finish;
++	const task = startOperation(root, requestId, 'install', { slug: 'demo' }, () => {
++		calls++;
++		return new Promise(resolve => { finish = resolve; });
++	});
++	const duplicate = startOperation(root, requestId, 'install', { slug: 'demo' }, () => { throw new Error('duplicate'); });
++	assert.equal(calls, 0, 'HTTP acknowledgement must precede execution');
++	task.run(); duplicate.run(); await flush();
++	assert.deepEqual({ calls, pending: operationStatus(root, task.job.id).pending, otherRoot: operationStatus('another-root', task.job.id).ok }, { calls: 1, pending: true, otherRoot: false });
++	finish({ ok: true, application: 'applied' }); await flush();
++	const rebuiltScope = await import('../lib/operationJobs.js');
++	assert.deepEqual(rebuiltScope.operationStatus(root, task.job.id).result, { ok: true, application: 'applied' });
++	assert.throws(() => startOperation(root, requestId, 'uninstall', { slug: 'demo' }, () => {}), /另一操作/);
++	const failure = startOperation(root, randomUUID(), 'upgrade', {}, () => { throw new Error('activation failed'); });
++	failure.run(); await flush();
++	assert.deepEqual(operationStatus(root, failure.job.id).result, { ok: false, error: 'activation failed' });
++});
++
++test('客户端重连保留请求编号，轮询中断不会重发安装或谎报成功', async () => {
++	const window = {};
++	vm.runInNewContext(await readFile(new URL('../lib/client.state.js', import.meta.url), 'utf8'), { window, AbortController, setTimeout, clearTimeout });
++	const submissions = [], failure = { ok: false, error: 'activation failed' };
++	let reads = 0;
++	const result = await window.MarketplaceState.runOperation('install', { slug: 'demo' }, {
++		requestId: randomUUID(), wait: async () => {},
++		fetchImpl: async (url, init) => {
++			if (init.method === 'POST') {
++				submissions.push(JSON.parse(init.body));
++				if (submissions.length === 1) { throw new Error('ack connection lost'); }
++				return { ok: true, json: async () => ({ ok: true, jobId: 'same-job' }) };
++			}
++			reads++;
++			if (reads === 1) { throw new Error('webserver reloading'); }
++			return { ok: true, json: async () => reads === 2 ? { ok: true, pending: true } : { ok: true, pending: false, result: failure } };
++		}
++	});
++	assert.deepEqual({ result, sameSubmission: JSON.stringify(submissions[0]) === JSON.stringify(submissions[1]), submissions: submissions.length, reads }, { result: failure, sameSubmission: true, submissions: 2, reads: 3 });
++});
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-plugin-upgrade-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-plugin-upgrade-check.mjs
+new file mode 100644
+index 00000000000..efcaef6e057
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-plugin-upgrade-check.mjs
+@@ -0,0 +1,112 @@
++import assert from 'node:assert/strict';
++import { mkdtemp, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { Readable } from 'node:stream';
++import { test } from 'node:test';
++import { apply } from '../lib/index.js';
++import { upsertInstalled, readInstalled } from '../lib/installedLedger.js';
++import { MARKET_JWT_REF } from '../lib/marketClient.js';
++
++async function withHost(pluginManager, fn) {
++	const root = await mkdtemp(join(tmpdir(), 'marketplace-upgrade-'));
++	const originalFetch = globalThis.fetch;
++	const disposers = [];
++	let handler;
++	const detail = {
++		kind: 'plugin', slug: 'opaque-market-slug', name: 'Demo plugin', latest_version: '1.1.0',
++		versions: ['1.0.0', '1.1.0'].map(version => ({ version, manifest: { distribution: { type: 'npm', name: 'demo-plugin' } } })),
++	};
++	globalThis.fetch = async () => new Response(JSON.stringify(detail), { headers: { 'content-type': 'application/json' } });
++	const services = {
++		pluginManager,
++		credentials: { resolve: async ref => ref === MARKET_JWT_REF ? { value: 'fixture-token' } : undefined },
++		webServer: { register: route => { handler = route.handler; return () => {}; } },
++		connection: { requestRejection: () => null },
++	};
++	const ctx = {
++		on: () => () => {},
++		effect: fn => { const dispose = fn(); if (typeof dispose === 'function') { disposers.push(dispose); } return dispose; },
++	};
++	ctx.inject = (keys, fn) => {
++		if (keys.every(key => key in services)) { const dispose = fn({ ...ctx, ...services }); if (typeof dispose === 'function') { disposers.push(dispose); } }
++	};
++	try {
++		await upsertInstalled(root, { kind: 'plugin', storeId: detail.slug, packageName: 'demo-plugin', version: '1.0.0' });
++		await apply(ctx, { dataRoot: root, marketEndpoint: 'http://localhost' });
++		async function action(op, params = {}) {
++			const req = Readable.from([Buffer.from(JSON.stringify({ op, params: { kind: 'plugin', slug: detail.slug, ...params } }))]);
++			Object.assign(req, { method: 'POST', url: '/x/marketplace/api/action' });
++			let body;
++			await handler(req, { writeHead: () => {}, end: text => { body = JSON.parse(text); } });
++			return body;
++		}
++		await fn({ action, detail, ledger: () => readInstalled(root) });
++	} finally {
++		for (const dispose of disposers.reverse()) { dispose(); }
++		globalThis.fetch = originalFetch;
++		await rm(root, { recursive: true, force: true });
++	}
++}
++
++test('预览优先选择明确最新版本，同时保留用户指定版本', async () => {
++	await withHost({}, async ({ action }) => {
++		const latest = await action('previewInstall');
++		const selected = await action('previewInstall', { version: '1.0.0' });
++		const missing = await action('previewInstall', { version: '9.9.9' });
++		assert.deepEqual({ latest: latest.version, selected: selected.version, missing: missing.ok },
++			{ latest: '1.1.0', selected: '1.0.0', missing: false });
++	});
++});
++
++test('升级使用官方 updateBundle 并在确认成功后更新台账', async () => {
++	const calls = [];
++	const pm = {
++		installBundle: async () => { throw new Error('升级不应调用新增安装'); },
++		updateBundle: async (...args) => { calls.push(args); return { result: { changed: true, application: 'restart-required' } }; },
++	};
++	await withHost(pm, async ({ action, ledger }) => {
++		const result = await action('upgrade', { version: '1.1.0' });
++		assert.deepEqual({ ok: result.ok, restartRequired: result.restartRequired, version: (await ledger())[0].version, calls },
++			{ ok: true, restartRequired: true, version: '1.1.0', calls: [['demo-plugin', '1.1.0', undefined]] });
++	});
++});
++
++test('升级优先使用所选版本 manifest，忽略过时的包级发布源投影', async () => {
++	const calls = [];
++	const pm = { installBundle: async () => { throw new Error('Unexpected install'); }, updateBundle: async (...args) => { calls.push(args); return { result: { application: 'applied' } }; } };
++	await withHost(pm, async ({ action, detail }) => {
++		detail.versions[1].distribution = { type: 'npm', name: 'outdated-projection' };
++		const result = await action('upgrade', { version: '1.1.0' });
++		assert.deepEqual({ ok: result.ok, calls }, { ok: true, calls: [['demo-plugin', '1.1.0', undefined]] });
++	});
++});
++
++test('官方升级失败保留旧台账并显示诊断；商品不能更换包名', async () => {
++	let calls = 0;
++	const pm = {
++		installBundle: async () => { throw new Error('unexpected install'); },
++		updateBundle: async () => { calls++; return { result: { application: 'failed', error: { code: 'operation-error', diagnostic: 'HMR module path missing' } } }; },
++	};
++	await withHost(pm, async ({ action, detail, ledger }) => {
++		const failed = await action('upgrade', { version: '1.1.0' });
++		detail.versions[1].manifest.distribution.name = 'another-plugin';
++		const renamed = await action('upgrade', { version: '1.1.0' });
++		assert.deepEqual({ ok: failed.ok, error: failed.error, renamed: renamed.ok, version: (await ledger())[0].version, calls },
++			{ ok: false, error: 'HMR module path missing', renamed: false, version: '1.0.0', calls: 1 });
++	});
++});
++
++test('升级恢复失败时显示两次失败，不谎报原版本已恢复', async () => {
++	const pm = {
++		installBundle: async () => { throw new Error('unexpected install'); },
++		updateBundle: async () => ({ result: { application: 'failed', error: { diagnostic: 'new module failed' } },
++			restore: { application: 'failed', error: { diagnostic: 'old module failed' } } }),
++	};
++	await withHost(pm, async ({ action, ledger }) => {
++		const failed = await action('upgrade', { version: '1.1.0' });
++		assert.deepEqual({ ok: failed.ok, restore: failed.restoreApplication, version: (await ledger())[0].version },
++			{ ok: false, restore: 'failed', version: '1.0.0' });
++		assert.match(failed.error, /new module failed.*恢复原版本也失败：old module failed/);
++	});
++});
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-review-permissions-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-review-permissions-check.mjs
+new file mode 100644
+index 00000000000..0b88a5e22cb
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-review-permissions-check.mjs
+@@ -0,0 +1,21 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { createMarketClient, MARKET_JWT_REF } from '../lib/marketClient.js';
++
++test('旧审核列表缺权限时读取详情的服务端权限，保留外部只读裁决', async () => {
++	const calls = [];
++	const client = createMarketClient({
++		config: { marketEndpoint: 'http://localhost' },
++		credentials: { resolve: async ref => ref === MARKET_JWT_REF ? { value: 'qa-token' } : undefined },
++		fetchImpl: async url => {
++			const path = new URL(url).pathname; calls.push(path);
++			const body = path.endsWith('/admin/review')
++				? { items: [{ slug: 'local' }, { slug: 'external' }, { slug: 'new', permissions: { canReview: true } }], total: 3 }
++				: { permissions: { canReview: path.endsWith('/local') } };
++			return new Response(JSON.stringify(body));
++		},
++	});
++	const result = await client.reviewList();
++	assert.deepEqual(result.items.map(x => x.permissions.canReview), [true, false, true]);
++	assert.deepEqual(calls, ['/api/v1/admin/review', '/api/v1/packages/local', '/api/v1/packages/external']);
++});
+diff --git a/dsh-plugins/vssaros-marketplace/test/run-upgrade-backup-lifecycle-check.mjs b/dsh-plugins/vssaros-marketplace/test/run-upgrade-backup-lifecycle-check.mjs
+new file mode 100644
+index 00000000000..326f0853194
+--- /dev/null
++++ b/dsh-plugins/vssaros-marketplace/test/run-upgrade-backup-lifecycle-check.mjs
+@@ -0,0 +1,28 @@
++import assert from 'node:assert/strict';
++import { mkdtemp, readFile, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { test } from 'node:test';
++import { installBundle } from '../lib/installers.js';
++import { listRollbackPoints, restoreRollbackPoint } from '../lib/upgradeBackup.js';
++import { readInstalled, upsertInstalled } from '../lib/installedLedger.js';
++
++test('真实安装与升级生成的分类型备份可列举、恢复，台账同步旧版本', async () => {
++	const root = await mkdtemp(join(tmpdir(), 'marketplace-backup-'));
++	const files = version => [{ path: 'SKILL.md', data: Buffer.from(`---\nname: same-id\nversion: ${version}\n---\n${version}`) }];
++	try {
++		await installBundle({ dataRoot: root, kind: 'skill', storeId: 'same-id', version: '1.0.0', files: files('1.0.0') });
++		await installBundle({ dataRoot: root, kind: 'skill', storeId: 'same-id', version: '1.1.0', files: files('1.1.0'), upgrade: true });
++		await upsertInstalled(root, { kind: 'skill', storeId: 'same-id', version: '1.1.0' });
++		await installBundle({ dataRoot: root, kind: 'agent', storeId: 'same-id', version: '1.0.0', files: [{ path: '.agent.md', data: Buffer.from('old agent') }] });
++		await installBundle({ dataRoot: root, kind: 'agent', storeId: 'same-id', version: '1.1.0', files: [{ path: '.agent.md', data: Buffer.from('new agent') }], upgrade: true });
++		const points = await listRollbackPoints({ dataRoot: root });
++		assert.deepEqual(points.map(point => point.kind).sort(), ['agent', 'skill']);
++		const skill = points.find(point => point.kind === 'skill');
++		const restored = await restoreRollbackPoint({ dataRoot: root, kind: 'skill', storeId: 'same-id', ts: skill.ts });
++		assert.deepEqual({ ok: restored.ok, version: (await readInstalled(root))[0].version,
++			body: await readFile(join(root, 'skills/same-id/SKILL.md'), 'utf8'), agent: await readFile(join(root, 'agents/same-id/.agent.md'), 'utf8') },
++			{ ok: true, version: '1.0.0', body: files('1.0.0')[0].data.toString(), agent: 'new agent' });
++		assert.equal((await listRollbackPoints({ dataRoot: root, kind: 'skill' })).length, 1);
++	} finally { await rm(root, { recursive: true, force: true }); }
++});

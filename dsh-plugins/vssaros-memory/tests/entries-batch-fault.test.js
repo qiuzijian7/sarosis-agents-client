@@ -37,7 +37,7 @@ function lossless(value) {
   assert.deepEqual(JSON.parse(s), value)
 }
 
-test('entries 多轨批量：单轨抛异常时其余轨道照常写入、失败被记录、返回无损', async () => {
+test('entries 多轨批量：任一轨失败整批回滚、失败被记录、返回无损', async () => {
   const { dir, store, tool, agent } = setup()
   const origAdd = store.add.bind(store)
   // 让 project 轨写入抛异常（模拟锁文件删除失败等意外）
@@ -59,10 +59,10 @@ test('entries 多轨批量：单轨抛异常时其余轨道照常写入、失败
   assert.equal(result.multi.length, 2, '两轨结果都必须返回，不能丢轨道')
   const daily = result.multi.find((m) => m.target === 'daily')
   const project = result.multi.find((m) => m.target === 'project')
-  assert.equal(daily.ok, true)
+  assert.equal(daily.ok, false)
   assert.equal(project.ok, false)
-  assert.match(project.message, /写入异常/, '失败原因必须给 LLM 看到')
-  assert.equal(store.entriesOf('daily').length, 1, '正常轨必须真实落盘')
+  assert.match(project.message, /模拟锁文件删除失败/, '失败原因必须给 LLM 看到')
+  assert.equal(store.entriesOf('daily').length, 0, '先前写入必须回滚')
   lossless(result)
   rmSync(dir, { recursive: true, force: true })
 })

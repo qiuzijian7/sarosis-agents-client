@@ -745,7 +745,7 @@ export function PromptView(props: ConvViewProps & PromptViewProps): JSX.Element 
         )
       if (immediate) {
         const name = data.injection.title
-        showNotice((data as { steered: boolean }).steered ? say('injectedNow').replace('{name}', name) : say('injectedNowFallback').replace('{name}', name))
+        showNotice('steered' in data && data.steered === true ? say('injectedNow').replace('{name}', name) : say('injectedNowFallback').replace('{name}', name))
       } else {
         await afterInjected(data.injection)
       }
@@ -1362,7 +1362,7 @@ export function PromptView(props: ConvViewProps & PromptViewProps): JSX.Element 
                         type="button"
                         className="pm-tool-btn"
                         title={say('injectNowBtnHint')}
-                        onClick={() => void injectNow(selected.id)}
+                        onClick={() => { if (selected) void injectNow(selected.id) }}
                       >
                         {say('injectNowBtn')}
                       </button>

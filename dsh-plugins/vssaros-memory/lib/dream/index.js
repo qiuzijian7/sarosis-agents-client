@@ -20,6 +20,7 @@ import { readState } from './state.js'
 import { applyProposals } from './writer.js'
 import { createLlmRoles } from './roles.js'
 import { readIndex, writeIndex } from './index-md.js'
+import { humanMemoryContext } from '../repository.js'
 
 /**
  * 从运行时配置解析本轮参数（纯函数）。
@@ -37,7 +38,19 @@ export function dreamOptionsOf(runtime = {}, overrides = {}) {
     groupSize: intOrDefault(o.groupSize !== undefined ? o.groupSize : r.dreamGroupSize, 20, 1, 50),
     maxFiles: intOrDefault(o.maxFiles !== undefined ? o.maxFiles : r.dreamMaxFiles, 500, 1, 500),
     approvalMode: r.dreamApprovalMode === 'approved' ? 'approved' : 'report',
+    budget: { maxTokens: intOrDefault(r.dreamMaxTokens, 250000, 1024, 2000000), maxTurns: intOrDefault(r.dreamMaxTurns, 100, 3, 1000) },
+    retries: intOrDefault(r.dreamRetries, 2, 0, 3),
   }
+}
+
+/** Bind the observed revision before human review so a later correction rejects stale proposals. */
+export function bindDreamProposal(store, proposal) {
+  if (!['replace', 'archive'].includes(proposal.op)) return proposal
+  if (!store?.recordsOf) return null
+  const source = proposal.sourceContext
+  const agent = { session: { id: source?.sessionId, header: { cwd: source?.cwd, agentPreset: source?.agentPreset, botIdentity: source?.botIdentity } } }
+  const matches = store.recordsOf(proposal.target, agent).filter(row => row.content.includes(proposal.match))
+  return matches.length === 1 ? { ...proposal, entryId: matches[0].id, expectedRevision: matches[0].revision } : null
 }
 
 /** 默认确定性 analyzer：只读转录文本，不产提案（P0 保守实现）。 */
@@ -110,23 +123,30 @@ export function createDreamController({
   }
 
   /** 手动预览一轮：只写 dream/runs/**，绝不写记忆六轨。 */
-  async function run({ since = 0, until = Date.now() } = {}) {
+  async function run({ since, until = Date.now() } = {}) {
     const runtime = runtimeOf()
     const options = dreamOptionsOf(runtime)
     // llm 缺席 ⇒ roles === null ⇒ 回落保守实现（headless / TUI 安全降级）。
     // 配了 dreamRefuterModel 时，只有 refuter 改用独立模型，其余角色仍继承。
-    const roles = createLlmRoles({ llm: llmOf(), refuterModel: runtime.dreamRefuterModel ?? null })
+    const roles = createLlmRoles({ llm: llmOf(), refuterModel: runtime.dreamRefuterModel ?? null, budget: options.budget })
     const exported = await exportSessions({
       dshHome, memoryDir,
       outDir: join(root, 'runs', `preview-${Date.now()}`, 'transcripts'),
-      since, until, maxFiles: options.maxFiles,
+      since: since ?? 0, until, maxFiles: options.maxFiles,
+      checkpoints: readState(stateFile).sessions ?? {},
+      checkpointVersion: roles?.promptVersion ?? 'conservative-v2',
     })
     const result = await runDream({
       files: exported.files,
       outDir: root,
       stateFile,
       groupSize: options.groupSize,
+      budget: options.budget,
+      retries: options.retries,
       models: roles?.models,
+      usage: roles?.usage,
+      promptVersion: roles?.promptVersion,
+      bindProposal: proposal => bindDreamProposal(store, proposal),
       analyze: roles?.analyze ?? conservativeAnalyze,
       organize: roles?.organize ?? conservativeOrganize,
       refute: roles?.refute ?? conservativeRefute,
@@ -145,7 +165,7 @@ export function createDreamController({
    * P1 受控写入：默认 dry-run，`apply === true` 才经 writer 落盘。
    * 两道闸：①审批模式必须是 approved；②审批必须显式给 runId。
    */
-  async function applyRun({ runId, apply = false, indices = null } = {}) {
+  async function applyRun({ runId, apply = false, indices = null, sessionId } = {}) {
     const options = dreamOptionsOf(runtimeOf())
     if (apply === true && options.approvalMode !== 'approved') {
       // 只报告模式下连 proposals.json 都不读：不泄露、不写盘、不留半成品。
@@ -160,7 +180,7 @@ export function createDreamController({
       : all
     const safe = String(runId ?? '').replace(/[^A-Za-z0-9._-]/g, '')
     const runDir = join(root, 'runs', safe)
-    const agent = typeof resolveAgent === 'function' ? (resolveAgent() ?? {}) : {}
+    const agent = typeof resolveAgent === 'function' ? (resolveAgent(sessionId) ?? {}) : {}
     const result = applyProposals({
       proposals: chosen,
       store,
@@ -168,6 +188,8 @@ export function createDreamController({
       agent,
       runDir,
       apply: apply === true,
+      context: apply === true ? humanMemoryContext(agent, { kind: 'dream-approved' }) : undefined,
+      operationId: `dream:${safe}:${chosen.map(p => all.indexOf(p)).join(',')}`,
     })
     if (apply === true) {
       await writeFile(join(runDir, 'apply-result.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')

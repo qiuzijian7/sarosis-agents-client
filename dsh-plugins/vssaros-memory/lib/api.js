@@ -35,6 +35,10 @@
 import { URL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createDreamController } from './dream/index.js'
+import { createMemoryRepository, humanMemoryContext } from './repository.js'
+import { searchMemory, readMemorySource } from './retrieval.js'
+
+const humanEdit = (agent, body = {}) => humanMemoryContext(agent, { kind: 'ui', entryId: body.entryId, expectedRevision: body.expectedRevision, operationId: body.operationId, pinned: body.pinned === true })
 import { dreamTaskSpec } from './dream/task-spec.js'
 import { translate, getLocale, MISC2_DICT } from './i18n.js'
 
@@ -134,7 +138,9 @@ function resolveBotAgent(body, deps) {
  * @returns {() => void} the httpServer registration disposer.
  */
 export function installApi(ctx, deps) {
-  const { store, archive, queue, todoStore, getRuntime, updateRuntime } = deps
+  const { archive, queue, todoStore, getRuntime, updateRuntime } = deps
+  const store = deps.store?.transaction || !deps.store?.dir || !deps.store?.pathOf
+    ? deps.store : createMemoryRepository(deps.store, archive, { getRuntime })
   // 待办能力开关（todoEnabled）守卫：关闭时待办相关端点返回 503
   // TODO_DISABLED（机器可判定的错误码），数据文件不受影响。
   const todoDisabled = () => getRuntime().todoEnabled === false
@@ -154,7 +160,7 @@ export function installApi(ctx, deps) {
   const dream = memoryDir
     ? createDreamController({
         memoryDir, dshHome: dirname(memoryDir),
-        store: deps.store, archive: deps.archive, resolveAgent: deps.resolveAgent,
+        store, archive: deps.archive, resolveAgent: deps.resolveAgent,
         getRuntime: deps.getRuntime, getLlm: deps.getLlm,
       })
     : null
@@ -164,6 +170,29 @@ export function installApi(ctx, deps) {
     const path = url.pathname
     const segments = path.split('/').filter(Boolean)
     try {
+      if (path.startsWith('/memory-evolve/memory-sync/') && getRuntime().syncEnabled === false) {
+        sendJson(res, 503, { ok: false, code: 'SYNC_DISABLED', error: 'Memory sync is disabled' })
+        return
+      }
+      if (req.method === 'GET' && path === '/memory-evolve/api/memory/search') {
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        const agent = deps.resolveAgent?.(sessionId) ?? { session: { id: sessionId, header: { cwd: deps.resolveCwd?.(sessionId) } } }
+        sendJson(res, 200, searchMemory(store, agent, { query: url.searchParams.get('query'), branch: agent?.session?.header?.cwd ? gitBranch(agent.session.header.cwd) : undefined }))
+        return
+      }
+      if (req.method === 'GET' && path === '/memory-evolve/api/memory/source') {
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        const agent = deps.resolveAgent?.(sessionId) ?? { session: { id: sessionId, header: { cwd: deps.resolveCwd?.(sessionId) } } }
+        sendJson(res, 200, readMemorySource(store, url.searchParams.get('target'), url.searchParams.get('entryId'), agent, 4096, gitBranch(agent?.session?.header?.cwd)))
+        return
+      }
+      if (req.method === 'POST' && path === '/memory-evolve/api/memory/pin') {
+        const body = await readBody(req)
+        const agent = body.target === 'bot' ? resolveBotAgent(body, deps) : { session: { id: body.sessionId, header: { cwd: deps.resolveCwd?.(body.sessionId) } } }
+        const outcome = store.pinEntry(body.target, body.match ?? '', body.pinned === true, agent, humanEdit(agent, body))
+        sendJson(res, outcome.ok ? 200 : 409, outcome)
+        return
+      }
       // 会话别名：GET 全量（面板渲染用）/ PUT 设置 / DELETE 清除
       if (req.method === 'GET' && path === '/memory-evolve/api/aliases') {
         sendJson(res, 200, { aliases: aliases.all() })
@@ -226,6 +255,7 @@ export function installApi(ctx, deps) {
           runId: String(body?.runId ?? ''),
           apply: body?.apply === true,
           indices: Array.isArray(body?.indices) ? body.indices : null,
+          sessionId: String(body?.sessionId ?? ''),
         })
         sendJson(res, result.ok ? 200 : 422, result)
         return
@@ -617,7 +647,8 @@ export function installApi(ctx, deps) {
         const body = await readBody(req)
         if (body?.action !== 'restore') throw new Error('action 必须是 restore')
         const agent = resolveBotAgent(body, deps)
-        sendJson(res, 200, await hist.restore(store.locate('bot', agent).dir, String(body?.rev ?? '')))
+        sendJson(res, 200, await hist.restore(store.locate('bot', agent).dir, String(body?.rev ?? ''),
+          entries => store.write('bot', entries, agent, humanEdit(agent, body))))
         return
       }
       if (req.method === 'GET' && path === '/memory-evolve/api/memory-files') {
@@ -626,7 +657,7 @@ export function installApi(ctx, deps) {
         // P0（2026-11-10）：运行期根集/作用域，只读；新增字段全部可选 ⇒ 旧客户端零影响。
         const scope = deps.getWorkspaceScope?.(cwd) ?? null
         sendJson(res, 200, {
-          files: buildMemoryFiles(deps.config, deps.store, cwd, deps.resolveAgent?.(sessionId), scope),
+          files: buildMemoryFiles(deps.config, store, cwd, deps.resolveAgent?.(sessionId), scope),
           cwd: cwd ?? null,
           // Branch scope for the KEY tab: current branch + all local branches
           // ([] / null outside git — the tab then hides branch controls).
@@ -660,7 +691,8 @@ export function installApi(ctx, deps) {
         const rawBranches = body?.branches
         if (rawBranches !== undefined && !Array.isArray(rawBranches)) throw new Error('branches 必须是字符串数组')
         const branches = (rawBranches ?? []).map((b) => String(b).trim()).filter((b) => b.length > 0)
-        const outcome = store.setEntryBranches('key', match, branches, { session: { header: { cwd } } })
+        const editAgent = { session: { header: { cwd } } }
+        const outcome = store.setEntryBranches('key', match, branches, editAgent, humanEdit(editAgent, body))
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
         return
@@ -675,7 +707,8 @@ export function installApi(ctx, deps) {
         const content = String(body?.content ?? '').trim()
         if (!content) throw new Error('内容不能为空')
         const target = path.endsWith('/user') ? 'user' : 'memory'
-        const outcome = store.add(target, content, {})
+        const editAgent = { session: { id: body.sessionId ?? null, header: { cwd: deps.resolveCwd?.(body.sessionId) } } }
+        const outcome = store.add(target, content, editAgent, humanEdit(editAgent, body))
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
         return
@@ -703,7 +736,8 @@ export function installApi(ctx, deps) {
         let finalContent = content
         if (branches.length > 0) finalContent = `[branch:${branches.join(',')}] ${finalContent}`
         if (dshOnly) finalContent = `[dsh-only] ${finalContent}`
-        const outcome = store.add('key', finalContent, { session: { header: { cwd } } })
+        const editAgent = { session: { id: sessionId, header: { cwd } } }
+        const outcome = store.add('key', finalContent, editAgent, humanEdit(editAgent, body))
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
         return
@@ -726,7 +760,8 @@ export function installApi(ctx, deps) {
           const cwd = ARCHIVE[target] === 'key' ? resolveSessionCwd(body, deps) : undefined
           outcome = archive.removeExact(ARCHIVE[target], match, cwd)
         } else if (target === 'bot') {
-          outcome = store.removeExact('bot', match, resolveBotAgent(body, deps))
+          const editAgent = resolveBotAgent(body, deps)
+          outcome = store.removeExact('bot', match, editAgent, humanEdit(editAgent, body))
         } else {
           const sessionId = String(body?.sessionId ?? '')
           const cwd = deps.resolveCwd?.(sessionId)
@@ -734,7 +769,7 @@ export function installApi(ctx, deps) {
           if ((target === 'project' || target === 'key') && !cwd) {
             throw new Error('无法定位项目记忆：会话没有工作目录')
           }
-          outcome = store.removeExact(target, match, agent)
+          outcome = store.removeExact(target, match, agent, humanEdit(agent, body))
         }
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
@@ -761,7 +796,7 @@ export function installApi(ctx, deps) {
         if ((target === 'project' || target === 'key') && !cwd) {
           throw new Error('无法定位项目记忆：会话没有工作目录')
         }
-        const outcome = store.updateEntryContent(target, match, content, agent)
+        const outcome = store.updateEntryContent(target, match, content, agent, humanEdit(agent, body))
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
         return
@@ -783,7 +818,7 @@ export function installApi(ctx, deps) {
         const cwd = deps.resolveCwd?.(sessionId)
         const agent = cwd ? { session: { header: { cwd } } } : undefined
         if (target === 'key' && !cwd) throw new Error('无法定位项目关键记忆：会话没有工作目录')
-        const outcome = store.setEntryDshOnly(target, match, on, agent)
+        const outcome = store.setEntryDshOnly(target, match, on, agent, humanEdit(agent, body))
         if (!outcome.ok) throw new Error(outcome.message)
         sendJson(res, 200, outcome)
         return
@@ -806,17 +841,9 @@ export function installApi(ctx, deps) {
         if (!match) throw new Error('match 不能为空')
         const cwd = target === 'key' ? resolveSessionCwd(body, deps) : undefined
         const agent = cwd ? { session: { header: { cwd } } } : undefined
-        // 先校验目标条目确实整条存在于主轨（read-only）——无效请求（子串、
-        // 已删除条目）绝不把垃圾内容写进归档文件
-        const peeked = store.peekExact(target, match, agent)
-        if (!peeked.ok) throw new Error(peeked.message)
-        const appended = archive.append(target, peeked.entry, cwd)
-        if (!appended.ok) throw new Error(`归档写入失败：${appended.message ?? '未知错误'}（主轨条目未动，可重试）`)
-        const outcome = store.removeExact(target, match, agent)
-        if (!outcome.ok) {
-          throw new Error(`已写入归档（现有 ${appended.total} 条）但主轨删除失败：${outcome.message}——归档里多出的那条可在归档页手动清理`)
-        }
-        sendJson(res, 200, { ok: true, message: apit('api.archivedOk', { target, count: appended.total, detail: outcome.message }) })
+        const outcome = store.archiveEntry(target, match, agent, humanEdit(agent, body))
+        if (!outcome.ok) throw new Error(outcome.message)
+        sendJson(res, 200, outcome)
         return
       }
       if (req.method === 'GET' && path === '/memory-evolve/api/todo') {

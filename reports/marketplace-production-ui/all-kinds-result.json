@@ -1,0 +1,113 @@
+[
+  {
+    "kind": "mcp",
+    "preview": "安装前检查 · QA mcp\nMCP · v1.1.0 · 商城自带包（bundle）\n×\n完整性：sha256 5e1d04f90298b164…\n✓ 未发现密钥、绝对路径或未锁定的来源\n包内文件（1，扫描文本 1 个）\nconfig.json · 0 KB\n取消\n确认安装",
+    "result": {
+      "ok": true,
+      "total": 1,
+      "items": [
+        {
+          "id": "qa-market-mcp",
+          "kind": "mcp",
+          "slug": "qa-market-mcp",
+          "name": "qa-market-mcp",
+          "version": "1.1.0",
+          "installedVersion": "1.1.0",
+          "description": "",
+          "latestVersion": "",
+          "upgradable": false,
+          "installedAt": "2026-11-30T03:05:11.776Z",
+          "isLocal": false
+        }
+      ],
+      "updateCheck": "skipped"
+    }
+  },
+  {
+    "kind": "agent",
+    "preview": "安装前检查 · QA agent\nAgent · v1.1.0 · 商城自带包（bundle）\n×\n完整性：sha256 8bf5c08df1ac78b2…\n✓ 未发现密钥、绝对路径或未锁定的来源\n包内文件（1，扫描文本 1 个）\n.agent.md · 0 KB\n取消\n确认安装",
+    "result": {
+      "ok": true,
+      "total": 2,
+      "items": [
+        {
+          "id": "qa-market-agent",
+          "kind": "agent",
+          "slug": "qa-market-agent",
+          "name": "qa-market-agent",
+          "version": "1.1.0",
+          "installedVersion": "1.1.0",
+          "description": "",
+          "latestVersion": "",
+          "upgradable": false,
+          "installedAt": "2026-11-30T03:05:18.697Z",
+          "isLocal": false
+        },
+        {
+          "id": "marketplace-bot",
+          "kind": "agent",
+          "slug": "marketplace-bot",
+          "name": "marketplace-bot",
+          "version": "1.0.0",
+          "installedVersion": "1.0.0",
+          "description": "",
+          "latestVersion": "",
+          "upgradable": false,
+          "installedAt": "",
+          "isLocal": true,
+          "localId": "marketplace-bot"
+        }
+      ],
+      "updateCheck": "skipped"
+    }
+  },
+  {
+    "kind": "knowledge",
+    "preview": "安装前检查 · QA knowledge\n知识库 · v1.1.0 · 商城自带包（bundle）\n×\n完整性：sha256 ad7c5adbdc0bb04a…\n✓ 未发现密钥、绝对路径或未锁定的来源\n包内文件（1，扫描文本 1 个）\nREADME.md · 0 KB\n取消\n确认安装",
+    "result": {
+      "ok": true,
+      "total": 1,
+      "items": [
+        {
+          "id": "qa-market-knowledge",
+          "kind": "knowledge",
+          "slug": "qa-market-knowledge",
+          "name": "qa-market-knowledge",
+          "version": "1.1.0",
+          "installedVersion": "1.1.0",
+          "description": "",
+          "latestVersion": "",
+          "upgradable": false,
+          "installedAt": "2026-11-30T03:05:24.389Z",
+          "isLocal": false
+        }
+      ],
+      "updateCheck": "skipped"
+    }
+  },
+  {
+    "kind": "workbench",
+    "preview": "安装前检查 · QA workbench\n工作台 · v1.1.0 · 外部发布源（npm）\n×\n完整性：sha256 94f4ffd7f8d62fbd…\n发布源类型：npm\n包名 / 仓库：qa-market-workbench\n本体在外部发布源，安装时才下载；预览不拉取包体\n✓ 未发现密钥、绝对路径或未锁定的来源\n取消\n确认安装",
+    "result": {
+      "ok": true,
+      "total": 1,
+      "items": [
+        {
+          "id": "qa-market-workbench",
+          "kind": "workbench",
+          "slug": "qa-market-workbench",
+          "name": "qa-market-workbench",
+          "packageName": "qa-market-workbench",
+          "version": "1.1.0",
+          "installedVersion": "1.1.0",
+          "description": "",
+          "latestVersion": "",
+          "upgradable": false,
+          "installedAt": "2026-11-30T03:05:32.465Z",
+          "isLocal": false
+        }
+      ],
+      "updateCheck": "skipped"
+    }
+  }
+]

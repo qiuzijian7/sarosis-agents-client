@@ -502,7 +502,7 @@ export class AdvisorSessionStore {
             runtimeStatus: event.runtimeStatus,
             pendingCount: event.pendingCount,
             phase: event.phase,
-            inFlight: event.runtimeStatus === 'reviewing',
+            inFlight: event.runtimeStatus === 'reviewing' ? 1 : 0,
           }
         }
         continue

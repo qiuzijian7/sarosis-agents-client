@@ -329,7 +329,7 @@ export function BroadcastView(props: ConvViewProps & { t: Translate }): JSX.Elem
   }
 
   /** 展开/收起消息全文（长内容走 /content）。 */
-  const toggleExpand = async (msg: Msg, expandId: string, setExpandId: (id: string | null) => void): Promise<void> => {
+  const toggleExpand = async (msg: Msg, expandId: string | null, setExpandId: (id: string | null) => void): Promise<void> => {
     if (expandId === msg.id) {
       setExpandId(null)
       return
@@ -406,7 +406,7 @@ export function BroadcastView(props: ConvViewProps & { t: Translate }): JSX.Elem
   }
 
   /** 消息卡片（消息列表与房间消息共用）。 */
-  const renderMsgCard = (m: Msg, expandId: string, setExpandId: (id: string | null) => void): JSX.Element => {
+  const renderMsgCard = (m: Msg, expandId: string | null, setExpandId: (id: string | null) => void): JSX.Element => {
     const from = m.sender === 'system' ? (isEn() ? 'System' : '系统') : displayName(m.sender, aliases)
     const to = m.recipients.map((r) => recipientLabel(r, roomMap, aliases)).join(', ')
     const unread = m.readBy.length === 0 // 超管视角：无人读过 = 未读

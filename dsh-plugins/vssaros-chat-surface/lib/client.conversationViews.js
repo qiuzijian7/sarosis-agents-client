@@ -827,6 +827,7 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			{
 				id: "key", title: "记忆注入", fields: [
 					{ key: "keyProgressiveDisclosure", label: "注入方式", hint: "条目多时只注入摘要，模型按需再读全文", type: "enum", options: [["off", "始终全文"], ["auto", "按数据量自动"], ["on", "始终摘要"]] },
+					{ key: "memoryInjectionTokenBudget", label: "记忆注入总预算", hint: "各层记忆共享的估算 token 上限；优先保留人工固定条目和相关记忆；0 = 不注入", unit: "token", type: "int", min: 0 },
 					{ key: "keyFullInjectThreshold", label: "全文注入条数上限", unit: "条", type: "int", min: 1 },
 					{ key: "keyFullInjectCharLimit", label: "全文注入字符上限", unit: "字符", type: "int", min: 1 },
 					// ★ 2026-11-05「记忆收敛成一套」：原 Bot 设置里的「注入到 system prompt」上限并到这里（全局，所有 Bot 共用）
