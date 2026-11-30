@@ -103,6 +103,7 @@ variables:
     value: "${{ settings.WOA_GITLAB_TOKEN.password }}"
     readonly: true
     allow-modify-at-startup: false
+    sensitive: true
     props:
       type: vuex-input
       description: 工蜂 PAT（PRIVATE-TOKEN 头），create-release 步骤创建 GitLab Release 用；值引用蓝盾凭据管理 Key=WOA_GITLAB_TOKEN（Password 类型），不落明文
