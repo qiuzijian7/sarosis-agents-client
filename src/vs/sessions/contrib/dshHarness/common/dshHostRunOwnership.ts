@@ -191,6 +191,36 @@ export function planOrphanHosts(
 }
 
 /**
+ * 安装更新前，本进程能不能结束这个 Host。
+ *
+ * 接管来的 Host（`_reused`）以前一律拒绝：原拥有者优雅退出后 Host 仍常驻，
+ * 新实例接管它时没有 `_child`，会被误判成「还有别的实例在共享」⇒ 更新永远装不上。
+ * 这里只认**另一份仍活着的拥有者记录**。原拥有者已退出、记录上只剩自己 ⇒ 可以停。
+ * 记录读不了，或接管了却没有自己的记录 ⇒ 不能证明独占 ⇒ 拒绝。
+ */
+export function mayStopHostForAppUpdate(input: {
+	readonly spawnedByUs: boolean;
+	readonly hostPid: number | undefined;
+	readonly selfAppPid: number;
+	readonly records: readonly IHostRunOwnership[];
+	readonly ownershipUnreadable: boolean;
+	readonly isAlive: (pid: number) => boolean;
+}): boolean {
+	if (input.ownershipUnreadable) {
+		return false;
+	}
+	if (typeof input.hostPid === 'number' && input.records.some(record =>
+		record.hostPid === input.hostPid && record.appPid !== input.selfAppPid && input.isAlive(record.appPid))) {
+		return false;
+	}
+	if (input.spawnedByUs) {
+		return true;
+	}
+	return typeof input.hostPid === 'number' && input.records.some(record =>
+		record.hostPid === input.hostPid && record.appPid === input.selfAppPid);
+}
+
+/**
  * 从 `instanceId` 解析出**宿主主进程** pid。
  *
  * 格式：`vssaros-<appPid>-<rand8>`（见 `dshHarnessChannel.ts` 里生成 instanceId 的那行）⇒

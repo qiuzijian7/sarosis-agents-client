@@ -14,7 +14,7 @@
  */
 
 import assert from 'assert';
-import { IHostRunOwnership, planOrphanHosts } from '../../common/dshHostRunOwnership.js';
+import { IHostRunOwnership, mayStopHostForAppUpdate, planOrphanHosts } from '../../common/dshHostRunOwnership.js';
 
 const NOW = 1_700_000_000_000;
 /** 保护期（与 `dshHostReaper` 的 `OWNERSHIP_GRACE_MS` 同量级）。 */
@@ -101,5 +101,44 @@ suite('dshHarness / orphan host reaping — planOrphanHosts', () => {
 	test('单条记录的原因原样透传（排查习惯依赖这些关键字）', () => {
 		const result = plan([record({ runId: 'r1', appPid: LIVE_OWNER, hostPid: 100 })]);
 		assert.ok(!result.keep[0].reason.includes('整组保留'), '只有一条时不该套用成组话术');
+	});
+});
+
+suite('dshHarness / 安装前能否结束 Host', () => {
+	const stop = (overrides: Partial<Parameters<typeof mayStopHostForAppUpdate>[0]>) => mayStopHostForAppUpdate({
+		spawnedByUs: false, hostPid: 100, selfAppPid: SELF, records: [], ownershipUnreadable: false, isAlive, ...overrides,
+	});
+
+	test('自己拉起、没有别的活拥有者 ⇒ 可以停', () => {
+		assert.strictEqual(stop({
+			spawnedByUs: true,
+			records: [record({ runId: 'self', appPid: SELF, hostPid: 100 })],
+		}), true);
+	});
+
+	test('接管来的 Host：原拥有者已退出、记录上只剩自己 ⇒ 可以停', () => {
+		assert.strictEqual(stop({
+			records: [
+				record({ runId: 'previous', appPid: DEAD_OWNER, hostPid: 100 }),
+				record({ runId: 'self', appPid: SELF, hostPid: 100 }),
+			],
+		}), true);
+	});
+
+	test('还有别的实例活着 ⇒ 谁拉起的都不许停', () => {
+		const records = [
+			record({ runId: 'previous', appPid: DEAD_OWNER, hostPid: 100 }),
+			record({ runId: 'other', appPid: LIVE_OWNER, hostPid: 100 }),
+			record({ runId: 'self', appPid: SELF, hostPid: 100 }),
+		];
+		assert.strictEqual(stop({ spawnedByUs: true, records }), false);
+		assert.strictEqual(stop({ spawnedByUs: false, records }), false);
+	});
+
+	test('记录读不了，或接管了却没有自己的记录 ⇒ 不许停', () => {
+		assert.strictEqual(stop({ spawnedByUs: true, ownershipUnreadable: true }), false);
+		assert.strictEqual(stop({
+			records: [record({ runId: 'previous', appPid: DEAD_OWNER, hostPid: 100 })],
+		}), false);
 	});
 });

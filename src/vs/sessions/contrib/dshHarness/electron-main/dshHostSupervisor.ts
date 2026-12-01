@@ -41,7 +41,7 @@ import { isDshRowsBundleRegistered, isMcpRuntimeMountEnabled, parseMcpServers, r
 import { auditBundledPluginVersions, isVersionNewer, renderBundledVersionAudit } from '../common/dshPluginVersionAudit.js';
 import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgradableSpecOf } from '../common/dshPluginUpgrade.js';
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
-import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, hostRunOwnershipFileName, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
+import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
 import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
 import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, mergeMissingBundles, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
@@ -3627,12 +3627,13 @@ export class DshHostSupervisor extends Disposable {
 		const child = this._child;
 		try {
 			const lease = this._leaseStore?.read();
+			const hostPid = child?.pid ?? this._status.pid ?? (lease && pidAlive(lease.pid) ? lease.pid : undefined);
 			await prepareDshHostForUpdate({
-				hasHost: () => this._status.state === 'running' || !!child?.pid && pidAlive(child.pid) || !!lease && pidAlive(lease.pid),
-				ownsHost: () => !!child && !this._reused,
+				hasHost: () => this._status.state === 'running' || !!hostPid && pidAlive(hostPid),
+				ownsHost: () => this._mayStopHostForUpdate(hostPid),
 				getActivity: () => this._getActivityForUpdate(token),
 				stopHost: () => this.releaseHost(),
-				hostStopped: () => !child?.pid || !pidAlive(child.pid),
+				hostStopped: () => !hostPid || !pidAlive(hostPid),
 			}, token);
 			this._appUpdatePrepared = true;
 		} finally {
@@ -3640,16 +3641,61 @@ export class DshHostSupervisor extends Disposable {
 		}
 	}
 
+	/** 自己拉起，或接管后已没有别的活实例，才允许为安装结束 Host。记录读不了则拒绝。 */
+	private _mayStopHostForUpdate(hostPid: number | undefined): boolean {
+		return mayStopHostForAppUpdate({
+			spawnedByUs: !!this._child && !this._reused,
+			hostPid,
+			selfAppPid: process.pid,
+			...this._readHostOwnership(),
+			isAlive: pidAlive,
+		});
+	}
+
+	private _readHostOwnership(): { records: IHostRunOwnership[]; ownershipUnreadable: boolean } {
+		let names: string[];
+		try {
+			names = readdirSync(this._opts.runDir);
+		} catch (error) {
+			return { records: [], ownershipUnreadable: (error as NodeJS.ErrnoException).code !== 'ENOENT' };
+		}
+		const records: IHostRunOwnership[] = [];
+		let ownershipUnreadable = false;
+		for (const name of names) {
+			if (!runIdOfHostRunOwnershipFile(name)) { continue; }
+			try {
+				const record = parseHostRunOwnership(readFileSync(join(this._opts.runDir, name), 'utf8'));
+				if (record) { records.push(record); }
+				else { ownershipUnreadable = true; }
+			} catch { ownershipUnreadable = true; }
+		}
+		return { records, ownershipUnreadable };
+	}
+
 	public async releaseHost(): Promise<void> {
-		if (!this._child) {
+		const child = this._child;
+		const candidate = !child && this._reused ? (this._status.pid ?? this._leaseStore?.read()?.pid) : undefined;
+		const adoptedPid = typeof candidate === 'number' && pidAlive(candidate) ? candidate : undefined;
+		if (!child && adoptedPid === undefined) {
 			return;
 		}
+		if (adoptedPid !== undefined && !this._mayStopHostForUpdate(adoptedPid)) {
+			throw new Error(localize('updateHostShared', "stop-failed: Host 被其他实例共享，请关闭其他实例后重试"));
+		}
 		this._appendLog('releaseHost: 结束 dsh Host（释放 native 模块的文件锁，供升级安装替换文件）');
-		const child = this._child;
 		this._setStatus({ ...this._status, state: 'stopping', bridge: 'none' });
 		await this._killChild();
-		if (child.pid && pidAlive(child.pid)) {
-			this._child = child;
+		if (adoptedPid !== undefined) {
+			await this._killPidTree(adoptedPid);
+			const deadline = Date.now() + 3_000;
+			while (pidAlive(adoptedPid) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 100));
+			}
+		}
+		const childAlive = !!child?.pid && pidAlive(child.pid);
+		const adoptedStillAlive = adoptedPid !== undefined && pidAlive(adoptedPid);
+		if (childAlive || adoptedStillAlive) {
+			if (childAlive) { this._child = child; }
 			this._setStatus({ ...this._status, state: 'error', error: 'stop-failed: Host 未退出，已阻止安装' });
 			throw new Error('stop-failed: Host 未退出，已阻止安装');
 		}
@@ -3658,7 +3704,20 @@ export class DshHostSupervisor extends Disposable {
 		this._connection = undefined;
 		this._bridge?.dispose();
 		this._bridge = undefined;
-		this._setStatus({ ...this._status, state: 'stopped', bridge: 'none' });
+		this._reused = false;
+		this._setStatus({ ...this._status, state: 'stopped', bridge: 'none', pid: undefined });
+	}
+
+	/** 结束不是本进程子进程的 Host（接管来的常驻进程没有 ChildProcess 句柄）。 */
+	private _killPidTree(pid: number): Promise<void> {
+		return new Promise(resolve => {
+			if (isWindows) {
+				execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+				return;
+			}
+			try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+			resolve();
+		});
 	}
 
 	private async _ensurePlugin(name: string, dir: string | undefined, node: IResolvedNode, dsh: IResolvedDsh, profile: string, env: NodeJS.ProcessEnv, label: string, skipUpgrade = false): Promise<string | undefined> {
