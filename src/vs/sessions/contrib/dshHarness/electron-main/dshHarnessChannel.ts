@@ -437,6 +437,14 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			}));
 		}
 		this._views.setPageCommandHandler(async command => {
+			if (command.method === 'pickProjectFolders') {
+				const picked = await dialog.showOpenDialog({
+					title: '选择源文件夹',
+					buttonLabel: '添加',
+					properties: ['openDirectory', 'multiSelections'],
+				});
+				return { handled: true, result: picked.canceled ? [] : picked.filePaths };
+			}
 			if (command.method === 'desktopUpdateStatus') {
 				return { handled: true, result: this._desktopUpdates?.snapshot.presentation ?? { phase: 'error', failure: 'configuration' } };
 			}
@@ -492,6 +500,10 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		this._register(this._supervisor.onDidChangeStatus(status => {
 			void this._applyConnection();
 			this._onDidChangeStatus.fire(status);
+			// 重启后 Host 没起来 ⇒ 本地状态页不能一直转圈；把 supervisor 的原因留在页面上。
+			if (status.state === 'error' && status.error) {
+				this._views.showHostRestartError(status.error);
+			}
 			// 等 Host 首次 running 再应用补丁：`installPluginSpec` 依赖 profile 已初始化，
 			// 且此时不会与启动阶段的伴生插件安装互相踩依赖树。
 			if (!this._pluginPatchStarted && status.state === 'running') {
@@ -1573,7 +1585,15 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			case DshHarnessChannelCommand.ReleaseHost:
 				return this._supervisor.releaseHost();
 			case DshHarnessChannelCommand.Restart:
-				return this._supervisor.restart(arg as IDshHostStartOptions);
+				try {
+					return await this._supervisor.restart(arg as IDshHostStartOptions);
+				} catch (error) {
+					this._views.cancelHostRestart();
+					throw error;
+				}
+			case DshHarnessChannelCommand.BeginHostRestart:
+				this._views.beginHostRestart();
+				return;
 			case DshHarnessChannelCommand.GetLog:
 				return this._supervisor.getLog();
 			case DshHarnessChannelCommand.RequestActionConsent: {
@@ -2275,9 +2295,17 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 						if (a.command !== 'restart') {
 							await this._applyDesktopSafeMode(a.command === 'restorePlugins');
 						}
+						// 重启开始前先显示本地状态页：stopping 的通用断线出口会把非插件视图清成 about:blank，
+						// 而安装版 Host 冷启动要十几秒；没有这一层用户看到的是无说明的纯白窗口。
+						this._views.beginHostRestart();
 						// 复用 Bootstrap 的启动选项真源：传空选项会把 keepAlive 降成 false，
 						// 应用退出即杀 Host，下次启动永远冷启动 ✗（见 `_bootstrap` 注释）。
-						return this._supervisor.restart(this._bootstrapStartOptions({}));
+						try {
+							return await this._supervisor.restart(this._bootstrapStartOptions({}));
+						} catch (error) {
+							this._views.cancelHostRestart();
+							throw error;
+						}
 					case 'toggleFullscreen': {
 						const win = getActiveDshDesktopWindow();
 						if (win && !win.isDestroyed()) {

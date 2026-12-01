@@ -194,6 +194,9 @@ check('B 方案壳：logo / 版本号 / menu + caption 高度单一真源', () =
 	assert.ok(read(HARNESS_COMMON).includes("DesktopMenuCommand = 'desktopMenuCommand'"), 'channel 枚举缺 DesktopMenuCommand');
 	assert.ok(read(CHANNEL_MAIN).includes('case DshHarnessChannelCommand.DesktopMenuCommand:'), '主进程缺 caption 命令分发');
 	assert.ok(read(CHANNEL_MAIN).includes('isDshDesktopMenuCommand('), 'caption 命令必须过封闭集校验');
+	// ★ 2026-12-01（安装版 exe 点「重启 Harness」后白屏）：命令不能只起停 Host，
+	//   stopping 前必须先把原生视图切到本地状态页，否则十几秒冷启动期是纯白窗口。
+	assert.ok(read(CHANNEL_MAIN).includes('this._views.beginHostRestart()'), 'caption 重启必须在停机前切状态页');
 	assert.ok(read(DESKTOP_MAIN).includes('DSH_DESKTOP_CAPTION_H'), 'WCO 高度必须与壳共用同一常量');
 	assert.ok(read(DESKTOP_MAIN).includes('version='), '品牌名 / 版本号必须由主进程随 URL 下发');
 	assert.ok(read(PRELOAD_AUX).includes('once(channel: string'), 'preload-aux 没有 once ⇒ 原生菜单回执永远收不到');

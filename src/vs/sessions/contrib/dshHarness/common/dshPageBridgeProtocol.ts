@@ -7,6 +7,7 @@ import { clampPercent, isAppUpdatePhase, type AppUpdatePhase, type AppUpdateSour
 import { validateUpgradeJobState, type IUpgradeJobState } from './dshUpgradeJob.js';
 import { validateUpgradePolicyState, type IUpgradePolicyState } from './dshUpgradePolicy.js';
 import { validateRestartPlan, type IRestartPlan } from './dshRestartScope.js';
+import { validateCreateProjectWorkspaceInput } from '../../agentStudio/common/createProjectWorkspace.js';
 
 /**
  * 页面桥 v1：dsh 页面（WebContentsView）里的 `window.vssarosDsh` ↔ VsSaros（方案第 4.4、5.5、13.2 节）。
@@ -87,8 +88,10 @@ import { validateRestartPlan, type IRestartPlan } from './dshRestartScope.js';
  *   页面既不能指定设置项、也不能附带任何内容 ⇒ 无参、无写能力 ✓。
  * 2026-10-26：`19 → 20`，新增 `importCodeWorkspace` —— 请 IDE 侧导入一个 `.code-workspace` 文件
  *   （选文件 → 解析 folders → 落一条多根工作区记录 → 各根注册进 dsh）。**只导入，不切窗口** ✓。
+ * 2026-12-01：`30 → 31`，新增 `pickProjectFolders` / `createProjectWorkspace` ——
+ *   页面弹窗通过原生对话框多选源文件夹，再由 IDE 侧生成 `.code-workspace` 并登记为多根工作区。
  */
-export const DSH_PAGE_BRIDGE_VERSION = 30;   // 2026-11-23：`29 → 30`，新增 `upgradeAll`（宿主串行编排批量升级）
+export const DSH_PAGE_BRIDGE_VERSION = 31;   // 2026-12-01：`30 → 31`，新增 `pickProjectFolders` / `createProjectWorkspace`
 
 /** preload → 主进程的 IPC 通道（经 webContents.ipc，作用域限于该视图）。 */
 export const DSH_PAGE_IPC_INVOKE = 'vssaros:dsh:page';
@@ -1041,6 +1044,13 @@ export type DshPageCommand =
 	 */
 	| { readonly method: 'importCodeWorkspace' }
 	/**
+	 * 创建项目（2026-12-01）：页面填项目名并多选源文件夹，宿主把选中的目录写进
+	 * 一份标准 `.code-workspace` 文件，再落一条多根工作区记录并注册到 dsh。
+	 */
+	| { readonly method: 'createProjectWorkspace'; readonly name: string; readonly folders: readonly string[] }
+	/** 原生多选文件夹对话框：页面只请求选择，不指定路径。 */
+	| { readonly method: 'pickProjectFolders' }
+	/**
 	 * 请 **IDE 侧**登录（2026-10-21，桥 `16 → 17`）：dsh 窗口里的「登录」按钮**不自己登录**，
 	 * 而是请 IDE 走它那套账号流程（TOF/OA：开系统浏览器）⇒ 窗口与 IDE **同一份登录态** ✓。
 	 *
@@ -1173,6 +1183,8 @@ export const DSH_PAGE_COMMANDS_WITHOUT_IDE_UI: ReadonlySet<Exclude<DshPageComman
 	// ★ 2026-10-26（桥 `19 → 20`）：导入 .code-workspace 用的是**原生文件对话框**（自带前台）
 	//   ⇒ 不许因为"点了导入"就把 IDE 主窗口拉到前台（desktop 模式下那正是用户要避免的形态 ✗）。
 	'importCodeWorkspace',
+	// ★ 2026-12-01：创建项目弹窗自带界面，原生保存对话框也自带前台 ⇒ 不许把 IDE 主窗口拉出来。
+	'pickProjectFolders', 'createProjectWorkspace',
 	'signInIde', 'signOutIde',   // ★ 账号动作：浏览器里登录，IDE 窗口不必露面 ⇒ 不许切模式 ✗
 	// ★ 2026-10-23（桥 `18 → 19`）：升级动作用的是**图标 + 面板**，全都长在 desktop 窗口里
 	//   ⇒ 不许因为"点了检查更新"就把 IDE 主窗口拉到前台（那正是用户要避免的形态 ✗）。
@@ -1395,6 +1407,13 @@ export function validatePageCommand(raw: unknown): DshPageCommand | undefined {
 			// ⚠ 漏了这个 case ⇒ 命令落到 default 被**静默丢弃** ⇒ 页面点了没反应（日志里也什么都没有）✗
 			//   —— 这正是本文件里 `newSession` 那条注释警告过的事 ⇒ 新增命令必须在这里加 case ✓。
 			return { method: 'importCodeWorkspace' };
+		}
+		case 'createProjectWorkspace': {
+			const validated = validateCreateProjectWorkspaceInput(r.name, r.folders);
+			return validated ? { method: 'createProjectWorkspace', name: validated.name, folders: validated.folders } : undefined;
+		}
+		case 'pickProjectFolders': {
+			return { method: 'pickProjectFolders' };
 		}
 		case 'rightbarBrowser': {
 			// 右侧栏内嵌浏览器：mount / bounds 必带矩形，navigate 必带 http(s) URL；其余动作不带参数。

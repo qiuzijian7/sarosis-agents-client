@@ -140,7 +140,8 @@
 		// ★ 2026-11-05：`25 → 26`（新增 `rightbarBrowser` —— 右侧栏内嵌浏览器）。
 		// ★ 2026-11-17：`26 → 27`（新增 `createWorktree` / `removeWorktree` —— worktree 意图转发给 dsh Host）。
 		// ★ 2026-11-23：29 → 30（新增 upgradeAll —— 宿主侧串行编排的批量升级任务）。
-		bridgeVersion: 30,
+		// ★ 2026-12-01：30 → 31（新增 pickProjectFolders / createProjectWorkspace —— 创建项目并生成 .code-workspace）。
+		bridgeVersion: 31,
 		surface,
 		// ★ 2026-10-18：`chatOnly` 也放进 bridge（**同步可知**）。
 		//   为什么不能只靠 `data-vssaros-chat-only`：那个 DOM 标记要等 DOMContentLoaded 才写，
@@ -262,6 +263,9 @@
 		// 工作区记录 → 各根注册进 dsh）。**只导入，不切窗口** ✓（页面桥是单向的 ⇒ 结果由 IDE 通知
 		// + 工作区记录推送体现）。
 		importCodeWorkspace: () => invoke({ method: 'importCodeWorkspace' }),
+		// ★ 2026-12-01（桥 30 → 31）：「创建项目」弹窗把项目名 + 多个源文件夹交给宿主；
+		//   宿主写标准 .code-workspace、落多根工作区记录、把各根注册进 dsh。
+		createProjectWorkspace: (name: string, folders: string[]) => invoke({ method: 'createProjectWorkspace', name, folders }),
 		// 打开 Agent 商城（输入框 Agents 面板的底部动作）：商城是编辑器页，页面自己开不了 ⇒ 交宿主。
 		openAgentMarket: () => invoke({ method: 'openAgentMarket' }),
 		// 打开原生 Agent 列表（花名册的宿主等价入口）；宿主找不到该视图时会回落资源管理页。
@@ -308,6 +312,8 @@
 	 *   走**专用通道**（不经页面命令白名单）：它需要返回一个字符串路径。
 	 */
 	pickFolder: () => ipcRenderer.invoke('vssaros:dsh:pick-folder'),
+	// ★ 2026-12-01：创建项目弹窗的原生多选文件夹（返回绝对路径数组；取消 ⇒ 空数组）。
+	pickProjectFolders: () => ipcRenderer.invoke('vssaros:dsh:pick-project-folders'),
 	// 方案 C2（桥 `20 → 21`）：一次点击 = 中栏会话 + 右栏设置（左右并排由宿主布局）
 	openBot: (agentId: string, name?: string) => invoke({ method: 'openBot', agentId, name }),
 		// 打开知识库设置 / 关系图谱（桥 `6 → 7`，2026-10-15）：与上面 `openAgentSettings` 同源 ——
@@ -364,58 +370,6 @@
 			call: (id: string, body: string) => ipcRenderer.invoke('vssaros:dsh:prompt-rpc', id, body),
 			cancel: (id: string) => ipcRenderer.send('vssaros:dsh:prompt-rpc-cancel', id),
 		});
-		contextBridge.executeInMainWorld({ func: () => {
-			const target = window as typeof window & {
-				vssarosDshPrompt: { version: number; call(id: string, body: string): Promise<string>; cancel(id: string): void };
-				__DSH_TRANSPORT__?: { fetch?: typeof fetch; rpc?: unknown };
-			};
-			const previous = target.__DSH_TRANSPORT__;
-			const bridge = target.vssarosDshPrompt;
-			if (previous?.rpc || !bridge || bridge.version < 2) { return; }
-			const fallback = previous?.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => window.fetch(input, init));
-			const fetchStop = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-				const url = new URL(String(input), document.baseURI);
-				if (url.origin !== location.origin || url.pathname !== '/api/session/cancel'
-					|| url.search || url.hash || url.username || url.password
-					|| init?.method !== 'POST' || typeof init.body !== 'string') {
-					return fallback(input, init);
-				}
-				let packet: { rpcId?: string; method?: string; payload?: { args?: { request?: { sessionId?: string } } } };
-				try { packet = JSON.parse(init.body); } catch { return fallback(input, init); }
-				if (!packet || typeof packet !== 'object') { return fallback(input, init); }
-				const id = packet.rpcId;
-				const sid = packet.payload?.args?.request?.sessionId;
-				if (typeof id !== 'string' || typeof sid !== 'string' || !id || !sid || packet.method !== 'session/cancel') { return fallback(input, init); }
-				const signal = init.signal;
-				signal?.throwIfAborted();
-				const startedAt = performance.now();
-				const report = (phase: string) => {
-					try {
-						window.dispatchEvent(new CustomEvent('vssaros-stop-transport', {
-							detail: { sessionId: sid, rpcId: id, phase, startedAt, elapsedMs: performance.now() - startedAt },
-						}));
-					} catch { }
-				};
-				let abort!: () => void;
-				const aborted = new Promise<never>((_resolve, reject) => {
-					abort = () => { bridge.cancel(id); reject(signal?.reason); };
-					signal?.addEventListener('abort', abort, { once: true });
-				});
-				report('requesting');
-				try {
-					const body = await Promise.race([bridge.call(id, init.body), aborted]);
-					signal?.throwIfAborted();
-					report('received');
-					return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
-				} catch (error) {
-					report('failed');
-					throw error;
-				} finally {
-					signal?.removeEventListener('abort', abort);
-				}
-			};
-			target.__DSH_TRANSPORT__ = { ...previous, fetch: fetchStop };
-		} });
 
 	// 主题同步（方案 5.13.2 P2）：工作台推 dsh token 覆盖层。preload 与页面是隔离世界但共享 DOM ——
 	// 数据存 documentElement.dataset（插件晚于推送加载也能读到），事件经 DOM 派发给已加载的插件。

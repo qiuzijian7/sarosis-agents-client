@@ -986,6 +986,8 @@ export const enum DshHarnessChannelCommand {
 	Start = 'start',
 	Stop = 'stop',
 	Restart = 'restart',
+	/** 用户主动重启前，把视图切到本地"正在重启"状态页，避免停机期白屏。 */
+	BeginHostRestart = 'beginHostRestart',
 	/**
 	 * **结束 dsh Host，释放 native 模块的文件锁**（2026-10-29）。
 	 *
