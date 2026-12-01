@@ -107,9 +107,11 @@ suite('chat-surface 工具卡（官方卡 + 打开通路改接）', () => {
 			const service = makeFake(official);
 			const state: Record<string, unknown> = { sessionId: 's1' };
 			const sessions = { list: { getSnapshot: () => ({ byId: { s1: { cwd: 'C:/ws/proj' } } }) } };
+			// ★ 2026-10-30 起 desktop 窗口（shell.ide 假）整段不装 ⇒ 这两条测的是 IDE 交互路径，
+			//   夹具必须显式标成 IDE ✓（否则 openResource 根本不会被改接，属于假红）。
 			chunk.install(
 				{ get: (name: string) => (name === 'sidebarRight' ? service : name === 'sessions' ? sessions : undefined) },
-				{ state, bridge: { openFile: (path: string, range: any) => { opened.push({ path, range }); } } },
+				{ state, ide: true, bridge: { openFile: (path: string, range: any) => { opened.push({ path, range }); } } },
 			);
 
 			service.openResource('dsh-resource://file/session/s1/src/a.ts', { params: { line: 7 } });
@@ -124,7 +126,7 @@ suite('chat-surface 工具卡（官方卡 + 打开通路改接）', () => {
 			const official2: { url: unknown; options?: unknown }[] = [];
 			const service2 = makeFake(official2);
 			const state2: Record<string, unknown> = { sessionId: 's1' };
-			chunk.install({ get: (n: string) => (n === 'sidebarRight' ? service2 : undefined) }, { state: state2, bridge: { openFile: () => undefined } });
+			chunk.install({ get: (n: string) => (n === 'sidebarRight' ? service2 : undefined) }, { state: state2, ide: true, bridge: { openFile: () => undefined } });
 			service2.openResource('dsh-resource://file/session/s1/src/a.ts');
 			assert.deepStrictEqual(official2.map(o => o.url), ['dsh-resource://file/session/s1/src/a.ts'], '拿不到 cwd 时回落官方');
 		});
@@ -136,7 +138,7 @@ suite('chat-surface 工具卡（官方卡 + 打开通路改接）', () => {
 			const state: Record<string, unknown> = {};
 			chunk.install(
 				{ get: (name: string) => (name === 'sidebarRight' ? service : undefined) },
-				{ state, bridge: { openFile: (path: string, range: any) => { opened.push({ path, range }); } } },
+				{ state, ide: true, bridge: { openFile: (path: string, range: any) => { opened.push({ path, range }); } } },
 			);
 			assert.strictEqual(state.openFileRoute, true, '改接应如实标记生效');
 			assert.strictEqual(state.fsToolCard, false, '不再自绘工具卡');

@@ -133,13 +133,20 @@
 		"tasks": [
 			// ★ 2026-10-25：本工作区是 multi-root（.code-workspace），**工作区级 tasks 段会覆盖
 			//   各 folder 的 .vscode/tasks.json**。此前这里没有该任务，于是 F5 的 preLaunchTask
-			//   "Start Dev App (attach-ready)" 解析不到 ⇒ 任务不执行、调试器也不起来
-			//   （表现就是「按 F5 完全没反应」，且没有任何日志）✗ ⇒ 必须同时存在于这里。
+			//   解析不到 ⇒ 任务不执行、调试器也不起来（「F5 完全没反应」，且没有任何日志）✗
+			//   ⇒ label 必须与 .vscode/launch.json 的 preLaunchTask 完全一致。
+			// ★ 2026-12-01：与 .vscode/tasks.json 同步换名 + 去掉 cmd.exe（旧 `.cmd` 用
+			//   `start /b` 继承 std 句柄 ⇒ 任务永不退出 ⇒ IDE 里残留 active 任务短路后续 F5）。
+			//   label 里的 v2 是**故意的**，别为了「统一命名」改回去，见 .vscode/tasks.json 注释。
 			{
-				"label": "Start Dev App (attach-ready)",
+				"label": "Start Dev App (attach-ready v2)",
 				"type": "process",
-				"command": "cmd.exe",
-				"args": ["/d", "/s", "/c", "${workspaceFolder:sarosis-agents-client}\\scripts\\start-dev-app.cmd"],
+				"command": "node",
+				"args": [
+					"${workspaceFolder:sarosis-agents-client}/scripts/spawn-detached.mjs",
+					"${workspaceFolder:sarosis-agents-client}/scripts/start-dev-app.mjs"
+				],
+				"options": { "cwd": "${workspaceFolder:sarosis-agents-client}" },
 				"presentation": { "reveal": "silent", "panel": "dedicated", "clear": true },
 				"problemMatcher": []
 			},

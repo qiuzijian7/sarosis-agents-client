@@ -17,6 +17,12 @@ window.__ModuleLoader__.load({
 				// 换皮 v0.2：CSS 皮肤层——只认 data-* 稳定钩子（不碰 hash 化类名）与 --dsw-alias-* token
 				// （全集 13 个，主题同步已让它们跟随 VsSaros 主题）；卸载/失败时整层消失，官方样式原样。
 				const SKIN_CSS = [
+					// ★★ 2026-12-01（真机 CDP 取证）：工作区下拉框挂在 header 的 titleCluster 内，
+					//   官方运行时给它 `overflow:clip` + mask 渐隐 ⇒ 即使面板是 position:fixed 也会被
+					//   裁掉（elementFromPoint 命中的是后面的聊天正文，不是面板）⇒ 用户看到"下拉框没更新"。
+					//   ⇒ 只在**面板展开时**（:has）解除这两层裁切；收起后官方渐隐样式原样保留 ✓。
+					"[class*=\"titleCluster\"]:has([data-vssaros-context-panel]){overflow:visible!important;mask-image:none!important;}",
+					"[class*=\"_root\"]:has([data-vssaros-context-panel]){overflow:visible!important;}",
 					// composer 卡片：描边 + 圆角 + 聚焦品牌色
 					"[data-composer-card]{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);}",
 					"[data-composer-card]:focus-within{border-color:var(--dsw-alias-brand-primary);}",

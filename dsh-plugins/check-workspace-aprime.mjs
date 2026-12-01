@@ -1,7 +1,9 @@
-// 工作区下拉 A′ 的**真 DOM 行为守卫**（2026-11-14）
+// 工作区下拉「纯净列表」的**真 DOM 行为守卫**（2026-12-01，按 mockup 落地）
 // 跑法：node dsh-plugins/check-workspace-aprime.mjs
-// 用 jsdom + 真 React 装载 client.workspace.js，覆盖顶部添加、tip 手风琴展开、
-// tip 内选当前根（不直接切）、主命令用选中根切会话。
+// 用 jsdom + 真 React 装载 client.workspace.js，覆盖：
+//   ① 顶部工具行（搜索 + ＋添加工作区）  ② 工作区行 = 一行一组、点整行直接切换
+//   ③ 多文件夹只读徽标 + 文件夹名摘要    ④ 旧 A′ 的切根 tip / cwd / 主根 / 切换按钮全不出现
+//   ⑤ 点当前行不白跑 session.start（skip-current）
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
@@ -42,12 +44,14 @@ document.documentElement.dataset.vssarosWorkspaces = JSON.stringify([
 
 const snapshot = { items: [
 	{ workspaceId: 'w1', path: '/repo/main', title: 'main', sessionIds: ['s-a'] },
-	{ workspaceId: 'w2', path: '/repo/other', title: 'other', sessionIds: [] },
+	{ workspaceId: 'w2', path: '/repo/pkg-b', title: 'pkg-b', sessionIds: [] },
+	{ workspaceId: 'w3', path: '/repo/pkg-c', title: 'pkg-c', sessionIds: [] },
+	{ workspaceId: 'w4', path: '/repo/other', title: 'other', sessionIds: [] },
 ] };
 const switches = [];
 const regs = [];
-// ★ 真机「主根无法点击切换」：让 cwd 可变，才能复现「当前 cwd 正好命中主根」的场景
-let currentCwd = '/elsewhere';
+// 会话 cwd 命中 ide-1 的主根 ⇒ 面板里恰好一行标「当前」。
+const currentCwd = '/repo/main';
 const ctx = {
 	get: (name) => {
 		if (name === 'workspaces') {
@@ -82,103 +86,109 @@ if (chip) {
 	await act(async () => { chip.click(); await tick(30); });
 }
 
-// ① 添加置顶 + 首屏无 tip
+// ① 顶部工具行 + 纯净列表结构
+const panel = q('[data-vssaros-context-panel]');
+ck('面板渲染出来', !!panel);
 const top = q('[data-vssaros-context-top]');
 ck('顶部工具行存在', !!top);
 ck('＋ 添加工作区 置顶', !!top && !!top.querySelector('[data-vssaros-context-add-top]'));
-ck('tip 默认全收起', qa('[data-vssaros-wt-tip]').length === 0);
-ck('首屏无常驻「当前会话」栏', !/当前会话/.test(q('[data-vssaros-context-panel]')?.textContent || ''));
+const search = q('[data-vssaros-context-search]');
+ck('搜索框措辞随新框架改为「文件夹」', !!search && search.getAttribute('placeholder') === '搜索工作区或文件夹',
+	search ? String(search.getAttribute('placeholder')) : 'no search');
+ck('顶部不再有常驻「当前会话」栏', !!panel && !/当前会话/.test(panel.textContent || ''));
 
-// ② 点工作区行 ⇒ 展开 tip（手风琴）
-const wsRow = qa('[data-vssaros-context-item="workspace:ide-1"], [data-vssaros-context-item^="workspace:"]')[0];
-ck('有工作区行', !!wsRow, qa('[data-vssaros-context-item]').map((e) => e.getAttribute('data-vssaros-context-item')).join('|'));
-if (wsRow) {
-	await act(async () => { wsRow.click(); await tick(30); });
+// ② 一行 = 一个工作区；根行、tip、切根 UI 全不出现
+const rows = qa('[data-vssaros-context-item]');
+const wsRows = rows.filter((r) => String(r.getAttribute('data-vssaros-context-item')).indexOf('workspace:') === 0);
+const rootRows = rows.filter((r) => String(r.getAttribute('data-vssaros-context-item')).indexOf('root:') === 0);
+ck('工作区行 = 2 行（3 根合成一组 + 单根一组）', wsRows.length === 2, 'rows=' + wsRows.length);
+ck('下拉框不再平铺根行', rootRows.length === 0, 'rootRows=' + rootRows.length);
+ck('tip 已整块删除', qa('[data-vssaros-wt-tip]').length === 0);
+ck('根级「切换」按钮已删除', qa('[data-vssaros-wt-tip-switch]').length === 0);
+ck('主命令「在此根新建会话」已删除', !q('[data-vssaros-context-detail-action]'));
+const text = panel ? panel.textContent || '' : '';
+for (const banned of ['当前根', 'cwd =', '主根', '关联根', '单根 · 无需切换', '在此根新建会话', '＋ 文件夹', '＋ 添加文件夹', '切换当前根']) {
+	ck('面板不含「' + banned + '」', text.indexOf(banned) < 0, text.slice(0, 160));
 }
-const tips = qa('[data-vssaros-wt-tip]');
-ck('点行展开 tip', tips.length === 1, 'tips=' + tips.length);
-const tip = tips[0];
-if (tip) {
-	const rootRows = qa('[data-vssaros-wt-tip] [data-vssaros-context-item^="root:"]');
-	ck('tip 内有根行', rootRows.length >= 2, 'rows=' + rootRows.length);
-	ck('tip 头说明多根', /多根/.test(tip.textContent));
-	ck('tip 内有主命令', !!tip.querySelector('[data-vssaros-context-detail-action]'));
-	ck('说明默认折叠', !!tip.querySelector('details[data-vssaros-scope-info]'));
-	const go = tip.querySelector('[data-vssaros-context-detail-action]');
-	ck('主命令可点', !!go && !go.disabled);
-	// ③ ★ 真机「切换按钮无法点击」（连报三轮）：「切换」必须是**独立真实 button**，
-	//    不是 hint 文本；点它要直接切到该根，不依赖外层行冒泡。
-	const target = rootRows.find((r) => r.getAttribute('data-vssaros-context-item') === 'root:/repo/pkg-c') || rootRows[rootRows.length - 1];
-	const switchBtn = target.querySelector('[data-vssaros-wt-tip-switch]');
-	ck('「切换」是独立 button 元素', !!switchBtn && switchBtn.tagName === 'BUTTON',
-		switchBtn ? switchBtn.tagName : 'none');
-	ck('「切换」按钮未被禁用', !!switchBtn && !switchBtn.disabled,
-		switchBtn ? 'disabled=' + switchBtn.disabled : 'no button');
-	ck('按钮文案是「切换」', !!switchBtn && /切换/.test(switchBtn.textContent || ''),
-		(switchBtn?.textContent || '').slice(0, 40));
-	if (switchBtn) { await act(async () => { switchBtn.click(); await tick(30); }); }
-	ck('点「切换」按钮直接调桥', switches.length === 1 && switches[0] === '/repo/pkg-c',
-		'switches=' + switches.join('|'));
-	ck('点击后面板仍在且给出即时反馈',
-		// 「…」是同步 setNote 的标记；异步 .then 里那句用「；宿主完成后…」，不能混用
-		!!q('[data-vssaros-context-panel]') && /新建会话…/.test(q('[data-vssaros-context-panel]').textContent || ''),
-		(q('[data-vssaros-context-panel]')?.textContent || '').slice(-90));
-	const btnAfter = qa('[data-vssaros-wt-tip-switch]').find((b) => b.getAttribute('data-vssaros-wt-tip-state') === 'requested');
-	ck('按钮自身立即显示「已请求…」', !!btnAfter && /已请求/.test(btnAfter.textContent || ''),
-		btnAfter ? (btnAfter.textContent || '') : 'no requested button');
-	ck('面板可滚动（末尾反馈不被截断）',
-		q('[data-vssaros-context-panel]')?.style.overflowY === 'auto'
-		&& !!q('[data-vssaros-context-panel]')?.style.maxHeight,
-		'overflowY=' + q('[data-vssaros-context-panel]')?.style.overflowY);
-}
+ck('底部键位提示改为「↵ 打开工作区」', /↵ 打开工作区/.test(text));
+ck('多文件夹工作区展示只读「N 个文件夹」徽标', /3 个文件夹/.test(text), text.slice(0, 160));
+ck('多文件夹行给出平级的源文件夹名摘要', /main · pkg-b · pkg-c/.test(text), text.slice(0, 220));
+const currentRow = wsRows.find((r) => /当前/.test(r.textContent || ''));
+ck('恰好一行标「当前」', !!currentRow && wsRows.filter((r) => /当前/.test(r.textContent || '')).length === 1,
+	'cur=' + (currentRow ? currentRow.getAttribute('data-vssaros-context-item') : 'none'));
 
-// ④ ★ 真机「主根无法点击切换」回归：cwd 正好命中主根时（hero 常残留上一条会话的 cwd），
-//    主根不许被判成「当前项」禁用、也不许被 isCurrentRow 静默跳过。
-currentCwd = '/repo/main';
-switches.length = 0;
-await act(async () => { root.render(React.createElement(entry.comp, { sessionId: 's-a' })); await tick(30); });
+// ③ 点非当前工作区行 ⇒ 直接经宿主切换（不再需要展开 tip / 点主命令）
+const otherRow = wsRows.find((r) => r !== currentRow);
+ck('存在可切换的其它工作区行', !!otherRow);
+if (otherRow) {
+	await act(async () => { otherRow.click(); await tick(30); });
+}
+ck('点整行直接调 bridge.switchWorktree(该组主根)', switches.length === 1 && switches[0] === '/repo/other',
+	'switches=' + switches.join('|'));
+
+// ④ 重新打开面板，点当前行 ⇒ 不白跑 session.start
 if (!q('[data-vssaros-context-panel]')) {
 	const chip2 = q('[data-vssaros-context-chip]');
 	if (chip2) { await act(async () => { chip2.click(); await tick(30); }); }
 }
-// 工作区行是 toggle：按实际 tip 状态点，且每次重新查节点（React 重渲会替换 DOM）
-const clickWs = async () => {
-	const r = qa('[data-vssaros-context-item^="workspace:"]')[0];
-	if (r) { await act(async () => { r.click(); await tick(30); }); }
+const cur2 = qa('[data-vssaros-context-item^="workspace:"]').find((r) => /当前/.test(r.textContent || ''));
+ck('重开面板后当前行仍在', !!cur2);
+if (cur2) { await act(async () => { cur2.click(); await tick(30); }); }
+ck('点当前行不产生新的切换请求', switches.length === 1, 'switches=' + switches.join('|'));
+
+// ⑤ 陈旧工作台归属：sessionBindings 仍绑着 owner，但工作台没打开（active=null / available=false）
+//    ⇒ 不许把整行点击带进必然抛「请先打开可用的工作台」的 switchWorkspaceForAssistant。
+const switches2 = [];
+const assistantCalls = [];
+const staleService = {
+	active: null,
+	state: { sessionBindings: { 's-a': 'vssaros/stale' } },
+	subscribe: () => () => {},
+	docksConversation: () => true,
+	dockedSessionOf: () => 's-a',
+	available: () => false,
+	workspaceVisible: () => true,
+	switchWorkspaceForAssistant: (o, w) => {
+		assistantCalls.push([o, w]);
+		return Promise.reject(new Error('请先打开可用的工作台。'));
+	},
 };
-if (!q('[data-vssaros-wt-tip]')) { await clickWs(); }
-if (!q('[data-vssaros-wt-tip]')) { await clickWs(); }
-const tip3 = q('[data-vssaros-wt-tip]');
-ck('cwd 命中主根时 tip 头以真实 cwd 为准', !!tip3 && /当前根：main/.test(tip3.textContent || ''),
-	(tip3?.textContent || '').slice(0, 80) + ' | panel=' + !!q('[data-vssaros-context-panel]')
-	+ ' chip=' + !!q('[data-vssaros-context-chip]')
-	+ ' ws=' + qa('[data-vssaros-context-item^="workspace:"]').length
-	+ ' tips=' + qa('[data-vssaros-wt-tip]').length);
-const mainRow = qa('[data-vssaros-wt-tip] [data-vssaros-context-item="root:/repo/main"]')[0];
-ck('cwd 命中主根时主根行存在', !!mainRow);
-if (mainRow) {
-	const mainBtn = mainRow.querySelector('[data-vssaros-wt-tip-switch]');
-	ck('主根也有独立的「切换」按钮', !!mainBtn && mainBtn.tagName === 'BUTTON',
-		mainBtn ? mainBtn.tagName : 'none');
-	ck('主根按钮未被禁用', !!mainBtn && !mainBtn.disabled,
-		mainBtn ? 'disabled=' + mainBtn.disabled : 'no button');
-	ck('主根按钮写明可新建', !!mainBtn && /当前 · 新建|切换/.test(mainBtn.textContent || ''),
-		(mainBtn?.textContent || '').slice(0, 40));
-	if (mainBtn) { await act(async () => { mainBtn.click(); await tick(30); }); }
-	ck('点主根按钮真的切到 /repo/main', switches.indexOf('/repo/main') >= 0,
-		'switches=' + switches.join('|'));
+const ctx2 = {
+	...ctx,
+	inject: (_names, fn) => fn({ desktopWorkbenches: staleService, effect: (effect) => effect() }),
+};
+const shell2 = {
+	...shell,
+	state: { sessionId: 's-a' },
+	bridge: { ...shell.bridge, switchWorktree: (p) => { switches2.push(p); return Promise.resolve(); } },
+};
+const regCount = regs.length;
+mod.install(ctx2, shell2);
+const entry2 = regs.slice(regCount).find((r) => r.spec && r.spec.id === 'vssaros-context-entry');
+ck('陈旧工作台归属场景也能注册入口', !!entry2 && typeof entry2.comp === 'function');
+const host2 = document.createElement('div');
+document.body.appendChild(host2);
+const root2 = createRoot(host2);
+let stalePanelText = '';
+if (entry2) {
+	await act(async () => { root2.render(React.createElement(entry2.comp, { sessionId: 's-a' })); await tick(20); });
+	const chip2b = host2.querySelector('[data-vssaros-context-chip]');
+	if (chip2b) { await act(async () => { chip2b.click(); await tick(30); }); }
+	stalePanelText = host2.textContent || '';
+	const rows2 = [...host2.querySelectorAll('[data-vssaros-context-item^="workspace:"]')];
+	const other2 = rows2.find((r) => !/当前/.test(r.textContent || ''));
+	ck('陈旧工作台归属场景仍渲染出可切换的其它工作区行', !!other2);
+	if (other2) { await act(async () => { other2.click(); await tick(40); }); }
 }
-
-// ⑤ ★ 2026-11-16 真机「卡在已请求」回归：宿主桥直接 reject 时，按钮不许永远停在「已请求…」
-shell.bridge.switchWorktree = (p) => { switches.push(p); return Promise.reject(new Error('boom')); };
-const retryBtn = qa('[data-vssaros-wt-tip] [data-vssaros-wt-tip-switch]')
-	.find((b) => b.getAttribute('data-vssaros-wt-tip-state') === 'requested');
-if (retryBtn) { await act(async () => { retryBtn.click(); await tick(30); }); }
-ck('桥失败后按钮复位为「失败 · 重试」', !!retryBtn
-	&& retryBtn.getAttribute('data-vssaros-wt-tip-state') === 'failed'
-	&& /失败 · 重试/.test(retryBtn.textContent || ''),
-	retryBtn ? (retryBtn.getAttribute('data-vssaros-wt-tip-state') + ' / ' + (retryBtn.textContent || '')) : 'no requested button');
-
+ck('陈旧 owner 仍保留多根归组（N 个文件夹徽标 + 文件夹名摘要）',
+	/3 个文件夹/.test(stalePanelText) && /main · pkg-b · pkg-c/.test(stalePanelText),
+	stalePanelText.slice(0, 220));
+ck('陈旧 owner 不进 switchWorkspaceForAssistant', assistantCalls.length === 0, 'calls=' + assistantCalls.length);
+ck('陈旧 owner 回落普通会话切换', switches2.length === 1 && switches2[0] === '/repo/other',
+	'switches2=' + switches2.join('|'));
+ck('没有「请先打开可用的工作台」失败提示', !/请先打开可用的工作台|助手工作区切换失败/.test(host2.textContent || ''),
+	(host2.textContent || '').slice(-160));
+await act(async () => { root2.unmount(); await tick(10); });
 await act(async () => { root.unmount(); await tick(10); });
 const failed = results.filter((r) => !r.ok);
 for (const r of results) { console.log((r.ok ? '  OK  ' : '  FAIL') + '  ' + r.name + (r.extra ? ' — ' + r.extra : '')); }

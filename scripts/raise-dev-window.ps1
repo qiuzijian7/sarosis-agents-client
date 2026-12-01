@@ -1,5 +1,6 @@
-﻿# 进程名：2026-10-29 起 exe 叫 `VsSaros`（原来 `Saroasis harness`）⇒ 两个都认（过渡期兼容）
-# ★ 2026-10-30：dev 的 exe 改用独立名 `VsSaros Dev.exe`（与安装版 `VsSaros.exe` 区分开）
+﻿# 进程名：保留旧名做过渡期兼容；★ 2026-12-01 起必须再按 dev 身份过滤，
+# 否则默认名里的 `VsSaros` 会命中安装版窗口，F5 SKIP 时把安装版窗口提上来，
+# 用户看到的仍然是"dev 没启动"。
 param([string[]]$ProcessName = @('VsSaros Dev', 'VsSaros', 'Saroasis harness'))
 # ============================================================================
 # 把已经在跑的 dev 实例的窗口提到最前面。
@@ -59,9 +60,29 @@ public static class RaiseDev {
   }
 }
 '@
-$pids = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.Id })
+function Test-RaiseDevProcess($row) {
+	$exePath = [string]$row.ExecutablePath
+	$cmd = [string]$row.CommandLine
+	if ($exePath -match '(?i)[\\/]\.build[\\/]electron[\\/]') { return $true }
+	if ($cmd -match '(?i)--user-data-dir\s*=?\s*"?[^"\s]*\.vssaros-dev') { return $true }
+	return $false
+}
+$want = @($ProcessName | ForEach-Object { $_.ToLowerInvariant() })
+$pids = @()
+foreach ($row in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+	$name = ([string]$row.Name).ToLowerInvariant()
+	if (-not $name) { continue }
+	$hit = $false
+	foreach ($n in $want) {
+		$exe = if ($n.EndsWith('.exe')) { $n } else { $n + '.exe' }
+		if ($name -eq $n -or $name -eq $exe) { $hit = $true; break }
+	}
+	if (-not $hit) { continue }
+	if (-not (Test-RaiseDevProcess $row)) { continue }
+	$pids += [uint32]$row.ProcessId
+}
 if ($pids.Count -eq 0) { Write-Output 'NOTFOUND'; exit 0 }
-$h = [RaiseDev]::Find($pids)
+$h = [RaiseDev]::Find([uint32[]]$pids)
 if ($h -eq [IntPtr]::Zero) { Write-Output 'NOTFOUND'; exit 0 }
 $t = New-Object System.Text.StringBuilder 256
 [void][RaiseDev]::GetWindowTextW($h, $t, 256)

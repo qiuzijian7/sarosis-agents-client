@@ -67,7 +67,19 @@ function makeReact(store: { hooks: unknown[]; cursor: number; dirty: boolean }):
 /** 装载 chunk 并**真的执行 install()**；返回导出、每次注册的 spec/组件与"渲染 + flush"函数。 */
 function loadChunk(rel: string, ctx: Record<string, any>, shell: Record<string, unknown>) {
 	let definition: any;
-	new Function('window', read(rel))({ __ModuleLoader__: { load: (d: any) => { definition = d; } } });
+	// ★ 2026-12-01：页面侧现在用 window.dispatchEvent(new window.CustomEvent(...))
+	//   打开「创建项目」弹窗 ⇒ 桩必须真收集事件，否则相关用例只能做源码级断言 ✗。
+	const events: { type: string; detail?: unknown }[] = [];
+	class FakeCustomEvent {
+		readonly type: string;
+		readonly detail: unknown;
+		constructor(type: string, init?: { detail?: unknown }) { this.type = type; this.detail = init?.detail; }
+	}
+	new Function('window', read(rel))({
+		__ModuleLoader__: { load: (d: any) => { definition = d; } },
+		CustomEvent: FakeCustomEvent,
+		dispatchEvent: (e: { type: string; detail?: unknown }) => { events.push(e); return true; },
+	});
 	const store = { hooks: [] as unknown[], cursor: 0, dirty: false };
 	const react = makeReact(store);
 	const mod: Record<string, any> = definition.factory((id: string) => {
@@ -95,7 +107,7 @@ function loadChunk(rel: string, ctx: Record<string, any>, shell: Record<string, 
 		}
 		return tree;
 	};
-	return { exports: mod, registrations, render };
+	return { exports: mod, registrations, render, events };
 }
 
 function findByAttr(node: any, attr: string, value?: string): any {
@@ -308,7 +320,8 @@ suite('聊天页控件 · 设置菜单（client.settings.js，此前零覆盖）
 		const tree = h.render(0, {});
 		assert.strictEqual(findByAttr(tree, 'data-vssaros-settings-chip').props['aria-expanded'], true, '点开要如实回显');
 		const rows = findAll(tree, 'data-vssaros-setting').map((n: any) => n.props['data-vssaros-setting']);
-		assert.deepStrictEqual(rows, ['skin', 'usage', 'export', 'rename'], '四行：换皮/用量/导出/重命名');
+		// ★ 2026-11-21 起新增「依赖组件」行（deps）⇒ 断言按当前清单对齐，别再钉四行 ✗
+		assert.deepStrictEqual(rows, ['deps', 'skin', 'usage', 'export', 'rename'], '五行：依赖组件/换皮/用量/导出/重命名');
 		assert.ok(JSON.stringify(tree).includes('Model Providers'), '未接通的项要如实标注（不做假入口 ✓）');
 	}));
 
@@ -731,61 +744,49 @@ suite('聊天页控件 · hero 工作区入口（遮蔽官方浮层 + 添加工�
 		});
 	});
 
-	test('★ hero 点 worktree 行 ⇒ 必须经宿主 `bridge.switchWorktree(path)`（onPick 只认 workspaceId ✓）', async () => {
-		const picked: string[] = [];
-		const switches: string[] = [];
-		await mount({ bridge: { switchWorktree: (p: string) => { switches.push(p); return Promise.resolve(); } } }, async (h: any) => {
-			const tree = heroTree(h, {}, id => picked.push(id));
-			findAll(tree, 'data-vssaros-context-item')
-				.find((n: any) => n.props['data-vssaros-context-item'] === 'worktree:G:\\Repo').props.onClick();
-			await settle();
-			assert.deepStrictEqual(switches, ['G:\\Repo'], '经宿主切（宿主要在目标目录接管其专属会话 ✓）');
-			assert.deepStrictEqual(picked, [], 'worktree 行不是"选工作区" ⇒ 不许走 onPick ✗');
+	test('下拉框不再渲染 worktree 行（11-14 用户裁决；纯净列表只列工作区）', () => {
+		mount({ bridge: {} }, (h: any) => {
+			const items = findAll(heroTree(h), 'data-vssaros-context-item');
+			assert.ok(items.some((n: any) => String(n.props['data-vssaros-context-item']).startsWith('workspace:')),
+				'工作区行仍在（一行一个工作区 ✓）');
+			assert.strictEqual(items.filter((n: any) => String(n.props['data-vssaros-context-item']).startsWith('worktree:')).length, 0,
+				'worktree 行已整块下线 ⇒ 不再有可点的 worktree 行 ✓');
+			assert.strictEqual(items.filter((n: any) => String(n.props['data-vssaros-context-item']).startsWith('root:')).length, 0,
+				'切根行也已删除 ✓');
 		});
 	});
 
-	test('★ hero「添加工作区…」⇒ directoryPicker.pick() + workspaces.create({path})（不新增桥命令），成功后采纳即选中', async () => {
+	test('★「＋ 添加工作区」⇒ 派发 vssaros:open-create-project 打开创建项目弹窗（不再直调 directoryPicker）', async () => {
 		const made: any[] = [];
-		const picked: string[] = [];
 		await mount({
 			bridge: {},
 			picker: { pick: () => Promise.resolve({ ok: true, value: { path: 'G:\\NewRepo' } }) },
 			create: (input: any) => { made.push(input); return Promise.resolve({ workspaceId: 'ws-new' }); },
 		}, async (h: any, state: Record<string, unknown>) => {
-			findByAttr(heroTree(h, {}, id => picked.push(id)), 'data-vssaros-context-add').props.onClick();
+			findByAttr(heroTree(h), 'data-vssaros-context-add').props.onClick();
 			await settle();
-			assert.deepStrictEqual(made, [{ path: 'G:\\NewRepo' }],
-				'与官方 `createWorkspace: (input) => workspaces.create(input)` **同一条链**（不新增桥命令 ✓）');
-			assert.deepStrictEqual(picked, ['ws-new'], 'hero：采纳即选中（与官方 adoptDirectory → onPick 同语义 ✓）');
-			assert.strictEqual(state.contextAdds, 1, '成功要如实计数（诊断依赖它 ✓）');
+			assert.deepStrictEqual(h.events.map((e: any) => e.type), ['vssaros:open-create-project'],
+				'与侧栏「+」同口径：统一打开创建项目弹窗（项目名 + 多源文件夹）✓');
+			assert.deepStrictEqual(made, [], '不再直调 workspaces.create({path})（弹窗自己落盘 ✓）');
+			assert.strictEqual(state.contextAdds, undefined, '弹窗链路不在这里记「已添加」✓');
 		});
 	});
 
-	test('★ 没有目录选择器 ⇒ 如实说清、不记成功；header 里添加成功后**不**自动切会话（只提示）', async () => {
-		// ① hero：宿主没装 directoryPicker（服务不进 inject ⇒ 只能运行时取 ✓）
-		await mount({ bridge: {} }, async (h: any, state: Record<string, unknown>) => {
-			findByAttr(heroTree(h), 'data-vssaros-context-add').props.onClick();
-			await settle();
-			assert.ok(JSON.stringify(heroTree(h)).includes('没有目录选择器'),
-				'要说清为什么加不了（不能"点了没反应" ✗）');
-			assert.strictEqual(state.contextAdds, undefined, '没成功不许记成功 ✓');
-		});
-		// ② header：同样的行，成功后只提示、不换会话
+	test('★「＋ 添加工作区」不依赖目录选择器，且点击不换会话', async () => {
 		const switches: string[] = [];
-		const made: any[] = [];
 		await mount({
 			bridge: { switchWorktree: (p: string) => { switches.push(p); return Promise.resolve(); } },
-			picker: { pick: () => Promise.resolve({ ok: true, value: { path: 'G:\\NewRepo' } }) },
-			create: (input: any) => { made.push(input); return Promise.resolve({ workspaceId: 'ws-new' }); },
-		}, async (h: any) => {
-			findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip').props.onClick();
-			findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-add').props.onClick();
+		}, async (h: any, state: Record<string, unknown>) => {
+			// 宿主没装 remote.directoryPicker ⇒ 旧链路会「加不了」，新链路照样开弹窗 ✓
+			const tree = heroTree(h);
+			const add = findByAttr(tree, 'data-vssaros-context-add');
+			assert.ok(add, '添加按钮仍在顶部工具行 ✓');
+			add.props.onClick();
 			await settle();
-			assert.deepStrictEqual(made, [{ path: 'G:\\NewRepo' }]);
-			assert.deepStrictEqual(switches, [],
-				'添加**不许**顺带换会话（否则"添加工作区"变成一个会踢人的动作 ✗）');
-			assert.ok(JSON.stringify(h.render(0, { sessionId: 's-a' })).includes('已添加工作区'),
-				'结果要就地可见（用户据此决定要不要切过去 ✓）');
+			assert.deepStrictEqual(h.events.map((e: any) => e.type), ['vssaros:open-create-project'],
+				'没有目录选择器也能打开创建项目弹窗（弹窗自己用原生多选对话框 ✓）');
+			assert.deepStrictEqual(switches, [], '添加**不许**顺带换会话 ✗');
+			assert.strictEqual(state.contextAdds, undefined, '没成功不许记成功 ✓');
 		});
 	});
 });

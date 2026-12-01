@@ -543,15 +543,37 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "Start Dev App (attach-ready)",
-			// ★ 2026-10-25：从 `type: shell` 改成 `type: process` + 显式 cmd.exe。
-			//   用户报「F5 没反应」时，IDE 侧**没有任何任务执行痕迹**，而 shell 任务依赖
-			//   默认 shell 配置（profile / PATH / 引号规则都可能变）⇒ 改成 process 后
-			//   由 VS Code 直接 CreateProcess，不再经过任何 shell 解析，行为确定 ✓
+			// ★★ 2026-12-01：**label 必须换名**，不能沿用 `Start Dev App (attach-ready)`。
+			//   IDE（CodeBuddy CN）自 14:19 起一直是同一个窗口，14:20/14:23 两次用旧
+			//   `start-dev-app.cmd`（`start /b` 继承 std 句柄）启动的任务**从未退出**，至今仍
+			//   留在 VS Code 的 `_activeTasks` 里。`debugTaskRunner.runTask()` 一旦发现同名
+			//   任务已 active 且不 busy，就直接 `return null`、根本不再 `taskService.run(task)`
+			//   （src/vs/workbench/contrib/debug/browser/debugTaskRunner.ts:245-256）⇒ 之后每次
+			//   按 F5 都只去 attach 端口：launcher-invoked.log 无新行、任务终端不新建、
+			//   tasks.log 全空，也就是用户说的「F5 完全没反应」。
+			//   taskKey 取 `getKey()`，其内容正是 `{"type":"$customized","folder":…,"id":label}`
+			//   ⇒ 换 label 让旧残留 key 失配，F5 才会真正重新执行任务；这也是**唯一不需要
+			//   重启 IDE 窗口**就能清掉这份内存态残留的办法。以后再改任务，若又出现「F5 静默」，
+			//   先换 label 或「Developer: Reload Window」，不要在启动脚本里瞎猜。
+			// ★ 同时去掉 cmd.exe：命令安全策略可能静默拦掉它。现在由 VS Code 直接启动
+			//   node + spawn-detached.mjs，与 shell/profile/命令黑名单都无关。
+			"label": "Start Dev App (attach-ready v2)",
 			"type": "process",
-			"command": "cmd.exe",
-			"args": ["/d", "/s", "/c", "${workspaceFolder}\\scripts\\start-dev-app.cmd"],
-			// detached 启动 ⇒ 本任务立刻成功返回，随后由 attach 配置连 launch.json 里的端口
+			"command": "node",
+			"args": [
+				"${workspaceFolder}/scripts/spawn-detached.mjs",
+				"${workspaceFolder}/scripts/start-dev-app.mjs"
+			],
+			// ★ 2026-12-01：**不要**覆盖 PATH。
+			//   · 系统/用户 PATH 已含 `D:\Program Files\nodejs\`（实测），且 14:20/14:23
+			//     没有 options.env 时任务确实跑起来了 ⇒ 任务环境的 PATH 本来就够用；
+			//   · `${env:PATH}` 会在 `_resolveAndFindExecutable()` 里先按 `;` 切段再展开，
+			//     展开后变成「一整条仍含分号的 PATH」被当成**单个目录**交给 findExecutable，
+			//     反而可能让 `node` 解析失败（terminalTaskSystem.ts:691 / processes.ts:113）；
+			//   · 任务终端 `useShellEnvironment = true`（terminalTaskSystem.ts:1397）会继承
+			//     完整环境，SystemRoot / System32 / PATHEXT 都在，无需手工补。
+			"options": { "cwd": "${workspaceFolder}" },
+			// detached 启动 ⇒ 本任务在启动器给出 START/SKIP 后返回，随后 attach 配置连真实端口
 			"presentation": { "reveal": "silent", "panel": "dedicated", "clear": true },
 			"problemMatcher": []
 		}

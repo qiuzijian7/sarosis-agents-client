@@ -116,20 +116,27 @@ async function createProjectWorkspace(ctx, config, body) {
 	const home = dshHomeOf(config);
 	const dir = join(home, 'projects');
 	await mkdir(dir, { recursive: true });
-	let target;
-	let suffix = 2;
 	const stem = projectFileNameOf(validated.name).slice(0, -'.code-workspace'.length);
-	for (;;) {
-		const name = suffix === 2 ? `${stem}.code-workspace` : `${stem}-${suffix}.code-workspace`;
-		target = join(dir, name);
-		try { await stat(target); } catch { break; }
-		suffix += 1;
+	// ★ 2026-12-01（用户拍板 B 稿「编辑工作区（管理文件夹）」）：
+	//   同名项目文件已存在 ⇒ 这是「编辑已有工作区」，覆盖写同一份文件（不再生成 -2 副本）；
+	//   没有则仍是新建（suffix 找空位 + 'wx' 防并发覆盖）。
+	//   ⚠ 编辑模式名称只读 ⇒ 页面传来的 name 恒等于原项目名 ⇒ 命中这里的就是同一个项目 ✓。
+	let target = join(dir, `${stem}.code-workspace`);
+	let updated = false;
+	try { await stat(target); updated = true; } catch { /* 文件不存在 ⇒ 新建 */ }
+	if (!updated) {
+		let suffix = 2;
+		for (;;) {
+			const name = `${stem}-${suffix}.code-workspace`;
+			target = join(dir, name);
+			try { await stat(target); suffix += 1; } catch { break; }
+		}
 	}
 	const data = {
 		folders: validated.folders.map(path => ({ path: path.replace(/\\/g, '/') })),
 		settings: {},
 	};
-	await writeFile(target, `${JSON.stringify(data, null, '\t')}\n`, { flag: 'wx' });
+	await writeFile(target, `${JSON.stringify(data, null, '\t')}\n`, { flag: updated ? 'w' : 'wx' });
 	const get = typeof ctx.get === 'function' ? name => ctx.get(name) : () => undefined;
 	const workspaces = get('workspaces');
 	if (!workspaces || typeof workspaces.create !== 'function') {
@@ -138,7 +145,7 @@ async function createProjectWorkspace(ctx, config, body) {
 	for (const path of validated.folders) {
 		await workspaces.create({ path });
 	}
-	return { name: validated.name, folders: validated.folders, file: target, home };
+	return { name: validated.name, folders: validated.folders, file: target, home, updated };
 }
 
 /**

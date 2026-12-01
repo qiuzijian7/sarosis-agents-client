@@ -40,33 +40,35 @@ public static class VisWin {
   }
 }
 '@
-# ★★ 2026-10-31（真机：**本脚本恒返回 0** ⇒ 每次 F5 都把正在用的 dev 实例误判成僵尸并杀掉 ✗✗）：
-#   原来用 `Get-Process -Name <名>` 取 pid —— 而实测在这个会话里
-#     `Get-Process -Name 'VsSaros'` ⇒ **0**（`Where -eq` 也是 0），
-#     同时 `Feishu`=13、`CodeBuddy CN`=21 正常 ⇒ **它根本看不到我们的进程**
-#     （`wmic` 看得到 14 个，`Get-Process -Id <pid>` 也能取到名字）。
-#   ⇒ 换成两个可靠来源取并集：
-#       ① CIM `Win32_Process`（与 wmic 同源，实测能看到）；
-#       ② 从**可见窗口反查** pid，再取进程名（实测这路能拿到 `VsSaros`）。
+# ★★ 2026-12-01（真机：F5 再按没反应）——默认名里的 `VsSaros` 同时命中**安装版**
+#   （`D:\Program Files\VsSaros\VsSaros.exe`），而安装版窗口永远可见 ⇒
+#   `start-dev-app.mjs` 把 `VsSaros Dev=0 / VsSaros=1` 当成"已有 dev 窗口"，SKIP 后
+#   只把安装版窗口提上来 ⇒ dev 根本没启动 ✗
+#   ⇒ 名字只是候选，**必须再按 dev 身份过滤**：本仓库 `.build\electron\` 下的 exe，
+#     或命令行带 `--user-data-dir=...\.vssaros-dev`。
 $want = @($ProcessName | ForEach-Object { $_.ToLowerInvariant() })
 $pids = New-Object 'System.Collections.Generic.HashSet[uint32]'
 
-# ① CIM：按进程名（带不带 .exe 都认）
-foreach ($n in $want) {
-	$exe = if ($n.EndsWith('.exe')) { $n } else { $n + '.exe' }
-	$filter = "Name = '" + $exe.Replace("'", "''") + "'"
-	$rows = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)
-	foreach ($r in $rows) { [void]$pids.Add([uint32]$r.ProcessId) }
+function Test-VisibleWindowDevProcess($row) {
+	$exePath = [string]$row.ExecutablePath
+	$cmd = [string]$row.CommandLine
+	if ($exePath -match '(?i)[\\/]\.build[\\/]electron[\\/]') { return $true }
+	if ($cmd -match '(?i)--user-data-dir\s*=?\s*"?[^"\s]*\.vssaros-dev') { return $true }
+	return $false
 }
 
-# ② 窗口反查：先拿到"所有可见有标题窗口"的 pid，再看它的进程名/路径命中不命中
-foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
-	$name = ''
-	try { $name = $p.ProcessName.ToLowerInvariant() } catch { $name = '' }
+# CIM 与 wmic 同源，能看到 `Get-Process -Name` 漏掉的进程；同时读命令行/路径做 dev 过滤。
+foreach ($row in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+	$name = ([string]$row.Name).ToLowerInvariant()
 	if (-not $name) { continue }
+	$hit = $false
 	foreach ($n in $want) {
-		if ($name -eq $n -or $name -eq ($n + '.exe')) { [void]$pids.Add([uint32]$p.Id); break }
+		$exe = if ($n.EndsWith('.exe')) { $n } else { $n + '.exe' }
+		if ($name -eq $n -or $name -eq $exe) { $hit = $true; break }
 	}
+	if (-not $hit) { continue }
+	if (-not (Test-VisibleWindowDevProcess $row)) { continue }
+	[void]$pids.Add([uint32]$row.ProcessId)
 }
 
 if ($pids.Count -eq 0) { Write-Output 0; exit 0 }

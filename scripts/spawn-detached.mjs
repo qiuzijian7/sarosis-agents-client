@@ -37,11 +37,17 @@ if (maintenance.removed || maintenance.rotated) {
 const outFd = fs.openSync(path.join(logDir, 'launcher.log'), 'a');
 const errFd = fs.openSync(path.join(logDir, 'launcher.log'), 'a');
 
+// ★ 2026-12-01：必须 **delete**，不能设成空字符串。空串的 ELECTRON_RUN_AS_NODE 仍算
+//   「存在」，可能让 dev app 退化成纯 Node 跑 out/main.js；工具终端的 NODE_OPTIONS shim
+//   也会污染下游所有 node/Electron 子进程。
+const childEnv = { ...process.env };
+delete childEnv.NODE_OPTIONS;          // 工具终端注入的 shim（--require=...）
+delete childEnv.ELECTRON_RUN_AS_NODE;  // 绝不能让 Electron 以纯 Node 模式启动
 const child = spawn(process.execPath, [path.resolve(script)], {
 	detached: true,
 	stdio: ['ignore', outFd, errFd],
 	cwd: path.dirname(path.resolve(script)),
-	env: process.env,
+	env: childEnv,
 	windowsHide: true,
 });
 child.unref();

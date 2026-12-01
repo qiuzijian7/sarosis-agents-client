@@ -418,6 +418,19 @@ async function registerCodeWorkspace(
 		notifications.error(localize('dshHarness.registerCodeWorkspace.recordFailed', "没能把这个多根工作区登记进来：{0}", msg));
 		return false;
 	}
+	// ★ 2026-12-01（用户拍板 B 稿「编辑工作区（管理文件夹）」）：同名项目文件被覆盖后，
+	//   旧记录里**已经不在新 folders[] 中**的关联根也要同步移除，否则「移除文件夹」只在文件里生效、
+	//   左侧工作区树仍显示旧根 ✗。新建项目时 relatedFolders 为空 ⇒ 这段是无害的空循环 ✓。
+	const wanted = new Set(roots.slice(1).map(p => p.replace(/[\\/]+$/, '').toLowerCase()));
+	for (const existingFolder of target.relatedFolders ?? []) {
+		const key = existingFolder.path.replace(/[\\/]+$/, '').toLowerCase();
+		if (wanted.has(key)) { continue; }
+		try {
+			await studio.removeRelatedFolder(target.id, existingFolder.path);
+		} catch (e) {
+			log.warn(`[dshHarness] registerCodeWorkspace: 移除旧关联根失败（${existingFolder.path}）：${String((e as Error)?.message ?? e)}`);
+		}
+	}
 	const have = new Set((target.relatedFolders ?? []).map(f => f.path.replace(/[\\/]+$/, '').toLowerCase()));
 	for (const p of roots.slice(1)) {
 		if (have.has(p.replace(/[\\/]+$/, '').toLowerCase())) { continue; }
@@ -439,7 +452,14 @@ async function registerCodeWorkspace(
 	return true;
 }
 
-/** Create a project from the page dialog and persist it as a standard `.code-workspace` file. */
+/**
+ * Create a project from the page dialog and persist it as a standard `.code-workspace` file.
+ *
+ * ★ 2026-12-01（用户拍板 B 稿「⋯ 菜单首行：⚙️ 编辑工作区（管理文件夹）…」）：
+ *   编辑模式复用同一条桥命令 + 同一个弹窗，项目名称只读 ⇒ 这里若同名文件已存在，就是
+ *   **编辑已有工作区**：覆盖写同一份 `.code-workspace`，`registerCodeWorkspace` 按
+ *   `codeWorkspacePath` 命中已有记录并更新（含移除旧的关联根），不再生成 `-2` 副本 ✗。
+ */
 async function createProjectWorkspace(accessor: ServicesAccessor, name: string, folders: readonly string[]): Promise<void> {
 	const files = accessor.get(IFileService);
 	const notifications = accessor.get(INotificationService);
@@ -448,9 +468,13 @@ async function createProjectWorkspace(accessor: ServicesAccessor, name: string, 
 	const defaultDir = joinPath(userDataRootFromRoamingHome(environment.userRoamingDataHome), 'projects');
 	const stem = projectFileNameOf(name).slice(0, -WORKSPACE_SUFFIX.length);
 	let target = joinPath(defaultDir, `${stem}${WORKSPACE_SUFFIX}`);
-	let suffix = 2;
-	while (await files.exists(target)) {
-		target = joinPath(defaultDir, `${stem}-${suffix++}${WORKSPACE_SUFFIX}`);
+	let updated = false;
+	try { updated = await files.exists(target); } catch { /* 探测失败按新建处理 */ }
+	if (!updated) {
+		let suffix = 2;
+		while (await files.exists(target)) {
+			target = joinPath(defaultDir, `${stem}-${suffix++}${WORKSPACE_SUFFIX}`);
+		}
 	}
 	try {
 		await files.createFolder(defaultDir);
@@ -460,7 +484,8 @@ async function createProjectWorkspace(accessor: ServicesAccessor, name: string, 
 	try {
 		await files.writeFile(target, VSBuffer.fromString(createProjectWorkspaceJson(folders)));
 		if (await registerCodeWorkspace(accessor, target, name, folders)) {
-			notifications.info(localize('dshHarness.createProjectWorkspace.done', "已创建项目「{0}」：{1}", name, target.fsPath));
+			notifications.info(localize('dshHarness.createProjectWorkspace.done',
+				"已保存项目「{0}」（{1} 个源文件夹）：{2}", name, folders.length, target.fsPath));
 		}
 	} catch (e) {
 		const msg = String((e as Error)?.message ?? e);

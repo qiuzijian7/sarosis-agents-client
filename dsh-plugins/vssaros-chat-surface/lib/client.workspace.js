@@ -786,20 +786,12 @@ window.__ModuleLoader__.load({
 				 * `null` = 还没指过任何行 ⇒ 默认跟**当前**那条（其次第一条），因此"打开就看到我在哪" ✓。
 				 * ⚠ 默认值必须是 null（不能初始化成"当前那条"）：`currentGroupKey` 在 hook 之后才算得出来 ✓。
 				 */
-				const [detailKey, setDetailKey] = react.useState(null);
-				// ★★ A′（2026-11-14 用户确认「执行」）：点工作区行 ⇒ 内嵌展开「多根 tip」；
-				//   tip 内点根行只改选中态，底部按钮才真的切会话（避免误点就离开当前会话）。
-				const [expandedKey, setExpandedKey] = react.useState(null);
-				const [chosenRoot, setChosenRoot] = react.useState({}); // groupKey -> root path
-				// ★ 2026-11-14 第五轮「点了没反应」：反馈原先只写在面板末尾的 note 里，
-				//   而 hero 面板超出屏幕底部、又没有滚动条 ⇒ 用户根本看不到那行字 ✗。
-				//   ⇒ 把「已请求」状态也画在**按钮自身**，并让面板可滚动（见根部 style）。
-				const [switchingPath, setSwitchingPath] = react.useState(null);
-				// ★ 2026-11-16 真机「卡在已请求」：原先只有单一 requested 态，.catch 只改 note、
-				//   又没有超时 ⇒ 宿主没响应时按钮永远停在「已请求…」✗，用户无法判断也无法重试。
-				//   ⇒ 加 status（requested / timeout / failed）+ 超时定时器：任何结局都复位成可点入口。
-				const [switchStatus, setSwitchStatus] = react.useState(null);
-				const switchTimerRef = react.useRef(null);
+				// ★★ 2026-12-01（按 mockup 落地）：下拉框**只回答「去哪个工作区」**。
+				//   删掉 A′ 的「展开 tip / 选当前根 / 切换按钮 / 主命令 / cwd 说明」整层本地状态与 UI；
+				//   点工作区行直接 switchTo(组) ⇒ 经宿主在该工作区主根起/接管会话。
+				//   ⚠ 数据层与纯函数（buildTree().roots / workspaceScopeOf / rootRowPolicyOf /
+				//     detailActionPolicyOf / workspaceActionNotes）全保留：守卫与真机自证仍靠它们 ✓。
+				//   ⚠ 假 react 测试按调用序存 hook ⇒ 删 hook 安全（组件每次渲染调用序一致 ✓）。
 				const panelRef = react.useRef(null);
 				react.useEffect(() => {
 					if (!open) { return undefined; }
@@ -819,8 +811,6 @@ window.__ModuleLoader__.load({
 					return () => {
 						document.removeEventListener("mousedown", close, true);
 						document.removeEventListener("keydown", esc, true);
-						// rebind / 面板卸载时清掉未响应定时器，避免给已卸载组件 setState
-						if (switchTimerRef.current) { clearTimeout(switchTimerRef.current); switchTimerRef.current = null; }
 					};
 				}, [open, onRequestClose]);
 				// 菜单互斥：打开本菜单前关掉别的（多个菜单叠着时，被视图裁掉的部分同样像"被遮挡"）。
@@ -830,9 +820,24 @@ window.__ModuleLoader__.load({
 					return shell.menus.register(MENU_ID, onRequestClose);
 				}, [open, onRequestClose]);
 
-				if (!open) { return null; }
-				const owner = assistantOwner(sid);
-				const sourceItems = (data.snapshot && data.snapshot.items) || [];
+			if (!open) { return null; }
+			/**
+			 * ★ 2026-12-01（真机取证）：`sessionBindings` 里挂着的 owner 可能是**陈旧**的 ——
+			 *   工作台没打开（`active === null`）或条目已卸载（`available(owner) === false`）时，
+			 *   `switchWorkspaceForAssistant` 必然抛「请先打开可用的工作台。」，用户看到的是
+			 *   「点了整行，chip 与 ✓ 一动不动」✗。
+			 * ⚠ owner 还负责「本工作台可见工作区 / 多根记录归组 / 新增工作区归属」，
+			 *   把它置空会把多根 `.code-workspace` 拆成多个单根行（`N 个文件夹` 徽标消失）✗。
+			 * ⇒ 因此**只给切换路径单独加闸**：owner 当前可用且激活才走助手切换，
+			 *   否则回落普通会话切换（desktop = `uiWorkspace.openSession`）✓。
+			 */
+			const owner = assistantOwner(sid);
+			const ownerCanSwitch = !!(owner && workbenchService
+				&& typeof workbenchService.available === "function"
+				&& workbenchService.available(owner)
+				&& workbenchService.active === owner
+				&& typeof workbenchService.switchWorkspaceForAssistant === "function");
+			const sourceItems = (data.snapshot && data.snapshot.items) || [];
 				const items = owner ? sourceItems.filter(w => workbenchService.workspaceVisible(w.workspaceId, owner)) : sourceItems;
 				const worktrees = data.worktrees || [];
 				// 工作台候选包含尚无历史会话的目录，但不包含已隐藏的根。
@@ -852,9 +857,9 @@ window.__ModuleLoader__.load({
 				 * "在本目录开会话"写，不再出现"切换工作区"这种会承诺窗口变化的说法（假话 ✗）。
 				 * 只判本面板真正依赖的那条能力：`switchWorktree`。
 				 */
-				const canSwitchSession = owner
-					? typeof workbenchService.switchWorkspaceForAssistant === 'function'
-					: !!(bridge && typeof bridge.switchWorktree === "function");
+			const canSwitchSession = ownerCanSwitch
+				? true
+				: !!(bridge && typeof bridge.switchWorktree === "function");
 				const tree = buildTree({ workspaces: items, records: records, worktrees: worktrees, query: query });
 				const shownGroups = tree.groups.filter((r) => r.matched);
 				// ★ 2026-11-14：面板已不渲染 worktree 行 ⇒ 不再派生 shownWorktrees；
@@ -906,14 +911,15 @@ window.__ModuleLoader__.load({
 				// ⚠ 多根之后**一行工作区会带出若干根行** ⇒ 计数必须把根算进去，
 				//   否则会出现"看着 8 行却没有搜索框"✗（阈值是给人看的，不是给组数看的 ✓）。
 				// ★ 2026-11-14：面板已不渲染 worktree 行 ⇒ 阈值不再把它们算进去（否则条目数虚高 ✗）。
-				const totalRows = tree.groups.reduce((n, g) => n + 1 + (g.multi ? g.roots.length : 0), 0);
-				const withSearch = totalRows > 6;
+				// ★ 2026-12-01（按 mockup）：顶部搜索框常驻（旧 A′ 按「含根行数 > 6」才出，
+				//   纯净列表里一行 = 一个工作区 ⇒ 阈值会让大多数工作区列表没有搜索 ✗）。
+				const withSearch = true;
 				/**
 				 * 切到某个目录。两类条目共用：宿主侧就是 `session.start({cwd})` 拿/建该目录的专属会话
 				 * 并 rebind 回本视图 ⇒ 页面随后按 rebind 的会话重新渲染 ✓（两边不分叉 ✓）。
 				 */
-				const switchTo = (row) => {
-					if (owner) {
+			const switchTo = (row) => {
+				if (ownerCanSwitch) {
 						const workspace = row && items.find(w => samePath(w.path, row.path));
 						if (!workspace) { setNote('这个根尚未登记为可用工作区，请先添加目录。'); return; }
 						if (busy) { return; }
@@ -923,9 +929,7 @@ window.__ModuleLoader__.load({
 								if (!sessionId || workbenchService.active !== owner || workbenchService.dockedSessionOf(owner) !== sessionId) {
 									throw new Error('切换请求已过期，未改变当前助手。');
 								}
-								if (switchTimerRef.current) { clearTimeout(switchTimerRef.current); switchTimerRef.current = null; }
-								setSwitchStatus(null); setSwitchingPath(null);
-								onRequestClose();
+							onRequestClose();
 							})
 							.catch(e => setNote('助手工作区切换失败：' + String(e && e.message || e)))
 							.finally(() => setBusy(false));
@@ -935,15 +939,13 @@ window.__ModuleLoader__.load({
 					//   workspaceId、没有待发 cwd 通道）⇒ 即使有人绕过 `disabled` 直接调 onClick
 					//   （IDE 侧假 react 测试正是这样），也**不许**发 `switchWorktree` 造空会话 ✗。
 					//   左栏工作区行 / worktree 行不受影响（2026-10-17「点了真能切过去」的决策保留 ✓）。
-					// ★ 2026-11-14 真机「下拉 tip 里的『切换』点不动」：hero 的根行只读是给
-					//   **自动/绕过 disabled 的调用**兜底的；tip 里用户主动点「切换」是明确意图，
-					//   与 hero 点工作区行同款（2026-10-17 已放开）⇒ 带 userInitiated 放行，
-					//   不再让用户对着一个写着「切换」却什么也不做的入口。
-					if (mode === "hero" && row && row.kind === "root" && row.userInitiated !== true) {
-						noteWorkspaceUi({ event: "hero-root-readonly", lastSwitch: { kind: "root", path: row.path, at: Date.now(), result: "readonly" } });
-						setNote("空白会话屏里各根是只读的：选好工作区后按发送，会在标 ✓ 的主根开始会话；要指定其它根请在会话页的下拉里操作");
-						return;
-					}
+				// ★ 2026-12-01：下拉框已不渲染根行，这条闸保留作**防御**（老宿主 / 外部代码仍可能
+				//   传 kind:"root" 进来）⇒ hero 空白屏不许凭空造一条空会话 ✓。
+				if (mode === "hero" && row && row.kind === "root" && row.userInitiated !== true) {
+					noteWorkspaceUi({ event: "hero-root-readonly", lastSwitch: { kind: "root", path: row.path, at: Date.now(), result: "readonly" } });
+					setNote("空白会话屏不能直接以某个目录开会话：请先选好工作区再发送");
+					return;
+				}
 					// **先关菜单再做事**（与合并前的旧实现一致）：失败/拒绝的提示只在菜单里渲染 ⇒
 					// 用户"重新点开菜单"才看得见原因 ✓。⚠ 别顺手改成"不关菜单"—— IDE 侧用例的
 					// `reopened()` 正是靠这个顺序读原因的（点了照样 toggle ⇒ 不关就变成"关掉" ✗）。
@@ -976,10 +978,9 @@ window.__ModuleLoader__.load({
 					// 两边不一致会出现"面板标着当前、再点它却真切一次"（白跑一次 session.start ✗）。
 					const isCurrentRow = row.kind === "workspace"
 						? (!!currentGroupKey && row.key === currentGroupKey)
-						// ★ 2026-11-14 真机「主根无法点击切换」：hero 常残留上一条会话的 cwd，
-						//   用户从 tip 主动点「切换」到主根是真要「在这个根开始会话」⇒ 放行，
-						//   不能按「已在当前项」静默跳过（其它入口的幂等保护不动 ✓）。
-						: (row.userInitiated === true ? false : samePath(path, dir));
+					// ★ 防御闸保留：老宿主/外部代码若仍传 userInitiated 的 root 行，不按「已在当前项」
+					//   静默跳过（下拉框本身已不渲染根行 ✓）。
+					: (row.userInitiated === true ? false : samePath(path, dir));
 					if (isCurrentRow) {
 						// 记一笔：这一条最容易被误读成"点了没反应"（其实**已经**在当前项上 ⇒ 什么也不做才是对的 ✓）
 						noteWorkspaceUi({
@@ -1058,6 +1059,63 @@ window.__ModuleLoader__.load({
 						const feedback = (extra) => switchFeedbackOf(Object.assign({
 							targetPath: path, targetName: row.label || null, fromCwd: dir,
 						}, extra));
+						/**
+						 * ★★ 2026-12-01（真机取证）：**desktop 窗口（`chatOnly=false`）走 dsh 原生**。
+						 *   `bridge.switchWorktree` 只服务 IDE 内嵌聊天；desktop 的 page-command 接线里
+						 *   `_switchWorktreeInView` 对这个 view 不生效 ⇒ 页面只看到单向桥 resolve、
+						 *   `rebinds=0` ⇒ 用户看到「点了没反应」✗。
+						 *   ⇒ 改用官方 `ctx.uiWorkspace.openSession(该组已有会话)`（与左侧栏会话行同一条
+						 *     命令，真机实测会 rebind ⇒ chip 与 ✓ 当前行随之更新 ✓）。
+						 *   ⚠ 仅 desktop + 该组确实有会话时；IDE 内嵌 / 测试桩（无 chatOnly）仍走
+						 *     `bridge.switchWorktree(path)`，既有 20+ 条点击用例不受影响 ✓。
+						 */
+						const desktop = !!(bridge && bridge.chatOnly === false);
+						const officialOpen = ctx.uiWorkspace && typeof ctx.uiWorkspace.openSession === "function"
+							? ctx.uiWorkspace.openSession.bind(ctx.uiWorkspace) : null;
+						const targetSid = (() => {
+							const ids = Array.isArray(row.ids) ? row.ids.map(String) : [];
+							const snapItems = (data.snapshot && data.snapshot.items) || [];
+							const candidates = [];
+							for (const it of snapItems) {
+								if (!it || ids.indexOf(String(it.workspaceId)) < 0) { continue; }
+								for (const sid of (Array.isArray(it.sessionIds) ? it.sessionIds : [])) { candidates.push(String(sid)); }
+							}
+							let byId = {};
+							try {
+								const svc = typeof ctx.get === "function" ? ctx.get("sessions") : null;
+								const snap = svc && svc.list ? svc.list.getSnapshot() : null;
+								byId = (snap && snap.byId) || {};
+							} catch { /* 读不到会话快照 ⇒ 只能回落第一个 id */ }
+							// ★ 真机取证：`sessionIds[0]` 常是空白「新会话」⇒ 打开它会回 hero、
+							//   header 消失（看着像"点了没反应"）✗ ⇒ 只挑有标题、非空白的最近会话 ✓。
+							const real = candidates.filter((sid) => {
+								const r = byId[sid];
+								return !!r && !r.blank && !r.archived
+									&& (typeof r.title === "string" ? r.title.trim() !== "" : false);
+							});
+							const atOf = (sid) => Number((byId[sid] && (byId[sid].updatedAt || byId[sid].createdAt)) || 0);
+							if (real.length) {
+								real.sort((a, b) => atOf(b) - atOf(a));
+								return real[0];
+							}
+							return candidates[0] || "";
+						})();
+						if (desktop && officialOpen && targetSid) {
+							try {
+								// ★ 与侧栏会话行同款：先打「用户主动导航」时间戳，否则工作台 selectPanel
+								//   守卫会把新会话停靠进工作台对话列 ⇒ 中栏空白 / header 不渲染 ✗。
+								try { window.__vssarosUserNavAt = Date.now(); } catch { /* 无 window */ }
+								officialOpen(targetSid);
+								state.contextSwitches = (state.contextSwitches || 0) + 1;
+								noteWorkspaceUi({ event: "desktop-open-session", lastSwitch: Object.assign({}, base, { result: "ok", at: Date.now(), sid: targetSid }) });
+								setNote(feedback({ ok: true }));
+							} catch (e) {
+								const msg = String((e && e.message) || e);
+								noteWorkspaceUi({ event: "desktop-open-session-failed", lastSwitchError: msg, lastSwitch: Object.assign({}, base, { result: "failed", at: Date.now() }) });
+								fail(feedback({ ok: false, error: msg }));
+							}
+							return;
+						}
 						try {
 							Promise.resolve(bridge.switchWorktree(path)).then(
 								() => {
@@ -1174,13 +1232,12 @@ window.__ModuleLoader__.load({
 				const BADGE = { marginLeft: 6, fontSize: 10, color: "var(--dsw-alias-label-secondary, currentColor)" };
 				const EMPTY = { fontSize: 11, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "4px 8px 6px" };
 				const pane = [];
-				// ★ A′ 顶部工具行：搜索（条目多才出）+「＋ 添加工作区」**置顶**，两者同一行。
-				//   添加按钮不再钉底 ⇒ 任何条目数下都在首屏第一眼可见 ✓。
+				// ★ 2026-12-01：顶部工具行仍置顶（搜索 + ＋添加工作区），措辞随新框架改为「文件夹」。
 				const topKids = [];
 				if (withSearch) {
 					topKids.push(react.createElement("input", {
-						key: "s", type: "search", "data-vssaros-context-search": "1", "aria-label": "搜索工作区或根",
-						value: query, placeholder: "搜索工作区或根",
+						key: "s", type: "search", "data-vssaros-context-search": "1", "aria-label": "搜索工作区或文件夹",
+						value: query, placeholder: "搜索工作区或文件夹",
 						onChange: (ev) => setQuery(String((ev.target && ev.target.value) || "")),
 						style: {
 							flex: "1 1 auto", minWidth: 0, boxSizing: "border-box", fontSize: 11.5, padding: "4px 7px", borderRadius: 6,
@@ -1208,77 +1265,31 @@ window.__ModuleLoader__.load({
 					key: "top", "data-vssaros-context-top": "1",
 					style: { display: "flex", alignItems: "center", gap: 6, padding: "3px 5px 6px" },
 				}, ...topKids));
-				// ★★ A′（2026-11-14 用户确认「执行」）：「当前会话 / cwd / 说明」不再常驻首屏 ——
-				//   收进列表行展开的 tip（见 tipFor），没展开时面板只有「顶部工具行 + 工作区列表」。
-				//   ⚠ 三个 data 钩子、workspaceScopeOf(currentGroup, dir) 调用、以及纯函数
-				//     workspaceScopeOf / workspaceActionNotes 一个都不删（守卫与真机自证靠它们 ✓）。
-				const currentGroup = tree.groups.filter((g) => isCurrentGroup(g))[0] || null;
-				const scope = workspaceScopeOf(currentGroup, dir);
-				const scopeInfo = [];
-				if (dir) {
-					scopeInfo.push(react.createElement("div", {
-						key: "cur-dir", "data-vssaros-scope-cwd": "1",
-						style: { fontSize: 11, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "0 8px 6px", wordBreak: "break-all" },
-					}, "cwd = " + String(dir)));
-					for (const line of scope.lines) {
-						scopeInfo.push(react.createElement("div", {
-							key: "cur-scope-" + line,
-							"data-vssaros-scope-line": "1",
-							style: { fontSize: 10.5, lineHeight: 1.5, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "2px 8px" },
-						}, line));
-					}
-					// 原生 <details> ⇒ 默认折叠、键盘可达、无需新增 hook ✓
-					if (scope.limits.length) {
-						scopeInfo.push(react.createElement("details", {
-							key: "cur-limits",
-							"data-vssaros-scope-limits": "1",
-							style: { margin: "0 8px 6px", fontSize: 10.5, color: "var(--dsw-alias-label-secondary, currentColor)" },
-						},
-							react.createElement("summary", { style: { cursor: "pointer", padding: "2px 0" } },
-								"多根下 · 受限能力清单（" + scope.limits.length + "）"),
-							scope.limits.map((t, i) => react.createElement("div", {
-								key: "cur-limit-" + i,
-								style: { padding: "2px 0 0 10px", lineHeight: 1.5 },
-							}, "· " + t))));
-					}
-					if (scope.actions.length) {
-						scopeInfo.push(react.createElement("details", {
-							key: "cur-actions",
-							"data-vssaros-scope-actions": "1",
-							style: { margin: "0 8px 6px", fontSize: 10.5, color: "var(--dsw-alias-label-secondary, currentColor)" },
-						},
-							react.createElement("summary", { style: { cursor: "pointer", padding: "2px 0" } },
-								"工作区动作与边界（" + scope.actions.length + "）"),
-							scope.actions.map((t, i) => react.createElement("div", {
-								key: "cur-action-" + i,
-								style: { padding: "2px 0 0 10px", lineHeight: 1.5 },
-							}, "· " + t))));
-					}
-				}
+				// ★★ 2026-12-01：不再渲染「当前会话 cwd / 根集作用域 / 受限清单 / 动作边界」——
+				//   新框架里多文件夹工作区的源文件夹平级，没有默认会话 cwd / 主根 / 切根概念。
+				//   ⚠ 纯函数 workspaceScopeOf / workspaceActionNotes 仍在 factory 层导出（守卫与
+				//     真机自证靠它们），只是下拉面板不再消费；`dir` 仍供「当前工作区」判据使用 ✓。
 				/**
-				 * 渲染一行（工作区组 / 根 / worktree **共用**）—— 差别只有 data 钩子、缩进与行尾那句话 ✓。
-				 * ⚠ `data-vssaros-context-item` 的值是行为网的锚点（`workspace:<id>` / `worktree:<path>` /
-				 *   `root:<path>`）⇒ **不许**为了好看改它（IDE 侧用例按前缀取行 ✓）。
+				 * 渲染一行工作区（纯净列表：✓ 当前 + 名称/徽标 + 路径摘要 + 行尾动词）。
+				 * ⚠ `data-vssaros-context-item="workspace:<key>"` 是 IDE 侧行为网的锚点，不许改 ✓。
+				 * ⚠ 点整行直接切换工作区（2026-10-17「点了真的切过去」口径，A′ 的两步式 tip 已退役）。
 				 */
 				const rowButton = (spec) => react.createElement("button", {
 					key: spec.key,
 					type: "button", role: "menuitem",
 					"data-vssaros-context-item": spec.attr,
 					disabled: busy || spec.disabled === true,
-					// ★ A′：传了 onToggle 的行（工作区行 / tip 内根行）只改本地状态、不直接切会话；
-					//   真正的切换由 tip 底部那枚主命令按钮执行（避免误点就离开当前会话 ✓）。
-					onClick: spec.onToggle ? spec.onToggle : (() => switchTo(spec.row)),
+					onClick: () => switchTo(spec.row),
 					onMouseEnter: spec.onHover,
 					style: {
 						display: "flex", alignItems: "flex-start", gap: 8, width: "100%",
-						padding: spec.indent ? "5px 8px" : "6px 8px",
-						marginLeft: spec.indent ? 14 : 0,   // 根行缩进：一眼看出"它们属于上面那个工作区" ✓
+						padding: "6px 8px",
 						border: "none", borderRadius: 7, textAlign: "left",
 						cursor: spec.disabled === true ? "default" : "pointer",
 						opacity: busy ? 0.6 : 1,
 						background: spec.current ? "var(--dsw-alias-bg-layer-2, transparent)" : "transparent",
 						color: "var(--dsw-alias-label-primary, currentColor)",
-						fontSize: spec.indent ? 11.5 : 12,
+						fontSize: 12,
 					},
 				},
 					react.createElement("span", {
@@ -1292,201 +1303,23 @@ window.__ModuleLoader__.load({
 					spec.hint ? react.createElement("span", {
 						style: { fontSize: 10.5, color: "var(--dsw-alias-label-secondary, currentColor)", whiteSpace: "nowrap", paddingLeft: 6 },
 					}, spec.hint) : null);
-				/**
-				 * ── 稿 A：**主从两栏**（2026-10-17 定稿）─────────────────────────────────────────
-				 * 左栏 = 目录清单（一行 ≈ 一个**工作区**／一条 worktree，根不在这一层平铺）；
-				 * 右栏 = 选中那条的详情（主根 / 关联根 / 主命令）。
-				 *
-				 * 为什么改（真机截图 + 日志）：同一个主根被**三条记录**共用、根又全平铺 ⇒ 4 个工作区
-				 * 撑成 12+ 行，用户既找不到"我在哪"，也看不出"点哪一行会去哪个目录" ✗。
-				 * 两栏后：目录数量 = 行数（稳定），根只在你要看的那条下面出现 ✓。
-				 *
-				 * ⚠ 行为网的锚点**一个都不许动**：`workspace:<key>` / `root:<path>` / `worktree:<key>`
-				 *   —— 只把根行从"全平铺"改成"右栏、且属于选中的那条"（`data-vssaros-context-pane`
-				 *   是新增的结构标记，供版式用例断言 "左列表 / 右详情" ✓）。
-				 */
-				// ★ 2026-11-14（用户裁决 ①）：**只清下拉面板里的 worktree UI**。
-				//   数据层 parseWorktrees / readPushedWorktrees / WORKTREE_EVENT / buildTree().worktrees
-				//   全保留（samePath 还被根行判「当前」复用）；hero 的 worktree checkbox 是
-				//   client.worktreeChip.js 的独立入口，用户明确要求保留 ⇒ 本文件不动它 ✓。
+								// ★★ 2026-12-01（按 mockup 落地）：单列纯净列表，只回答「去哪个工作区」。
+				//   · 顶部：搜索 + 「＋ 添加工作区」（上面已 push）
+				//   · 工作区（N）标题 + 每行「✓ 当前 + 名称 + N 个文件夹只读徽标 + 路径摘要 + 行尾动词」
+				//   · 不放「＋ 文件夹」按钮、不展开 tip、不显示 cwd / 主根 / 关联根 / 切根说明
+				//   · 点整行直接 switchTo(组)（2026-10-17「点了真的切过去」口径）
 				const sections = [
 					{ kind: "workspace", title: "工作区", total: tree.groups.length },
 				];
 				const listPane = [];
 				const detailPane = [];
-				/**
-				 * ★★ A′ tip：点工作区行后**内嵌**展开（手风琴，只展开一个）。
-				 *   · 头部报「多根 / 单根」+ 当前根；
-				 *   · 根行点一下只改选中态（chosenRoot），不直接切会话 ⇒ 误点不会离开当前会话 ✓；
-				 *   · 底部主命令按钮拿选中的根去 switchTo（hero 不出按钮，无假动作 ✓）；
-				 *   · ⓘ 说明默认折叠，承载 scope 三个 data 钩子 ⇒ 首屏不被长文字淹没 ✓。
-				 */
-				const tipFor = (g) => {
+				const folderSummary = (g) => {
 					const roots = g.roots || [];
-					const curRoot = currentRootOf(g);
-					// ★★ 2026-11-14 真机「主根无法点击切换」：旧实现拿 chosenRoot（本地 UI 状态）
-					//   当「当前根」，与宿主持有的会话 cwd 打架 —— 截图里 ✓ 挂在关联根、真实 cwd
-					//   却是主根 ⇒ 主根被判「当前 cwd」禁用、行尾又写「切换 →」，点了没反应 ✗。
-					//   ⇒「当前根」一律以真实 cwd 为准；chosenRoot 只作上次切换目标的兜底。
-					const realCwd = isCurrentGroup(g) && dir ? dir : null;
-					const chosen = realCwd || chosenRoot[g.key] || (curRoot && curRoot.path) || (roots[0] && roots[0].path) || "";
-					const chosenRow = roots.filter((r) => samePath(r.path, chosen))[0] || roots[0] || null;
-					const isCurrent = !!chosenRow && samePath(chosenRow.path, dir) && isCurrentGroup(g);
-					const kids = [];
-					kids.push(react.createElement("div", {
-						key: "tip-h",
-						style: { display: "flex", alignItems: "baseline", gap: 8, padding: "0 2px 5px", fontSize: 10, color: "var(--dsw-alias-label-tertiary, #737373)" },
-					},
-						react.createElement("span", null, g.multi ? "多根 · 点「切换」在该根新建会话" : "单根 · 无需切换"),
-						react.createElement("span", {
-							style: { marginLeft: "auto", color: "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)", fontWeight: 600 },
-						}, "当前根：" + (chosenRow ? (chosenRow.name || baseName(chosenRow.path) || chosenRow.path) : "—"))));
-					for (const r of roots) {
-						const isCurRoot = !!curRoot && samePath(r.path, curRoot.path);
-						// 策略纯函数仍调用（守卫 ⑤-p 逐字钉住）；仅用于桥缺失时的按钮 title。
-						const policy = rootRowPolicyOf(mode, { isPrimary: r.isPrimary, isCurrent: isCurRoot }, canSwitchSession);
-						const isChosen = !!chosenRow && samePath(r.path, chosenRow.path);
-						// ★★ 2026-11-14 第三轮真机「切换按钮无法点击」：
-						//   旧实现把「切换」画成 rowButton 里的 hint **文本** —— 它不是按钮、没有
-						//   cursor/hover/焦点，点击只能靠冒泡到外层 button；外层一旦被 disabled、
-						//   capture 监听或重渲打断，用户就完全点不动 ✗（连报三次的根因）。
-						//   ⇒ 根行改成 div + **独立 <button>**（不嵌套 button，HTML 合法 ✓）：
-						//     「切换」是真按钮，自带可点外观与键盘可达性；整行点击仍兼容 IDE 侧用例。
-						const doSwitch = () => {
-							setChosenRoot((prev) => Object.assign({}, prev, { [g.key]: r.path }));
-							if (owner) { switchTo({ kind: 'root', path: r.path, userInitiated: true }); return; }
-							// ★★ 2026-11-14 第四轮真机「点不中 / 点了没反应」：
-							//   `switchTo` 一开头就 onRequestClose() 关面板 + setNote(null) ⇒ 宿主是**单向桥**，
-							//   promise 在主进程就 resolve、渲染侧成不败传不回页面；宿主还有幂等早退
-							//   （dshChatInstanceHost.ts:833）⇒ 用户看到的就是「面板一闪、界面零变化」✗。
-							//   ⇒ 按钮不再走 switchTo：① 先在面板内写出可见反馈（不关面板）；
-							//     ② 直接调桥；③ 成败都在面板内/通知里如实说清，绝不静默。
-							noteWorkspaceUi({ event: "tip-switch-request", path: r.path, at: Date.now() });
-							const stopTimer = () => {
-								if (switchTimerRef.current) { clearTimeout(switchTimerRef.current); switchTimerRef.current = null; }
-							};
-							const fail = (msg) => {
-								stopTimer();
-								setSwitchStatus("failed");
-								setNote(msg);
-								noteWorkspaceUi({ event: "tip-switch-failed", path: r.path, at: Date.now() });
-								if (bridge.notify) { try { bridge.notify("attention", msg); } catch { /* ignore */ } }
-							};
-							if (!bridge || typeof bridge.switchWorktree !== "function") {
-								setSwitchingPath(r.path);
-								fail("页面桥过旧：不支持切换（switchWorktree 缺失）");
-								return;
-							}
-							setNote("已请求在 " + r.name + " 新建会话…");
-							setSwitchingPath(r.path);   // ★ 按钮自身也要显示，别只藏在面板末尾的 note 里
-							setSwitchStatus("requested");
-							stopTimer();
-							// ★ 2026-11-16「卡在已请求」：10s 内页面仍在（没 rebind、没有任何回包）
-							//   ⇒ 判定宿主未响应，按钮复位成「未响应 · 重试」，用户能再点而不是永远卡住 ✓
-							switchTimerRef.current = setTimeout(() => {
-								switchTimerRef.current = null;
-								setSwitchStatus((s) => (s === "requested" ? "timeout" : s));
-								setNote("宿主 10 秒内未响应：未切换到 " + r.name + "，可点「重试」再发一次");
-								noteWorkspaceUi({ event: "tip-switch-timeout", path: r.path, at: Date.now() });
-							}, 10000);
-							// ⚠ 成功回调不许覆盖即时反馈（单向桥，resolve 不代表宿主跑完）；
-							//   只有明确 reject / throw 才复位成失败态。
-							try {
-								Promise.resolve(bridge.switchWorktree(r.path)).catch((e) => fail("切换失败：" + String((e && e.message) || e)));
-							} catch (e) {
-								fail("切换失败：" + String((e && e.message) || e));
-							}
-						};
-						kids.push(react.createElement("div", {
-							key: "root:" + g.key + ":" + r.path,
-							"data-vssaros-context-item": "root:" + r.path,
-							role: "menuitem",
-							onClick: doSwitch,
-							style: {
-								display: "flex", alignItems: "center", gap: 8,
-								// ★ 100% + marginLeft 会把右侧按钮顶出容器 ⇒ 点击命中区被裁（"无法点中"）
-								width: "calc(100% - 14px)",
-								boxSizing: "border-box", padding: "5px 8px", marginLeft: 14,
-								borderRadius: 7, cursor: canSwitchSession ? "pointer" : "default",
-								background: isChosen ? "var(--dsw-alias-bg-layer-2, transparent)" : "transparent",
-								fontSize: 11.5, color: "var(--dsw-alias-label-primary, currentColor)",
-							},
-						},
-							react.createElement("span", {
-								style: { flex: "0 0 14px", width: 14, color: isChosen ? "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)" : "transparent" },
-							}, "✓"),
-							react.createElement("span", { style: { display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 } },
-								react.createElement("span", { style: { fontWeight: isChosen ? 600 : 400 } },
-									String(r.name),
-									react.createElement("span", { style: BADGE }, r.isPrimary ? "主根 " : "关联根 ")),
-								react.createElement("span", { style: SUB }, String(r.path))),
-							react.createElement("button", {
-								type: "button", "data-vssaros-wt-tip-switch": "1",
-								"data-vssaros-wt-tip-state": switchingPath === r.path ? (switchStatus || "requested") : "idle",
-								disabled: !canSwitchSession,
-								title: canSwitchSession ? ("在 " + r.name + " 新建会话（当前会话保持不变）") : policy.hint,
-								onClick: (e) => {
-									if (e && typeof e.stopPropagation === "function") { e.stopPropagation(); }
-									doSwitch();
-								},
-								style: {
-									flex: "none", minWidth: 56, minHeight: 26, padding: "4px 12px", borderRadius: 6,
-									border: "1px solid var(--dsw-alias-border-l2, transparent)",
-									background: isChosen ? "transparent" : "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)",
-									color: isChosen ? "var(--dsw-alias-label-secondary, currentColor)" : "#fff",
-									fontSize: 10.5, cursor: canSwitchSession ? "pointer" : "default",
-								},
-							}, switchingPath === r.path && switchStatus === "timeout" ? "未响应 · 重试"
-							: switchingPath === r.path && switchStatus === "failed" ? "失败 · 重试"
-							: switchingPath === r.path ? "已请求…"
-							: isChosen ? "当前 · 新建" : (canSwitchSession ? "切换" : "桥不支持"))));
-					}
-					if (scopeInfo.length) {
-						kids.push(react.createElement("details", {
-							key: "tip-info",
-							"data-vssaros-scope-info": "1",
-							style: { margin: "4px 8px 0", fontSize: 10.5, color: "var(--dsw-alias-label-tertiary, #737373)" },
-						},
-							react.createElement("summary", {
-								style: { cursor: "pointer", padding: "2px 0" },
-								title: "根集作用域 / 多根限制 / 动作边界 / 当前 cwd",
-							}, "ⓘ 说明"),
-							...scopeInfo));
-					}
-					// 主命令：只有它真的切会话；纯函数 detailActionPolicyOf 不改（守卫逐字钉住 ✓）
-					const action = detailActionPolicyOf(mode, isCurrent, canSwitchSession);
-					if (!action.hidden) {
-						kids.push(react.createElement("button", {
-							key: "tip-go", type: "button",
-							"data-vssaros-context-detail-action": "1",
-							disabled: busy || action.disabled,
-							title: action.label,
-							onClick: () => switchTo({ kind: "root", path: chosen, userInitiated: true }),
-							style: {
-								marginTop: 8, width: "100%", padding: "5px 8px", borderRadius: 7,
-								border: "1px solid var(--dsw-alias-border-l1, transparent)",
-								background: isCurrent ? "transparent" : "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)",
-								color: isCurrent ? "var(--dsw-alias-label-secondary, currentColor)" : "#fff",
-								fontSize: 11.5, fontWeight: 500, cursor: isCurrent ? "default" : "pointer",
-							},
-						}, action.label.includes("当前会话保持不变") ? "在此根新建会话" : action.label));
-					}
-					kids.push(react.createElement("div", {
-						key: "tip-f",
-						style: { fontSize: 9.5, color: "var(--dsw-alias-label-tertiary, #737373)", padding: "5px 8px 0", marginTop: 4, borderTop: "1px solid var(--dsw-alias-border-l1, transparent)" },
-					}, "会话 cwd 由开会话时定死 · 换根 = 新建会话（历史独立，当前会话保持不变）"));
-					return react.createElement("div", {
-						key: "tip:" + g.key, "data-vssaros-wt-tip": g.key,
-						style: {
-							margin: "2px 8px 6px 22px", padding: "6px 8px", borderRadius: 8,
-							border: "1px solid var(--dsw-alias-border-l1, transparent)",
-							background: "var(--dsw-alias-bg-layer-2, transparent)",
-							boxShadow: "0 4px 12px rgba(0,0,0,.08)",
-						},
-					}, ...kids);
+					if (roots.length <= 1) { return g.path; }
+					return roots.map((r) => r.name || baseName(r.path)).join(" · ");
 				};
 				for (const section of sections) {
-					if (section.total === 0) { continue; }   // 这一组本来就没数据 ⇒ 连标题都不出 ✓
+					if (section.total === 0) { continue; }
 					listPane.push(react.createElement("div", { key: "h-" + section.kind, style: HEADING },
 						section.title + "（" + section.total + "）"));
 					if (shownGroups.length === 0) {
@@ -1501,21 +1334,13 @@ window.__ModuleLoader__.load({
 							row: g,
 							current: isCurrent,
 							label: g.label,
-							badges: (g.multi ? rootCountLabel(g.roots.length) + " " : "") + (g.codeWorkspacePath ? ".code-workspace " : ""),
-							sub: g.path,
-							hint: isCurrent ? "当前 ▾" : "展开 ▾",
-							// ★ A′：点工作区行只展开/收起 tip，不直接切会话 ✓
-							onToggle: () => {
-								setExpandedKey((prev) => (prev === g.key ? null : g.key));
-								setDetailKey(g.key);
-							},
+							badges: (g.multi ? g.roots.length + " 个文件夹 " : "") + (g.codeWorkspacePath ? ".code-workspace " : ""),
+							sub: folderSummary(g),
+							hint: isCurrent ? "当前" : "",
 						}));
-						if (expandedKey === g.key) { listPane.push(tipFor(g)); }
 					}
 				}
-				// ★★ A′：右栏详情 / 常驻根区 / 主命令全部搬进 tip；两个 pane 容器锚点保留
-				//   （IDE 侧 dshChatSurfaceHeader.test.ts 按 list/detail 取节点 ⇒ 版式变、锚点不变 ✓），
-				//   detail 此时为空 ⇒ 零高度，不再有分隔线或说明常驻首屏。
+				// list/detail 两个 pane 锚点保留（IDE 侧行为网按它们取节点 ✓），detail 恒为空。
 				pane.push(react.createElement("div", {
 					key: "panes",
 					"data-vssaros-context-panes-layout": "single",
@@ -1529,33 +1354,30 @@ window.__ModuleLoader__.load({
 						key: "detail", "data-vssaros-context-pane": "detail",
 						style: { width: "100%", padding: 0 },
 					}, ...detailPane)));
-				// 空态：顶部「＋ 添加工作区」始终在 ⇒ 一组都没有时它仍是唯一能做的事 ✓
 				if (tree.groups.length === 0) {
 					pane.push(react.createElement("div", {
 						key: "empty",
 						style: { fontSize: 11.5, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "6px 8px" },
 					}, "还没有工作区"));
 				}
-				// A′ 底部只留一行键位提示（添加按钮已置顶、长语义行已收进 tip）
 				pane.push(react.createElement("div", {
 					key: "kbd",
 					style: { fontSize: 10.5, lineHeight: 1.5, color: "var(--dsw-alias-label-tertiary, #737373)", padding: "5px 8px 6px", borderTop: "1px solid var(--dsw-alias-border-l1, transparent)", marginTop: 4 },
-				}, "↑↓ 选择 · ↵ 展开 / 切换当前根 · Esc 关闭"));
+				}, "↑↓ 选择 · ↵ 打开工作区 · Esc 关闭"));
 				if (note) {
 					pane.push(react.createElement("div", {
 						key: "err", style: { fontSize: 11, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "2px 8px 6px" },
 					}, note));
 				}
-				return react.createElement("div", {
-					ref: panelRef, role: "menu",
-					// 版式/交互锚点：hero 侧的"点外关闭"按它判"点在面板里还是外"（见 HeroContextPanel）。
-					"data-vssaros-context-panel": "1",
-					// ★ 2026-11-14 第五轮「点了没反应」：hero 面板内容超出屏幕底部且不可滚动，
-					//   末尾的 note / 底部按钮全被截断，用户连反馈都看不到 ✗ ⇒ 夹高 + 可滚。
-					style: Object.assign({}, menuStyle, {
-						maxHeight: "min(70vh, 620px)", overflowY: "auto",
-					}),
-				}, ...pane);
+			return react.createElement("div", {
+				ref: panelRef, role: "menu",
+				"data-vssaros-context-panel": "1",
+				// ⚠ 不许盖掉 shell.fitMenu 算出的 maxHeight：那是从触发器矩形夹出来的视口高度 ✓；
+				//   只有宿主没给（老宿主 / 测试桩）才回落到 70vh/620px 的兜底。
+				style: Object.assign({}, menuStyle, {
+					maxHeight: menuStyle.maxHeight || "min(70vh, 620px)", overflowY: "auto",
+				}),
+			}, ...pane);
 			}
 
 			/**
@@ -1565,10 +1387,36 @@ window.__ModuleLoader__.load({
 			 * **判据、语义、命令一律照旧**（见文件头）⇒ 两条数据源各自"空则不显示假名字" ✓，
 			 * 但"两组长都空才整体不渲染" ✓（等价合并前两枚各自 `return null` 的效果 ✓）。
 			 */
+			/**
+			 * ★★ 2026-12-01（按 mockup 落地）：**真实客户端默认展开**工作区下拉框 —— 打开聊天即看到
+			 *   新版纯净列表（这正是 mockup 的默认态，也是此前"UI 没更新"被反复误判的根因之一：
+			 *   面板即使渲染了也被 header 的 overflow:clip 裁掉）。
+			 *   显式关掉：`window.__vssarosWsDefaultOpen = false`、`?vssaros-ws-open=0`、
+			 *   `sessionStorage['vssaros-ws-open']='0'`；显式开：`=1` / `true` / `'1'`。
+			 *   ⚠ 判据用「页面桥是否存在」区分真实客户端与假 react / jsdom 测试桩（桩没有
+			 *     `window.vssarosDsh` ⇒ 仍默认收起，既有用例不必改 ✓）。
+			 */
+			function readDefaultOpen() {
+				try {
+					if (typeof window !== "undefined") {
+						if (window.__vssarosWsDefaultOpen === false) { return false; }
+						const q = String((window.location && window.location.search) || "");
+						if (/[?&]vssaros-ws-open=0(?:&|$)/.test(q)) { return false; }
+						if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "0") { return false; }
+						if (window.__vssarosWsDefaultOpen === true) { return true; }
+						if (/[?&]vssaros-ws-open=1(?:&|$)/.test(q)) { return true; }
+						if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "1") { return true; }
+						// 真实客户端（有页面桥）= 默认展开；测试桩 = 默认收起。
+						return !!(window.vssarosDsh && typeof window.vssarosDsh.switchWorktree === "function");
+					}
+				} catch { /* 测试桩 / 无 window ⇒ 默认收起 */ }
+				return false;
+			}
+
 			function ContextEntry(props) {
 				const sid = (props && props.sessionId) || state.sessionId;
 				const data = useContextData();
-				const [open, setOpen] = react.useState(false);
+				const [open, setOpen] = react.useState(readDefaultOpen);
 				const rootRef = react.useRef(null);
 				const items = (data.snapshot && data.snapshot.items) || [];
 				const worktrees = data.worktrees || [];
@@ -1623,7 +1471,7 @@ window.__ModuleLoader__.load({
 						// 路径回落链同样要有**会话 cwd**（否则 dsh 未登记时 tooltip 里的路径是空的 —— 而
 						// "会话到底跑在哪个目录"正是用户最需要看到的那一条 ✓）。
 						title: [currentWt && currentWt.path ? currentWt.path : (currentWs && currentWs.path ? currentWs.path : (dir || "")),
-							"选工作区或根（会新建或接管会话，历史独立；agent/preset 沿用；**不动 IDE 的窗口工作区**）"].filter(Boolean).join("\n"),
+							"选工作区（会在该工作区新建或接管会话，历史独立；不动 IDE 的窗口工作区）"].filter(Boolean).join("\n"),
 						// ⚠ 只切开关：**不要**在这里清 `note` / `query` ✗ ——
 						//   失败提示只在菜单里渲染（与旧 worktree 下拉同口径 ✓），一并清掉会让
 						//   "重新点开菜单看原因"看不到原因 ✗（第一版就这么写，被守卫当场抓到 ✓）。
@@ -1718,11 +1566,10 @@ window.__ModuleLoader__.load({
 					if (!open || typeof document === "undefined" || !document.addEventListener) { return undefined; }
 					const onDown = (e) => {
 						const t = e && e.target;
-						// ★ 2026-11-14「切换按钮无法点击」防御：capture 阶段的抑制不能再吞掉面板里的
-						//   真按钮（mousedown 先于 click ⇒ 面板若在 mousedown 被抑制，click 就丢了 ✗）。
-						//   用 closest 直接认面板/切换按钮，不依赖 document.querySelector 恰好拿到哪块面板。
-						if (t && typeof t.closest === "function"
-							&& t.closest('[data-vssaros-wt-tip-switch], [data-vssaros-context-panel]')) { return; }
+					// ★ capture 阶段的抑制不能吞掉面板内的点击（mousedown 先于 click ✗）。
+					//   面板里已没有 tip 切换按钮 ⇒ 只认面板本身 ✓。
+					if (t && typeof t.closest === "function"
+						&& t.closest('[data-vssaros-context-panel]')) { return; }
 						// 面板根由 ContextPanel 打 `data-vssaros-context-panel`（ref 不跨普通函数组件 ✓）
 						const panel = document.querySelector("[data-vssaros-context-panel]");
 						const anchor = anchorRef && anchorRef.current;

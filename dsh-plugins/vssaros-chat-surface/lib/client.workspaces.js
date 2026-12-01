@@ -3802,6 +3802,35 @@ window.__ModuleLoader__.load({
 						},
 					);
 				};
+				/**
+				 * ★ 2026-12-01（用户拍板 B 稿）：左侧工作区 ⋯ 菜单首行「⚙️ 编辑工作区（管理文件夹）…」。
+				 *   复用 client.createProject.js 的弹窗：以「编辑模式」预填工作区名 + 已有源文件夹，
+				 *   让用户可以给**已有**工作区追加/移除文件夹（名称不变 ⇒ 宿主按同名 .code-workspace 覆盖更新）。
+				 *   ⚠ 页面桥是单向的（只回 true）⇒ 结果由 IDE 通知 + 工作区记录推送体现；这里先给一句即时反馈。
+				 *   ⚠ key 是**折叠键**（group = record.id / flat = "flat:"+label），与 rows[].key 不同 ⇒
+				 *     按 kind 分别反查（与 removeWorkspace 同一套口径 ✓）。
+				 */
+				const openEditWorkspace = (key) => {
+					const row = rows.filter((r) => r && r.kind === "group" && r.record && r.record.id === key)[0]
+						|| rows.filter((r) => r && r.kind === "flat" && key === ("flat:" + r.label))[0];
+					if (!row) { say("找不到这个工作区（列表可能已刷新）", "error"); return; }
+					const name = row.kind === "flat" ? row.label : (row.record && row.record.name) || key;
+					const folders = row.kind === "flat"
+						? [row.path]
+						: ((row.record.roots || []).map((r) => r && r.path).filter(Boolean));
+					const clean = folders.filter((p) => typeof p === "string" && p.trim());
+					if (!clean.length) { say("「" + name + "」没有可编辑的源文件夹（列表可能尚未刷新）", "error"); return; }
+					try {
+						if (typeof window === "undefined" || typeof window.CustomEvent !== "function" || typeof window.dispatchEvent !== "function") {
+							say("当前环境不支持编辑工作区弹窗（缺少浏览器事件能力）", "error");
+							return;
+						}
+						window.dispatchEvent(new window.CustomEvent("vssaros:open-edit-workspace", { detail: { name, folders: clean } }));
+						say("已打开「" + name + "」的编辑工作区弹窗（可添加/移除源文件夹）…", "note");
+					} catch (e) {
+						say("无法打开编辑工作区弹窗：" + String((e && e.message) || e), "error");
+					}
+				};
 				/** 所有分组键（折叠/展开"全部"用）。 */
 				const allGroupKeys = () => {
 					const out = [];
@@ -6079,11 +6108,19 @@ window.__ModuleLoader__.load({
 					},
 						react.createElement("div", {
 							style: { padding: "3px 9px 5px", fontSize: 10.5, color: "var(--dsw-alias-label-tertiary, #737373)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 220 },
-						}, wsMenu.label || wsMenu.key),
-						react.createElement("button", {
-							type: "button", role: "menuitem", "data-act": "toggle", style: S.menuItem,
-							onClick: () => { const k = wsMenu.key; setWsMenu(null); setCollapsed(nextCollapsed(collapsed, k)); },
-						}, "折叠 / 展开"),
+					}, wsMenu.label || wsMenu.key),
+					// ★ 2026-12-01（用户拍板 B 稿）：⋯ 菜单**首行**就是「编辑工作区（管理文件夹）」。
+					//   打开 client.createProject.js 的编辑模式弹窗 ⇒ 给已有工作区添加/移除源文件夹。
+					react.createElement("button", {
+						type: "button", role: "menuitem", "data-act": "edit-ws", style: S.menuItem,
+						title: "编辑这个工作区的源文件夹（可添加或移除文件夹）",
+						onClick: () => { const k = wsMenu.key; setWsMenu(null); openEditWorkspace(k); },
+					}, "⚙️ 编辑工作区（管理文件夹）…"),
+					react.createElement("div", { style: { height: 1, margin: "4px 6px", background: "var(--dsw-alias-border-l1, #3a3a3a)" } }),
+					react.createElement("button", {
+						type: "button", role: "menuitem", "data-act": "toggle", style: S.menuItem,
+						onClick: () => { const k = wsMenu.key; setWsMenu(null); setCollapsed(nextCollapsed(collapsed, k)); },
+					}, "折叠 / 展开"),
 						react.createElement("button", {
 							type: "button", role: "menuitem", "data-act": "collapse-all", style: S.menuItem,
 							onClick: () => {

@@ -962,6 +962,11 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				['bridge.importCodeWorkspace', '导入必须走宿主桥（页面读不了文件、也没有文件选择器）'],
 				['vssaros:open-create-project', '「添加工作区」必须无条件打开创建项目弹窗'],
 				['data-vssaros-ws-menu', '＋ 菜单必须有标记（点外面要能关掉它 ⇒ 靠这个选择器）'],
+				// ★ 2026-12-01（用户拍板 B 稿）：左侧工作区 ⋯ 菜单首行的「编辑工作区（管理文件夹）」入口
+				['"data-act": "edit-ws"', '⋯ 菜单首行必须有编辑工作区菜单项'],
+				['⚙️ 编辑工作区（管理文件夹）…', '编辑工作区入口文案必须可见（B 稿拍板）'],
+				['vssaros:open-edit-workspace', '点「编辑工作区」必须派发打开编辑弹窗事件'],
+				['openEditWorkspace(k)', '⋯ 菜单首行必须接到 openEditWorkspace（不许画假按钮）'],
 			];
 			for (const [needle, why] of must) {
 				if (code.indexOf(needle) < 0) { problems.push(`client.workspaces.js: 缺「${needle}」—— ${why} ✗`); }
@@ -975,6 +980,8 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			}
 			notes.push('client.workspaces.js: ＋按钮（取法 / 返回形状 / 失败可见）断言通过');
 			const dialogSrc = fs.readFileSync(path.join(LIB, 'client.createProject.js'), 'utf8');
+			// 只扫代码（注释里可以引用旧写法解释病根，不该把守卫带绿）✓
+			const dialogCode = dialogSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 			for (const [needle, why] of [
 				['data-vssaros-create-project-name', '弹窗必须有项目名称输入框'],
 				['data-vssaros-create-project-add', '弹窗必须能添加源文件夹'],
@@ -983,15 +990,44 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				['bridge.createProjectWorkspace', '有宿主桥时创建必须生成并登记 .code-workspace'],
 				['CREATE_API', '无宿主桥时创建必须走 dsh Host 落盘路由'],
 				['创建项目', '必须有「创建项目」确认按钮'],
+				// ★ 2026-12-01（B 稿）：编辑模式复用同一个弹窗 ⇒ 名称只读、按钮「保存修改」、
+				//   标题「编辑项目」、提交仍走同一条链（宿主按同名 .code-workspace 覆盖更新）。
+				['normalizeInitialDraft', '弹窗必须支持编辑模式的初始草稿（预填名称与已有源文件夹）'],
+				['EDIT_WORKSPACE_EVENT', '弹窗必须监听「打开编辑工作区」事件'],
+				['vssaros:open-edit-workspace', '编辑工作区事件名必须逐字一致（写错 = 点了没反应）'],
+				['readOnly: isEdit', '编辑模式名称必须只读（改名会变成新建项目 ✗）'],
+				['保存修改', '编辑模式必须有「保存修改」按钮'],
+				['编辑项目', '编辑模式必须显示「编辑项目」标题'],
+				['var(--dsw-alias-button-primary-fill', '主按钮底色必须走官方 primary-fill 令牌（bg-base 在浅色主题下是白底 ⇒ 白字不可见）'],
+				['var(--dsw-alias-label-primary-foreground', '主按钮文字必须走官方前景令牌（不许写死白字配浅底）'],
+				['appearance: "none"', '两枚按钮必须重置原生 button 外观（否则宿主默认样式会撑成大白块）'],
+				['style[data-vssaros-create-project-css]', '必须注入带 !important 的作用域样式压住全局 button 规则'],
+				['style.textContent = DIALOG_CSS', '作用域样式必须真的写进 style 节点（不许只定义不注入）'],
+				['button[data-vssaros-create-project-cancel]', '作用域样式必须精确命中取消按钮'],
 			]) {
-				if (!dialogSrc.includes(needle)) { problems.push(`client.createProject.js: 缺「${needle}」—— ${why} ✗`); }
+				if (!dialogCode.includes(needle)) { problems.push(`client.createProject.js: 缺「${needle}」—— ${why} ✗`); }
 			}
-			notes.push('client.createProject.js: 创建项目弹窗（项目名 / 多源文件夹 / 宿主落盘）断言通过');
+			// ★ 反向突变：把两枚按钮退回「bg-base 底 + 写死白字」的旧写法，判据必须立刻判红。
+			const buttonStyleContract = (src) => [
+				'var(--dsw-alias-button-primary-fill',
+				'var(--dsw-alias-label-primary-foreground',
+				'appearance: "none"',
+				'style[data-vssaros-create-project-css]',
+				'button[data-vssaros-create-project-cancel]',
+			].every((needle) => src.includes(needle));
+			const revertedButtons = dialogCode
+				.replaceAll('var(--dsw-alias-button-primary-fill, #0f1115)', 'var(--dsw-alias-bg-base, #222)')
+				.replaceAll('var(--dsw-alias-label-primary-foreground, #fff)', '#fff');
+			if (revertedButtons === dialogCode || buttonStyleContract(revertedButtons)) {
+				problems.push('client.createProject.js: 按钮样式守卫反向突变失效（旧的白底白字写法仍会判绿）✗');
+			}
+			notes.push('client.createProject.js: 创建项目弹窗（项目名 / 多源文件夹 / 宿主落盘 / 按钮样式 + 反向突变）断言通过');
 			const hostSrc = fs.readFileSync(path.join(LIB, 'index.js'), 'utf8');
 			for (const [needle, why] of [
 				['CREATE_PROJECT_API', 'dsh Host 必须提供创建项目落盘路由'],
 				['PICK_PROJECT_FOLDERS_API', 'dsh Host 必须提供原生多选文件夹路由'],
 				['workspaces.create({ path })', '创建项目必须把各源文件夹登记进 dsh 工作区'],
+				["flag: updated ? 'w' : 'wx'", '编辑已有工作区必须覆盖同名 .code-workspace（新建仍用 wx 防并发）'],
 			]) {
 				if (!hostSrc.includes(needle)) { problems.push(`vssaros-chat-surface/lib/index.js: 缺「${needle}」—— ${why} ✗`); }
 			}
@@ -1285,17 +1321,17 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				}
 				notes.push('client.workspace.js: P0-A/B 状态驱动作用域条 + 本仓受限清单 + 不谎报可写范围 断言通过');
 			}
-			// 静态接线 + stale 注释必须消失
-			const wsCode = fs.readFileSync(path.join(LIB, 'client.workspace.js'), 'utf8');
-			if (!wsCode.includes('data-vssaros-scope-line') || !wsCode.includes('data-vssaros-scope-limits')) {
-				problems.push('client.workspace.js: 作用域条 / 折叠清单必须带 data 钩子（守卫与真机自证靠它 ✗）');
+		// ★ 2026-12-01：下拉框按 mockup 去掉 cwd / 作用域条 / 受限清单 / 动作边界 UI。
+		//   纯函数仍导出（上面的行为断言照跑），但**不许再渲染**这些 data 钩子。
+		const wsCode = fs.readFileSync(path.join(LIB, 'client.workspace.js'), 'utf8');
+		for (const hook of ['data-vssaros-scope-line', 'data-vssaros-scope-limits', 'data-vssaros-scope-actions', 'data-vssaros-scope-info', 'data-vssaros-scope-cwd']) {
+			if (wsCode.includes(hook)) {
+				problems.push('client.workspace.js: 下拉框不许再渲染 cwd / 作用域条（残留 ' + hook + ' ✗）');
 			}
-			if (!/workspaceScopeOf\(currentGroup, dir\)/.test(wsCode)) {
-				problems.push('client.workspace.js: 渲染必须调 workspaceScopeOf(currentGroup, dir)（状态驱动，不许写死文案 ✗）');
-			}
-			if (wsCode.includes('α「写全部根」还没接入') || wsCode.includes('只报事实、不报')) {
-				problems.push('client.workspace.js: 2026-10-16 的"写全部根还没接入/单根"注释已 stale，必须删 ✗');
-			}
+		}
+		if (wsCode.includes('α「写全部根」还没接入') || wsCode.includes('只报事实、不报')) {
+			problems.push('client.workspace.js: 2026-10-16 的"写全部根还没接入/单根"注释已 stale，必须删 ✗');
+		}
 			const wsCards = fs.readFileSync(path.join(LIB, 'client.workspaces.js'), 'utf8');
 			// ★ 2026-11-10 用户裁决：工作区 item hover 不弹 tip ⇒ hover 卡尾的指引随之退役。
 			//   P0-B 的清单真源仍在 client.workspace.js 的「当前会话」栏（上面已断言 data 钩子）。
@@ -1456,10 +1492,12 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			if (!/setNote\(feedback\(\{ ok: true \}\)\)/.test(wsEntryCode)) {
 				problems.push('client.workspace.js: 切换成功也要写 note（否则只有诊断日志、用户看不到 ✗）');
 			}
-			const failUses = (wsEntryCode.match(/fail\(feedback\(\{ ok: false/g) || []).length;
-			if (failUses !== 2) {
-				problems.push(`client.workspace.js: 失败两条分支（reject/throw）都要走统一文案，实际 ${failUses} 处 ✗`);
-			}
+		// ★ 2026-12-01：新增 desktop 官方 openSession 分支 ⇒ 失败文案共 3 处
+		//   （reject / throw / desktop-open-session），三条都必须走同一把尺子 ✓
+		const failUses = (wsEntryCode.match(/fail\(feedback\(\{ ok: false/g) || []).length;
+		if (failUses !== 3) {
+			problems.push(`client.workspace.js: 失败三条分支（reject/throw/desktop）都要走统一文案，实际 ${failUses} 处 ✗`);
+		}
 			if (!/bridge\.notify\("attention", msg\)/.test(wsEntryCode)) {
 				problems.push('client.workspace.js: 失败必须仍走既有 bridge.notify("attention") 当场可见（不许弱化 ✗）');
 			}
@@ -1508,11 +1546,12 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				}
 				notes.push('方案 A：分屏策略（hero 全只读 / header 当前根禁用 / 桥缺失禁用 / 主命令显隐）断言通过');
 			}
-			const wsEntry2 = fs.readFileSync(path.join(LIB, 'client.workspace.js'), 'utf8');
-			// 接线：根行 / 主命令都走纯函数；switchTo 要有 hero 根行的防御闸
-			if (!wsEntry2.includes('rootRowPolicyOf(mode,') || !wsEntry2.includes('detailActionPolicyOf(mode, isCurrent, canSwitchSession)')) {
-				problems.push('client.workspace.js: 渲染必须调用分屏策略纯函数（不许写死文案 ✗）');
-			}
+		const wsEntry2 = fs.readFileSync(path.join(LIB, 'client.workspace.js'), 'utf8');
+		// ★ 2026-12-01：分屏策略纯函数保留可单测，但下拉框不再消费（根行/主命令已删除）。
+		//   switchTo 仍要保留 hero 根行防御闸（老宿主 / 外部调用不许造空会话 ✓）。
+		if (wsEntry2.includes('rootRowPolicyOf(mode, {') || wsEntry2.includes('detailActionPolicyOf(mode, isCurrent, canSwitchSession)')) {
+			problems.push('client.workspace.js: 下拉框不许再调用根行/主命令分屏策略（纯净列表 ✗）');
+		}
 			if (!/mode === "hero" && row && row\.kind === "root"/.test(wsEntry2)) {
 				problems.push('client.workspace.js: switchTo 必须拦住 hero 根行（绕过 disabled 直接调 onClick 也不许造空会话 ✗）');
 			}
@@ -1705,9 +1744,10 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 					problems.push('P2-F: 动作边界不许承诺 dsh 侧做不到的入口（假动作 ✗）');
 				}
 			}
-			if (!codeCw.includes('workspaceActionNotes(multi)') || !codeCw.includes('data-vssaros-scope-actions')) {
-				problems.push('P2-F: 动作边界必须状态驱动并真的渲染（默认折叠 details ✗）');
-			}
+		// ★ 2026-12-01：动作边界纯函数仍须存在（状态驱动），但下拉框不再渲染 details。
+		if (!codeCw.includes('workspaceActionNotes(multi)') || codeCw.includes('data-vssaros-scope-actions')) {
+			problems.push('P2-F: 动作边界必须保持纯函数可测，且下拉框不得再渲染其 details ✗');
+		}
 			// stale 注释必须消失：removeWorkspace 早在 11-02 就实现了
 			if (srcWs2.includes('删除工作区要走宿主改 IDE 记录，另议')) {
 				problems.push('P2-F: 「删除工作区…另议」注释已 stale（removeWorkspace 已实现），必须删 ✗');
@@ -4787,90 +4827,77 @@ for (const o of ourEntries) {
 	}
 }
 
-// ★ 2026-11-14：工作区下拉框 **A′**（用户确认「执行」）
-//   顶部「搜索 + ＋ 添加工作区」；点工作区行内嵌展开多根 tip；tip 内选当前根，主命令才真切会话。
-//   判据：① 结构件逐字；② 负断言禁止退回常驻当前会话栏 / 底部添加 / 长语义行 / worktree UI。
+// ★ 2026-12-01：工作区下拉框按 mockup 落地为「单列纯净列表」
+//   顶部搜索 + ＋添加工作区；点整行直接切换；不展开 tip、不选当前根、不显示 cwd / 主根 / 切根 UI。
+//   判据：① 新结构件逐字；② 负断言禁止任何根级 UI 回来；③ 反向突变（把 tip 加回来 ⇒ 红）。
 {
-	const bad = (m) => problems.push('工作区下拉A′：' + m + ' ✗');
-	const s = fs.readFileSync(path.join(LIB, 'client.workspace.js'), 'utf8');
-	// 只扫 ContextPanel + ContextEntry 的**代码行**（注释里提到 worktree 不算数）
-	const at = s.indexOf('function ContextPanel(props)');
-	const end = s.indexOf('function HeroContextPanel(props)', at);
+	const bad = (m) => problems.push("工作区下拉（纯净列表）：" + m + " ✗");
+	const s = fs.readFileSync(path.join(LIB, "client.workspace.js"), "utf8");
+	const at = s.indexOf("function ContextPanel(props)");
+	const end = s.indexOf("function HeroContextPanel(props)", at);
 	const body = at >= 0 && end > at
-		? s.slice(at, end).split('\n')
-			.filter(l => !l.trim().startsWith('//') && !l.trim().startsWith('*') && !l.trim().startsWith('/*'))
-			.join('\n')
-		: '';
-	if (!body) { bad('定位不到 ContextPanel 源码窗口 ⇒ 守卫会空跑'); }
+		? s.slice(at, end).split("\n")
+			.filter((l) => !l.trim().startsWith("//") && !l.trim().startsWith("*") && !l.trim().startsWith("/*"))
+			.join("\n")
+		: "";
+	if (!body) { bad("定位不到 ContextPanel 源码窗口 ⇒ 守卫会空跑"); }
 	for (const [n, why] of [
-		['placeholder: "搜索工作区或根"', '搜索框措辞不许带回 worktree'],
-		['"data-vssaros-context-top": "1"', '必须有顶部工具行'],
-		['"data-vssaros-context-add-top": "1"', '「＋ 添加工作区」必须置顶'],
-		['"＋ 添加工作区"', '顶部按钮必须有可见文案'],
-		['const [expandedKey, setExpandedKey]', '必须有 tip 展开状态'],
-		['const [chosenRoot, setChosenRoot]', '必须有 tip 内选中根状态'],
-		['onClick: spec.onToggle ? spec.onToggle', '行必须区分「展开/选根」与「切换会话」'],
-		['setExpandedKey((prev) => (prev === g.key ? null : g.key))', '点工作区行必须手风琴展开 tip'],
-		['"data-vssaros-wt-tip": g.key', 'tip 必须有稳定 DOM 锚点'],
-		['"多根 · 点「切换」在该根新建会话"', 'tip 头必须准确说明「切换」的真实行为（不许假入口）'],
-		['"单根 · 无需切换"', '单根工作区要有对应 tip 文案'],
-		['setChosenRoot((prev) => Object.assign', 'tip 内点根行必须记住选中的根'],
-		['bridge.switchWorktree(r.path)', '「切换」按钮必须直接调桥（不许走会先关面板的 switchTo）'],
-		['setNote("已请求在 " + r.name + " 新建会话…")', '点击必须在面板内即时反馈，不许静默'],
-		['event: "tip-switch-request"', '每次点击都要留诊断，区分"点了但宿主没回"'],
-		['width: "calc(100% - 14px)"', '根行不许 100%+marginLeft 把按钮顶出命中区'],
-		['canSwitchSession ? "切换" : "桥不支持"', '桥缺失时按钮文案必须如实，不许显示假「切换」'],
-		['const [switchingPath, setSwitchingPath]', '必须有按钮级反馈状态（不能只藏在面板末尾的 note）'],
-		['setSwitchingPath(r.path);', '点击后必须把状态写到按钮自身'],
-		['data-vssaros-wt-tip-state', '按钮必须暴露可断言的请求状态'],
-		['"已请求…"', '按钮点击后必须立即显示已请求'],
-		['const [switchStatus, setSwitchStatus]', '切换必须有状态机（只有单一 requested 态 ⇒ 失败/超时会永远卡住）'],
-		['tip-switch-timeout', '宿主未响应必须留诊断事件'],
-		['"未响应 · 重试"', '超时后按钮必须复位成可点重试入口，不许永远卡在「已请求…」'],
-		['"失败 · 重试"', '桥调用失败后按钮必须复位成可点重试入口'],
-		['clearTimeout(switchTimerRef.current)', '面板卸载 / 重发时必须清掉未响应定时器'],
-		['maxHeight: "min(70vh, 620px)", overflowY: "auto"', '面板必须可滚动，末尾反馈不许被视口截断'],
-		['onClick: () => switchTo({ kind: "root", path: chosen, userInitiated: true })', '主命令必须拿选中的根去切'],
-		['row.userInitiated !== true', 'hero 根行只读闸必须对用户主动切换放行'],
-		['const doSwitch = () => {', 'tip 根行必须有统一的切换动作'],
-		['data-vssaros-wt-tip-switch', '「切换」必须是独立可点的 button（不能只是 hint 文本）'],
-		['type: "button", "data-vssaros-wt-tip-switch": "1",', '「切换」按钮必须是真正的 button 元素'],
-		['disabled: !canSwitchSession,', '「切换」按钮只在桥不支持时禁用'],
-		['[data-vssaros-wt-tip-switch], [data-vssaros-context-panel]', 'hero 的 capture mousedown 必须放行切换按钮，不许在 click 前抑制面板'],
-		['const realCwd = isCurrentGroup(g) && dir ? dir : null;', '「当前根」必须以真实 cwd 为准，不许被本地选中态覆盖'],
-		['row.userInitiated === true ? false : samePath(path, dir)', '主动点「切换」必须跳过当前项幂等短路'],
-		['"data-vssaros-context-detail-action": "1"', '主命令锚点必须在 tip 里保留'],
-		['title: action.label', '主命令「当前会话保持不变」的完整语义必须放 tooltip'],
-		['"在此根新建会话" : action.label', '主命令按钮必须显示短文案'],
-		['"data-vssaros-scope-info": "1"', '说明必须收进默认折叠的 ⓘ'],
-		['"ⓘ 说明"', 'ⓘ 必须有可见文案'],
-		['"data-vssaros-scope-line"', 'scope 锚点必须保留（守卫与真机自证靠它）'],
-		['"data-vssaros-scope-limits"', '受限清单锚点必须保留'],
-		['"data-vssaros-scope-actions"', '动作边界锚点必须保留'],
-		['"data-vssaros-context-panes-layout": "single"', '列表必须单列'],
-		['flexDirection: "column"', '单列布局必须是纵向 flex'],
-		['"data-vssaros-context-pane": "list"', 'list 锚点必须保留（IDE 侧用例按它取行）'],
-		['"data-vssaros-context-pane": "detail"', 'detail 锚点必须保留（IDE 侧用例按它取节点）'],
-		['"↑↓ 选择 · ↵ 展开 / 切换当前根 · Esc 关闭"', '底部只留一行键位提示'],
-	]) { if (!s.includes(n)) { bad('缺「' + n + '」—— ' + why); } }
-	// 负断言：旧结构不许回来
-	if (/kind: "worktree"|"worktree:" \+ t\.key|没有匹配的 worktree|本仓没有额外的 worktree|tree\.worktrees\.length|shownWorktrees/.test(body)) {
-		bad('下拉面板不许再渲染 worktree 分组 / 行 / 空态，也不许把 worktree 算进搜索阈值');
+		["placeholder: \"搜索工作区或文件夹\"", "搜索框措辞随新框架改为「文件夹」"],
+		["\"data-vssaros-context-top\": \"1\"", "必须有顶部工具行"],
+		["\"data-vssaros-context-add-top\": \"1\"", "「＋ 添加工作区」必须置顶"],
+		["\"＋ 添加工作区\"", "顶部按钮必须有可见文案"],
+		["onClick: () => switchTo(spec.row)", "点工作区行必须直接切换（不许两步式 tip）"],
+		["const folderSummary = (g) =>", "多文件夹工作区要给出平级的源文件夹摘要"],
+		["g.roots.length + \" 个文件夹 \"", "多文件夹徽标必须是只读的「N 个文件夹」"],
+		["hint: isCurrent ? \"当前\" : \"\"", "当前行只标「当前」，其它行不放切根动词"],
+		["\"data-vssaros-context-panes-layout\": \"single\"", "列表必须单列"],
+		["\"data-vssaros-context-pane\": \"list\"", "list 锚点必须保留（IDE 侧用例按它取行）"],
+		["\"data-vssaros-context-pane\": \"detail\"", "detail 锚点必须保留（IDE 侧用例按它取节点）"],
+		["\"↑↓ 选择 · ↵ 打开工作区 · Esc 关闭\"", "底部键位提示不许再教用户切根"],
+		["function readDefaultOpen()", "mockup 的「默认展开」评审态必须有可复现的真开关"],
+		["window.__vssarosWsDefaultOpen === true", "默认展开必须能被真机预览标志驱动（CDP 可取证 ✓）"],
+		["sessionStorage.getItem(\"vssaros-ws-open\")", "默认展开必须能跨页面自身 reload 存活（sessionStorage 预览开关 ✓）"],
+		["window.vssarosDsh && typeof window.vssarosDsh.switchWorktree === \"function\"", "真实客户端（有页面桥）必须默认展开，不许只在评审 flag 下展开"],
+		["window.__vssarosWsDefaultOpen === false", "必须保留显式关闭默认展开的出口 ✓"],
+		["react.useState(readDefaultOpen)", "入口初始开合状态必须读该开关，不许写死 false"],
+		["menuStyle.maxHeight || \"min(70vh, 620px)\"", "面板高度必须尊重 shell.fitMenu 的视口夹取"],
+		["bridge.chatOnly === false", "desktop 窗口必须由 chatOnly 判定（不许按 surface 猜）"],
+		["ctx.uiWorkspace.openSession", "desktop 点工作区行必须走官方 openSession 才会真 rebind"],
+		["window.__vssarosUserNavAt = Date.now()", "desktop 切换必须打用户主动导航时间戳（否则工作台守卫把会话停靠成空白中栏 ✗）"],
+		["desktop-open-session", "desktop 切换成功必须留诊断事件（区分单向桥假 ok ✗）"],
+		["!r.blank && !r.archived", "desktop 目标会话必须排除空白/归档会话（打开空白会话会回 hero ⇒ 点了没反应 ✗）"],
+		["bridge.switchWorktree(path)", "IDE 内嵌聊天仍走宿主 switchWorktree ✓"],
+	]) { if (!body.includes(n)) { bad("缺「" + n + "」—— " + why); } }
+	// 负断言：A′ 的整块根级 UI 不许回来（编辑工作区/添加文件夹归左侧树 ⋯ 菜单）
+	const banned = [
+		["data-vssaros-wt-tip", "tip 已整块删除"],
+		["data-vssaros-wt-tip-switch", "根级「切换」按钮已删除"],
+		["data-vssaros-context-detail-action", "主命令「在此根新建会话」已删除"],
+		["\"root:\" + r.path", "根行锚点已删除"],
+		["\"主根 \"", "主根/关联根标签已删除"],
+		["\"当前根：\"", "「当前根」状态已删除"],
+		["\"cwd = \"", "cwd 常驻栏已删除"],
+		["data-vssaros-scope-info", "ⓘ 说明（作用域清单）已删除"],
+		["data-vssaros-scope-actions", "动作边界清单已删除"],
+		["\"单根 · 无需切换\"", "单根 tip 头部文案已删除"],
+		["\"多根 · 点「切换」在该根新建会话\"", "多根 tip 头部文案已删除"],
+		["\"＋ 文件夹\"", "下拉框不许有「＋ 文件夹」按钮"],
+		["\"＋ 添加文件夹\"", "下拉框不许有「＋ 添加文件夹」按钮"],
+		["\"切换当前根\"", "键位/文案不许再出现「切换当前根」"],
+	];
+	const hits = (src) => banned.filter(([n]) => src.includes(n));
+	for (const [n, why] of hits(body)) { bad("出现「" + n + "」—— " + why); }
+	// ★ 真机 CDP 取证：header 的 titleCluster 有 overflow:clip ⇒ 面板虽在 DOM 里却被裁掉。
+	//   皮肤层必须在面板展开时解除裁切，否则用户看到的是"下拉框没更新" ✗。
+	const skin = fs.readFileSync(path.join(LIB, "client.skin.js"), "utf8");
+	if (!skin.includes('titleCluster') || !skin.includes(':has([data-vssaros-context-panel])') || !skin.includes('overflow:visible!important')) {
+		bad("皮肤层必须解除 header 对下拉面板的 overflow:clip 裁切（真机可见性 ✓）");
 	}
-	if (body.includes('"当前会话"')) { bad('常驻「当前会话」栏不许回来（A′ 首屏只有工具行 + 列表）'); }
-	if (body.includes('detailPane.push')) { bad('常驻右栏详情不许回来（根区/主命令已搬进 tip）'); }
-	// ★ 真机「tip 里『切换』点不动」：hero 的 policy.disabled 会把整行禁用 ⇒ 假入口，不许回来
-	if (/disabled:\s*[^\n]*\|\|\s*policy\.disabled/.test(body)) {
-		bad('tip 根行不许再用 hero 只读的 policy.disabled 禁用（主命令在 hero 隐藏 ⇒ 两步式断链）');
-	}
-	if (s.includes('"添加工作区…"') || s.includes('"切换 = 在该目录新建会话（历史独立；当前会话保持不变）"')) {
-		bad('底部添加按钮 / 长语义行不许回来（添加已置顶、语义已收进 tip）');
-	}
-	if (/placeholder: "搜索工作区 \/ 根 \/ worktree|"选工作区 \/ worktree|不支持切换工作区 \/ worktree/.test(s)) {
-		bad('面板 / chip 的旧 worktree 措辞未清干净');
-	}
-	if (!problems.some((p) => p.startsWith('工作区下拉A′：'))) {
-		notes.push('工作区下拉A′：添加置顶 / 点行展开 tip / tip 内选当前根 / 主命令切会话 / 说明折叠 / 双 pane 锚点，断言通过');
+	// 反向突变：把 tip 的 DOM 锚点加回来 ⇒ 负断言必须立刻判红（否则守卫是空跑）
+	const revived = body + "\nreact.createElement(\"div\", { \"data-vssaros-wt-tip\": \"x\" });\n";
+	if (hits(revived).length === 0) { bad("反向突变失效：把 tip 加回来仍会判绿 ✗"); }
+	if (!problems.some((p) => p.startsWith("工作区下拉（纯净列表）："))) {
+		notes.push("工作区下拉（纯净列表）：添加置顶 / 点行直切 / 文件夹摘要 / 无切根与 cwd UI / 双 pane 锚点，断言通过");
 	}
 }
 

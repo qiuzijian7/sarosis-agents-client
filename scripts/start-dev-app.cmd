@@ -23,10 +23,10 @@ rem   找不到就 **exit /b 1 并把原因打到 stderr**，让 F5 直接报错
 rem ============================================================================
 setlocal
 
-rem ── 0) 立刻留痕：只要 VS Code 真的执行了这个任务，这里必然多一行 ────────────────
+rem ── 0) 留痕已移到 start-dev-app.mjs 的第一行 ───────────────────────────────────
+rem    现在 F5 任务直接跑 node，不再经过本 .cmd；保留本文件只给「手动/Run Dev」用。
 rem    判读：F5 后 launcher-invoked.log 没有新行 ⇒ 任务根本没被调用（IDE 侧问题）；
 rem          有新行但没有 app-exit.log 的 LAUNCH 行 ⇒ 卡在下面的 node 解析/启动。
->> "%USERPROFILE%\.vssaros-dev\logs\launcher-invoked.log" echo [%date% %time%] start-dev-app.cmd invoked  param=%~1
 
 rem ── 1) 找 node：先 PATH，再常见安装位置 ────────────────────────────────────
 set "NODE_EXE="

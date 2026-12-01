@@ -5,11 +5,14 @@
 			"type": "chrome",
 			"request": "attach",
 
-			"name": "Launch & Attach Dev (9222)",
-			"port": 9222,
-			// 先由 preLaunchTask（scripts/start-dev-app.cmd，detached）把应用起起来，再 attach。
-			// attach 断开**不会**杀 app（launch + cleanUp:wholeBrowser 会，见 killBehavior）。
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"name": "Launch & Attach Dev (9444)",
+			"port": 9444,
+			// 先由 preLaunchTask（node scripts/spawn-detached.mjs scripts/start-dev-app.mjs）
+			// 把应用 detached 起起来，再 attach。attach 断开**不会**杀 app
+			// （launch + cleanUp:wholeBrowser 会，见 killBehavior）。
+			// ⚠ label 里的 v2 是**故意的**：旧 label 在 IDE 里残留了永不退出的 active 任务，
+			//   debugTaskRunner 会据此短路、让之后每次 F5 都不执行任务（详见 tasks.json 注释）。
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			// 慢启动（RDP + 冷启动）实测要 20~40s 才把 devtools 端口拉起来，45s 太紧。
 			"timeout": 90000,
 			"webRoot": "${workspaceFolder}",
@@ -29,7 +32,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"restart": true,
 			"name": "Attach to Extension Host",
 			"timeout": 0,
@@ -43,7 +46,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"restart": true,
 			"name": "Attach to Shared Process",
 			"timeout": 0,
@@ -55,7 +58,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"name": "Attach to Search Process",
 			"port": 5876,
 			"outFiles": [
@@ -65,7 +68,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"name": "Attach to Pty Host Process",
 			"port": 5877,
 			"outFiles": [
@@ -75,7 +78,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"name": "Attach to Agent Host Process",
 			"port": 5878,
 			"restart": true,
@@ -87,7 +90,7 @@
 		{
 			"type": "node",
 			"request": "attach",
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"name": "Attach to CLI Process",
 			"port": 5874,
 			"outFiles": [
@@ -97,13 +100,13 @@
 		{
 			"type": "chrome",
 			"request": "attach",
-			"name": "Attach to VS Code Renderer (9222)",
-			"port": 9222,
+			"name": "Attach to VS Code Renderer (9444)",
+			"port": 9444,
 			// ★ 2026-10-25：F5 **会重复上一次选中的配置**。若当前选的是这条"纯 attach"，
 			//   它没有 preLaunchTask ⇒ 应用不会被启动，只会去连那个（可能已是幽灵的）端口，
 			//   表现就是「F5 无法启动、且 app-exit.log 里一点记录都没有」✗。
 			//   接上启动任务后，任何 attach 配置按 F5 都会先把应用拉起来 ✓
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"webRoot": "${workspaceFolder}",
 		},
 		{
@@ -111,9 +114,9 @@
 			"request": "attach",
 			"name": "Attach to Main Process",
 			"timeout": 30000,
-			"port": 5999,
+			"port": 6003,
 			// 同上：attach 型配置也要先把应用拉起来（否则 F5 只是干等端口）
-			"preLaunchTask": "Start Dev App (attach-ready)",
+			"preLaunchTask": "Start Dev App (attach-ready v2)",
 			"continueOnAttach": true,
 			"outFiles": [
 				"${workspaceFolder}/out/**/*.js"

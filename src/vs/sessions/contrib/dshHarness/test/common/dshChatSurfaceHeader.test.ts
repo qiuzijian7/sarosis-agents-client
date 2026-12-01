@@ -297,7 +297,7 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			assert.strictEqual(t.worktreeLabel(null), null);
 		});
 
-		test('渲染：chip 显示当前 worktree；菜单列出全部 + 如实说明"会新建会话"；选另一项 → switchWorktree(path)', () => {
+		test('渲染：chip 回落当前 worktree 名；面板为纯净列表（不渲染 worktree 行）', () => {
 			withDocument(PUSH, () => {
 				const switches: string[] = [];
 				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx(switches, 'G:\\Repo-wt\\feature-auth'), {});
@@ -312,11 +312,11 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 				const menu = h.render(0, { sessionId: 's-a' }) as any;   // render 返回 unknown（假树），断言用 any 取 children
 				const items = findAll(menu, 'data-vssaros-context-item')
 					.filter((i: any) => String(i.props['data-vssaros-context-item']).indexOf('worktree:') === 0);
-				assert.strictEqual(items.length, 2, '面板列出全部 worktree（与工作区组同槽、靠前缀区分 ✓）');
-				assert.ok(JSON.stringify(menu.children).includes('新建或接管会话'),
-					'语义必须写在脸上：切换 worktree = 新建或接管会话（历史独立）；且明说**不动 IDE 的窗口工作区**');
-				items.find((i: any) => i.props['data-vssaros-context-item'] === 'worktree:G:\\Repo').props.onClick();
-				assert.deepStrictEqual(switches, ['G:\\Repo'], '选主工作区 ⇒ bridge.switchWorktree(主目录)');
+			assert.strictEqual(items.length, 0, '下拉框不再渲染 worktree 行（11-14 用户裁决 + 纯净列表 ✓）');
+			const panel = findByAttr(menu, 'data-vssaros-context-panel');
+			assert.ok(panel, '面板渲染出来');
+			assert.ok(!JSON.stringify(panel.children).includes('新建或接管会话'),
+				'面板内不再写 worktree 切换语义长文案（chip tooltip 仍保留会话语义 ✓）');
 			});
 		});
 
@@ -467,25 +467,23 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			assert.strictEqual(noRec.worktrees[0].owner, 'main', '没有记录时回落到 isMain 那条的路径末段（不编 ✗）');
 		});
 
-		test('渲染（稿 A 主从两栏）：左栏一行一个工作区 + 右栏该组各根 + 徽标 + 当前会话 cwd 栏', () => {
+		test('渲染（纯净列表）：一行一个工作区 + 只读文件夹徽标 + 无 cwd / 根行 / tip', () => {
 			withDom({ workspaces: RECORDS }, () => {
 				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], FLATTENED, '/repo/main'), {});
 				const chip = findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip');
 				assert.ok(chip, '入口照旧要出');
-				assert.ok(JSON.stringify(chip.children).includes('3 根'),
-					'chip 上要能看出多根（稿 A 的底线能力）：不然顶部只说"multi"，用户不知道它有 3 个根 ✓');
 				chip.props.onClick();
 				const menu = h.render(0, { sessionId: 's-a' }) as any;   // render 返回 unknown（假树），断言用 any 取 children
 				assert.strictEqual(rows(menu, 'workspace').length, 1, '摊平的 3 条必须合成**一行**工作区');
 				const groupRow = rows(menu, 'workspace')[0];
-				assert.ok(JSON.stringify(groupRow.children).includes('3 根'), '组行带「N 根」徽标 ✓');
-				assert.ok(JSON.stringify(groupRow.children).includes('.code-workspace'), '身份如实标出（只读展示 ✓）');
-				const rootRows = rows(menu, 'root');
-				assert.deepStrictEqual(rootRows.map((r: any) => r.props['data-vssaros-context-item']),
-					['root:/repo/main', 'root:/repo/pkg-b', 'root:/repo/pkg-c'],
-					'各根都在**右栏**、顺序 = 主根在前（稿 A：根不再平铺进列表 ✓）');
-				assert.ok(JSON.stringify(menu.children).includes('cwd = /repo/main'),
-					'★ 当前会话栏必须把 cwd 写在脸上（多根后不说清 = 用户以为在 A 根、其实在 B 根 ✗）');
+				const rowText = JSON.stringify(groupRow.children);
+				assert.ok(rowText.includes('3 个文件夹'), '多文件夹工作区要带只读「N 个文件夹」徽标 ✓');
+				assert.ok(rowText.includes('.code-workspace'), '身份如实标出（只读展示 ✓）');
+				assert.ok(rowText.includes('main · pkg-b · pkg-c'), '路径摘要按平级源文件夹名给出 ✓');
+				assert.strictEqual(rows(menu, 'root').length, 0, '下拉框不再平铺根行 ✓');
+				assert.ok(!JSON.stringify(menu.children).includes('cwd = /repo/main'), '不再显示 cwd 常驻栏 ✓');
+				assert.strictEqual(findAll(menu, 'data-vssaros-wt-tip').length, 0, 'tip 已整块删除 ✓');
+				assert.strictEqual(findAll(menu, 'data-vssaros-context-detail-action').length, 0, '主命令按钮已删除 ✓');
 			});
 		});
 
@@ -494,14 +492,14 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 		 * 根与主命令。为什么值得单独钉一条：真机截图上根平铺把 4 个工作区撑成 12+ 行，用户找不到
 		 * "我在哪、点哪个会去哪" ✗ —— 这条用例就是那个结论的可执行版 ✓。
 		 */
-		test('A′：添加置顶 + 点工作区行内嵌展开多根 tip（根行与主命令在 tip 里）', () => {
+		test('纯净列表：添加置顶 + 双 pane 锚点 + 首屏无根行 / 无 tip / 无主命令', () => {
 			withDom({ workspaces: RECORDS }, () => {
 				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], FLATTENED, '/repo/main'), {});
 				findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip').props.onClick();
-				let menu = h.render(0, { sessionId: 's-a' });
+				const menu = h.render(0, { sessionId: 's-a' });
 				// ① 「＋ 添加工作区」置顶在顶部工具行
 				const top = findByAttr(menu, 'data-vssaros-context-top');
-				assert.ok(top, 'A′ 必须有顶部工具行');
+				assert.ok(top, '必须有顶部工具行');
 				assert.ok(findByAttr(top, 'data-vssaros-context-add-top'), '添加按钮必须在顶部（不再钉底）');
 				const panes = findAll(menu, 'data-vssaros-context-pane');
 				const paneOf = (kind: string) => panes.filter((n: any) => n.props['data-vssaros-context-pane'] === kind)[0];
@@ -511,29 +509,22 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 				const attrsIn = (pane: any, prefix: string) => findAll(pane, 'data-vssaros-context-item')
 					.map((n: any) => String(n.props['data-vssaros-context-item']))
 					.filter((a: string) => a.indexOf(prefix) === 0);
-				// ② 首屏：只有工作区行，根与 tip 都不常驻
+				// ② 首屏：只有工作区行；根行 / tip / 主命令都不存在（不是"收起"，是删除）
 				assert.deepStrictEqual(attrsIn(list, 'workspace:'), ['workspace:ws-a'],
 					'列表一行 = 一个工作区（摊平的 3 条合成一行 ✓）');
-				assert.deepStrictEqual(attrsIn(list, 'root:'), [], '未展开时根不许平铺在列表里 ✗');
-				assert.strictEqual(findAll(menu, 'data-vssaros-wt-tip').length, 0, 'tip 默认全收起 ✓');
-				// ③ 点工作区行 ⇒ 展开 tip（手风琴，只展开一个）
-				findAll(list, 'data-vssaros-context-item')
-					.find((n: any) => n.props['data-vssaros-context-item'] === 'workspace:ws-a')!.props.onClick();
-				menu = h.render(0, { sessionId: 's-a' });
-				const tips = findAll(menu, 'data-vssaros-wt-tip');
-				assert.strictEqual(tips.length, 1, '手风琴：只展开一个 tip ✓');
-				const rootAttrs = findAll(tips[0], 'data-vssaros-context-item')
-					.map((n: any) => String(n.props['data-vssaros-context-item']))
-					.filter((a: string) => a.indexOf('root:') === 0);
-				assert.deepStrictEqual(rootAttrs, ['root:/repo/main', 'root:/repo/pkg-b', 'root:/repo/pkg-c'],
-					'tip = 选中那条的各根（顺序 = 主根在前 ✓）');
-				assert.ok(findByAttr(tips[0], 'data-vssaros-context-detail-action'),
-					'tip 里要有主命令（"这条到底能不能切"不许靠猜 ✗）');
+				assert.deepStrictEqual(attrsIn(list, 'root:'), [], '根行不再出现在列表里 ✓');
+				assert.strictEqual(findAll(menu, 'data-vssaros-wt-tip').length, 0, 'tip 已整块删除 ✓');
+				assert.strictEqual(findAll(menu, 'data-vssaros-context-detail-action').length, 0, '主命令已删除 ✓');
+				// ③ 点整行的动作是直接 switchTo（不再有 onToggle 展开）
+				const row = findAll(list, 'data-vssaros-context-item')
+					.find((n: any) => n.props['data-vssaros-context-item'] === 'workspace:ws-a');
+				assert.strictEqual(typeof row.props.onClick, 'function', '工作区行必须有可点的切换动作 ✓');
+				assert.strictEqual(row.props.onToggle, undefined, '不许再有展开 tip 的 onToggle ✓');
 			});
 		});
 
-		test('A′：点 tip 里的「切换」⇒ 直接 `bridge.switchWorktree(该根)`（不许假入口）', async () => {
-			// 当前会话挂在**另一个**工作区上 ⇒ 选 /repo/pkg-c 不是当前根，「切换」可切 ✓
+		test('纯净列表：点非当前工作区行 ⇒ 直接 `bridge.switchWorktree(主根)`（无 tip / 无主命令）', async () => {
+			// 当前会话挂在**另一个**工作区上 ⇒ 点 ws-a 是可切换的目标 ✓
 			const snapshot = {
 				items: [
 					{ workspaceId: 'ws-a', path: '/repo/main', title: 'main', sessionIds: [] },
@@ -545,32 +536,18 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			const switches: string[] = [];
 			withDom({ workspaces: RECORDS }, () => {
 				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx(switches, snapshot, '/elsewhere'), {});
-				/** 拿一个"面板开着"的树（已开就复用，别再点 chip ⇒ 那会 toggle 成关闭 ✗）。 */
-				const withMenu = (fn: (menu: any) => void) => {
-					let menu = h.render(0, { sessionId: 's-a' });
-					if (findAll(menu, 'data-vssaros-context-item').length === 0) {
-						findByAttr(menu, 'data-vssaros-context-chip').props.onClick();
-						menu = h.render(0, { sessionId: 's-a' });
-					}
-					fn(menu);
-				};
-				const rowBy = (menu: any, attr: string) => findAll(menu, 'data-vssaros-context-item')
-					.find((n: any) => n.props['data-vssaros-context-item'] === attr);
-				// ① 展开 ws-a 的 tip
-				withMenu((menu) => { rowBy(menu, 'workspace:ws-a').props.onClick(); });
-				const opened = h.render(0, { sessionId: 's-a' });
-				const tip = findAll(opened, 'data-vssaros-wt-tip')[0];
-				assert.ok(tip, '点工作区行必须展开 tip ✓');
-				// ② ★ 真机「『切换』点不动」回归：根行不许被 hero 只读策略禁用
-				const switchRow = rowBy(tip, 'root:/repo/pkg-c');
-				assert.notStrictEqual(switchRow.props.disabled, true,
-					'★「切换」根行不许被禁用（hero 的 policy.disabled 曾让整个 tip 点不动 ✗）');
-				// ③ 点「切换」⇒ 直接切到该根（hero 根行闸对 userInitiated 放行）
-				switchRow.props.onClick();
+				findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip').props.onClick();
+				const menu = h.render(0, { sessionId: 's-a' });
+				assert.strictEqual(findAll(menu, 'data-vssaros-wt-tip').length, 0, '面板里根本没有 tip ✓');
+				const target = findAll(menu, 'data-vssaros-context-item')
+					.find((n: any) => n.props['data-vssaros-context-item'] === 'workspace:ws-a');
+				assert.ok(target, '目标工作区行存在 ✓');
+				// 点**整行**就是切换（不再需要先展开 tip 再点「切换」/ 主命令）
+				target.props.onClick();
 			});
 			await new Promise<void>(resolve => setTimeout(resolve, 0));
-			assert.deepStrictEqual(switches, ['/repo/pkg-c'],
-				'点「切换」⇒ 就以那一个根开会话（不再依赖 hero 下会隐藏的主命令 ✓）');
+			assert.deepStrictEqual(switches, ['/repo/main'],
+				'点整行 ⇒ 直接在该工作区主根起/接管会话 ✓');
 		});
 
 		/**
@@ -630,7 +607,7 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			assert.deepStrictEqual(events, ['sess:/repo/main'], '回落契约的另一面：拿不到 IDE 记录就只起会话 ✓');
 		});
 
-		test('行尾文案**与桥无关**：一律"以主根开会话"（写"切换工作区"就是承诺窗口变化 ⇒ 假话 ✗）', () => {
+		test('行尾文案**与桥无关**：不承诺窗口变化、不放切根/加文件夹入口', () => {
 			for (const withIde of [false, true]) {
 				withDom({ workspaces: RECORDS }, () => {
 					const h = loadChunk(`${LIB}/client.workspace.js`, makeCtxEvents([], AWAY, '/elsewhere', withIde), {});
@@ -639,9 +616,9 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 					const row = findAll(menu, 'data-vssaros-context-item')
 						.find((n: any) => n.props['data-vssaros-context-item'] === 'workspace:ws-a');
 					const text = JSON.stringify(row.children);
-					assert.ok(text.includes('以主根开会话'), `桥支持=${withIde}：只说"开会话"（本面板不切窗口）`);
-					assert.ok(!text.includes('切换工作区'),
-						`桥支持=${withIde}：行尾**任何时候**都不许出现"切换工作区" —— 本面板已经不动 IDE 窗口了 ✗`);
+					for (const banned of ['切换工作区', '切换当前根', '＋ 文件夹', '＋ 添加文件夹', '主根', '当前根', 'cwd =']) {
+						assert.ok(!text.includes(banned), `桥支持=${withIde}：行内不许出现「${banned}」✗`);
+					}
 				});
 			}
 		});
@@ -1126,16 +1103,19 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			};
 		}
 
-		test('＋ → bridge.newChat()（宿主开新对话页签）', () => {
+		test('★ 聊天框内「＋」已退役（2026-10-29 用户要求）；只保留 🕘 历史会话入口', () => {
 			const calls: string[] = [];
 			const h = loadChunk(`${LIB}/client.sessions.js`, makeCtx(calls, {
 				newChat: () => { calls.push('newChat'); return Promise.resolve(); },
 			}), {});
-			// 方案 B：＋/🕘 属于"动作" ⇒ 与 ⚙ 同占**右侧** utilities 槽。
 			assert.deepStrictEqual(h.registrations.map(r => r.slot), ['conversation.session.header.utilities']);
 			const tree = h.render(0, { sessionId: 's-a' });
-			findByAttr(tree, 'data-vssaros-new-chat').props.onClick();
-			assert.deepStrictEqual(calls, ['newChat']);
+			assert.strictEqual(findByAttr(tree, 'data-vssaros-new-chat'), null, '本页签内的「＋」不许回来（与顶部新建会话语义重叠 ✗）');
+			const hist = findByAttr(tree, 'data-vssaros-history-chip');
+			assert.ok(hist, '历史会话 chip 仍在 ✓');
+			hist.props.onClick();
+			assert.ok(findAll(h.render(0, { sessionId: 's-a' }), 'data-vssaros-session-item').length > 0, '点开历史要能列出会话 ✓');
+			assert.deepStrictEqual(calls, [], '退役的「＋」不许再调 bridge.newChat ✓');
 		});
 
 		test('🕘 → 列出会话，点非当前项 → bridge.openSession(id, preset)', () => {
@@ -1167,7 +1147,7 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			const state: Record<string, unknown> = {};
 			const h = loadChunk(`${LIB}/client.sessions.js`, makeCtx([], {}), state);
 			const tree = h.render(0, { sessionId: 's-a' });
-			findByAttr(tree, 'data-vssaros-new-chat').props.onClick();  // 老桥
+			// ★ 2026-10-29：本页签「＋」已退役 ⇒ 老桥路径只走 🕘 历史菜单 ✓
 			findByAttr(tree, 'data-vssaros-history-chip').props.onClick();
 			const rows = findAll(h.render(0, { sessionId: 's-a' }), 'data-vssaros-session-item');
 			rows[1].props.onClick();
@@ -1506,8 +1486,10 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			//   `vssaros-standard` 的官方标签也被藏 ⇒ 头部一片空白 ✗✗（用户看到的就是这个）。
 			assert.ok(/const mine = !!id && sourceOf\(\{ id \}\) === "mine" && !isModePreset\(id\);/.test(code),
 				'隐藏标记必须排除模式 preset（否则 vssaros-standard 的"当前模式"标签被一起藏掉 ✗）');
-			assert.ok(/const isModePreset = \(presetId\) => !!presetId && BUILTIN_PRESETS\.some\(/.test(code),
-				'模式判据要由 BUILTIN_PRESETS 推导（写死单个 id ⇒ 将来同步别的官方预设时漏掉 ✗）');
+			// ★ 2026-11-21：模式清单改为运行时下发后，判据收敛成 `BOT_MODE_PRESET_IDS` 白名单
+			//   （与 botIdentity 的逐字副本同源）⇒ 仍不许写死单个 id ✓
+			assert.ok(/const isModePreset = \(presetId\) => !!presetId && BOT_MODE_PRESET_IDS\.indexOf\(String\(presetId\)\) >= 0/.test(code),
+				'模式判据要由 BOT_MODE_PRESET_IDS 白名单推导（写死单个 id ⇒ 将来同步别的官方预设时漏掉 ✗）');
 		});
 
 		test('★ 模式判据与生成器同源（`BUILTIN_PRESETS` + 前缀 == `preset-sync.mjs` 的 OUR_PRESET_ID / NAME）', async () => {
@@ -1829,8 +1811,13 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 			// ★ 2026-10-21 第四轮：这一格**由我们接管**（官方 seat 会把 agent 一并列出来 ✗）⇒ 展开方向
 			//   与视口夹取仍由我们负责 ⇒ 这条源码契约**继续有效** ✓。
 			const presetCode2 = read(`${LIB}/client.preset.js`).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-			assert.ok(/role: "menu"[\s\S]{0,600}?position: "absolute", top: "100%", left: 0/.test(presetCode2),
-				'模式菜单必须 left:0 展开（写 right:0 会越过视图左边缘被裁 ✗）');
+			// ★ 2026-10-28 / 11-19 口径：菜单改为 `position: fixed` + `menuPositionStyle(box, fit)` 夹视口；
+			//   旧「absolute + left:0」会盖掉 fixed 的视口坐标（菜单飞到最左缘）⇒ 现在是缺陷，不是契约 ✓
+			assert.ok(/position: "fixed"/.test(presetCode2), '模式菜单必须 position: fixed（absolute 会被祖先层叠上下文压住 ✗）');
+			assert.ok(/menuPositionStyle\(box, fitMenu\(/.test(presetCode2),
+				'位置必须由 menuPositionStyle 用锚点矩形夹视口（不许写死 left:0 ✗）');
+			assert.ok(!/position: "absolute", top: "100%", left: 0/.test(presetCode2),
+				'旧的 absolute + left:0 写法不许回来 ✗');
 		});
 
 		test('★ 官方 preset 菜单就是纯条目列表（我们不再自绘 ⇒ 无需再管形态）', () => {

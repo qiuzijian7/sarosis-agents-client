@@ -98,9 +98,39 @@ const LOG_DIR = path.join(os.homedir(), '.vssaros-dev', 'logs');
 const EXIT_LOG = path.join(LOG_DIR, 'app-exit.log');
 fs.mkdirSync(LOG_DIR, { recursive: true });
 
+// ★ 2026-12-01：preLaunchTask 已不再经过 start-dev-app.cmd（直接 node 启动）。
+//   「任务到底有没有被调用」的唯一判据必须写在本文件最前面，否则 F5 又变成无痕失败。
+try {
+	fs.appendFileSync(
+		path.join(LOG_DIR, 'launcher-invoked.log'),
+		`[${new Date().toLocaleString('sv-SE')}] start-dev-app.mjs invoked  pid=${process.pid}\n`,
+		'utf8',
+	);
+} catch { /* ignore */ }
+
 const note = (line) => {
 	const stamp = new Date().toLocaleString('sv-SE').replace(' ', ' ') + '.' + String(Date.now() % 1000).padStart(3, '0');
 	try { fs.appendFileSync(EXIT_LOG, `${stamp}  ${line}\n`, 'utf8'); } catch { /* ignore */ }
+};
+
+/**
+ * ★ 2026-12-01：干净的子进程环境必须 **删除** NODE_OPTIONS / ELECTRON_RUN_AS_NODE，
+ *   不要写成 `NODE_OPTIONS: '', ELECTRON_RUN_AS_NODE: ''`（空串）。
+ *
+ *   · Electron 判定 `ELECTRON_RUN_AS_NODE` 只看**存在性**不看值：实测 `ELECTRON_RUN_AS_NODE=''`
+ *     时 `exe --version` 会输出 `v22.22.1`（纯 Node 模式），delete 后同样命令正常启动 app；
+ *     某些参数组合下空串还会让 out/main.js 的 `import ... from "electron"` 失败秒退。
+ *   · 工具终端注入的 `NODE_OPTIONS=--require=...` shim 会污染所有 node 子进程。
+ *   ⇒ 用 delete 把两个键彻底移除，是唯一在所有组合下都稳定启动的写法（本轮 6 组对照全通过）。
+ *   ⚠ 注意：`code=5` 秒退另有一因 —— 用工具终端**短命父进程**模拟时，命令返回会清理进程树，
+ *     把刚 spawn 的 Electron 一起结束；真实 F5 的父进程是常驻 IDE，不会发生（已用常驻
+ *     父进程验证：READY + 可见窗口 + 父进程退出后 app 仍独立存活）。
+ */
+const cleanEnv = (extra = {}) => {
+	const env = { ...process.env, ...extra };
+	delete env.NODE_OPTIONS;
+	delete env.ELECTRON_RUN_AS_NODE;
+	return env;
 };
 
 // 第一行必须在**任何探测之前**写下：只要 F5 触发了 preLaunchTask，这里就一定有记录。
@@ -117,9 +147,9 @@ const bootWatchdog = setTimeout(() => {
 }, 30000);
 bootWatchdog.unref?.();
 
-/** 跑一条命令并取 stdout（失败返回空串，绝不抛）。 */
-const execSyncSafe = (cmd) => {
-	const r = spawnSync('cmd.exe', ['/d', '/s', '/c', cmd], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+/** 跑一条 PowerShell 表达式并取 stdout（失败返回空串，绝不抛）。 */
+const powerShellSafe = (expr) => {
+	const r = spawnSync('powershell', ['-NoProfile', '-Command', expr], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
 	return String(r.stdout || '');
 };
 
@@ -149,30 +179,31 @@ const running = () => {
 	//   ⇒ 用户看到的就是"F5 卡住/没有 app" ✗✗
 	//   ⇒ 改成按**可执行文件路径**过滤：只数本仓库 `.build/electron/` 下的进程 ✓
 	//   ⚠ 路径读不到时**当 0**（宁可重复起一个，也不要永远 SKIP 把 F5 锁死）。
-	let n = 0;
+	// ★★ 2026-12-01：不再依赖 wmic（安全软件/沙箱会直接拦掉 wmic.exe ⇒ running() 恒 0，
+	//   明明有无窗口的旧 dev 实例却判定"没在跑" ⇒ 新实例单实例 handoff 秒退，F5 又没反应 ✗）。
+	//   与 has-visible-window.ps1 同一口径：名字只是候选，必须再认 `.build\electron\` 路径
+	//   或 `--user-data-dir=...\.vssaros-dev` 命令行，才不会把安装版 `VsSaros.exe` 算进来。
 	try {
-		const r = spawnSync(
-			'wmic',
-			// ★ 2026-10-30：dev 现在有**独立 exe 名**（`VsSaros Dev.exe`）⇒ 先按它查（更快更准）；
-			//   旧名仍列出 + 下面还有 `.build/electron` 路径过滤兜底 ⇒ 从旧分支切回来也不会误判 ✓
-			['process', 'where', 'name=\'VsSaros Dev.exe\' or name=\'VsSaros.exe\' or name=\'Saroasis harness.exe\'', 'get', 'ExecutablePath', '/format:csv'],
-			{ encoding: 'utf8', windowsHide: true, timeout: 15000 },
-		);
-		const devDir = path.join(REPO, '.build', 'electron').toLowerCase();
-		for (const line of String(r.stdout || '').split(/\r?\n/)) {
-			const p = line.trim().toLowerCase().replace(/^"|"$/g, '');
-			if (!p.endsWith('.exe')) { continue; }
-			if (p.startsWith(devDir)) { n += 1; }
-		}
+		const ps = [
+			"$want = @('VsSaros Dev.exe','VsSaros.exe','Saroasis harness.exe')",
+			'$n = 0',
+			'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {',
+			'  $name = [string]$_.Name',
+			'  if ($want -notcontains $name) { return }',
+			'  $exe = [string]$_.ExecutablePath',
+			'  $cmd = [string]$_.CommandLine',
+			"  if ($exe -match '(?i)[\\\\/]\\.build[\\\\/]electron[\\\\/]') { $n++; return }",
+			"  if ($cmd -match '(?i)--user-data-dir\\s*=?\\s*\"?[^\"\\s]*\\.vssaros-dev') { $n++ }",
+			'}',
+			'$n',
+		].join('\n');
+		const r = spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+		const m = String(r.stdout || '').trim().match(/\d+/);
+		return m ? Number(m[0]) : runningFromLock();
 	} catch {
-		// ⚠ wmic 有时会慢到超时（真机 2026-10-31："F5 没有启动 app 窗口"就是它超时被吞成 0
-		//   ⇒ 走到 spawn → 单实例 handoff → 秒退，屏幕上毫无变化 ✗）。
-		//   ⇒ 兜底：`code.lock` 里那个 pid 还活着 ⇒ 就是"已有 dev 实例在跑" ✓
+		// ⚠ 这里绝不 throw：判不出来时按"没在跑"处理，宁可多起一个也不要把 F5 锁死。
 		return runningFromLock();
-		}
-		// wmic 没查到（也可能只是它慢）：同样用锁兜底
-		return n > 0 ? n : runningFromLock();
-		}
+	}
 
 	/**
 	 * `wmic` 不可用时的兜底：`~/.vssaros-dev/code.lock` 里的 pid 还活着 ⇒ 有 dev 实例在跑。
@@ -196,6 +227,7 @@ const running = () => {
 		return 0; // 还是判不出来 ⇒ 当作"没在跑"（宁可多起一个，也不许把 F5 挡死）
 	}
 	};
+};
 
 if (!fs.existsSync(EXE)) {
 	note('ABORT exe not found (run: npm run transpile-client)');
@@ -235,7 +267,11 @@ if (running() > 0) {
 	// 再按 F5 就打印了 SKIP-ZOMBIE）✗ ⇒ 先看最早那个实例活了多久。
 	// 让 PowerShell 直接算"最早那个实例活了多久"（自己做 FILETIME 换算容易被格式坑到）
 	const procFilter = PROC_NAMES.map(n => `$_.ProcessName -eq '${n}'`).join(' -or ');
-	const ageRaw = String(execSyncSafe(`powershell -NoProfile -Command "\$p = Get-Process -ErrorAction SilentlyContinue | Where-Object { ${procFilter} } | Sort-Object StartTime | Select-Object -First 1; if (\$p) { [int]((Get-Date) - \$p.StartTime).TotalSeconds }"`)).trim();
+	const ageExpr = [
+		'$p = Get-Process -ErrorAction SilentlyContinue | Where-Object { ' + procFilter + ' } | Sort-Object StartTime | Select-Object -First 1;',
+		'if ($p) { [int]((Get-Date) - $p.StartTime).TotalSeconds }',
+	].join(' ');
+	const ageRaw = String(powerShellSafe(ageExpr)).trim();
 	const ageSec = /^\d+$/.test(ageRaw) ? Number(ageRaw) : -1;
 	if (ageSec >= 0 && ageSec < 90) {
 		note(`SKIP a dev instance is still starting (age=${ageSec}s < 90s grace), attach to it`);
@@ -276,8 +312,35 @@ if (running() > 0) {
 // 需要换端口时显式覆盖，并同步改 launch.json：
 //   $env:DSH_DEV_PORTS='9899:5890'
 const PORTS_ENV = (process.env.DSH_DEV_PORTS ?? '').trim();
-let debugPort = 9799;
-let inspectPort = 5888;
+/**
+ * ★★ 2026-12-01（F5「app 起来了但没 attach」的根因）：默认端口的真源必须是 **launch.json**。
+ *
+ *   VS Code 在跑 preLaunchTask **之前**就 resolve 了 debug 配置（含 port），所以启动器在任务里
+ *   改写 launch.json 只对**下一次** F5 生效；本次 attach 仍连按 F5 那一刻读到的旧端口。
+ *   历史现场：launch.json 停在 9444/6003，启动器却从候选里挑了 9222/5999 ⇒ 必连错。
+ *   ⇒ 启动器默认直接用 launch.json 里写的那一对，两边静态一致，attach 才不会连错。
+ *   launch.json 是 JSONC（带注释 / 尾逗号），不能 JSON.parse ⇒ 与 syncLaunchJsonPorts 同口径按 marker 取。
+ */
+const readLaunchJsonPorts = () => {
+	try {
+		const text = fs.readFileSync(path.join(REPO, '.vscode', 'launch.json'), 'utf8');
+		const portAfter = (marker) => {
+			const at = text.indexOf(marker);
+			if (at < 0) { return 0; }
+			const m = /"port"\s*:\s*(\d+)/.exec(text.slice(at, at + 4000));
+			return m ? Number(m[1]) : 0;
+		};
+		const d = portAfter('Launch & Attach Dev');
+		const i = portAfter('Attach to Main Process');
+		return d > 0 && i > 0 ? [d, i] : null;
+	} catch { return null; }
+};
+const LAUNCH_PAIR = readLaunchJsonPorts();
+let debugPort = LAUNCH_PAIR ? LAUNCH_PAIR[0] : 9799;
+let inspectPort = LAUNCH_PAIR ? LAUNCH_PAIR[1] : 5888;
+if (LAUNCH_PAIR) {
+	note(`PORTS 默认取 launch.json ⇒ debug=${debugPort} inspect=${inspectPort}（attach 与启动器静态一致）`);
+}
 if (/^\d+:\d+$/.test(PORTS_ENV)) {
 	const [d, i] = PORTS_ENV.split(':').map(Number);
 	debugPort = d; inspectPort = i;
@@ -286,19 +349,52 @@ if (/^\d+:\d+$/.test(PORTS_ENV)) {
 
 const WHO_OWNS = (port) => {
 	// 返回 { alive:boolean, name:string } —— 用来区分"真有人占"和"幽灵 socket"
-	const out = execSyncSafe(`powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess"`);
+	const out = powerShellSafe(`Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess`);
 	const pid = Number(String(out).trim());
 	if (!pid) { return { alive: false, name: '' }; }
-	const name = String(execSyncSafe(`powershell -NoProfile -Command "(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).ProcessName"`)).trim();
+	const name = String(powerShellSafe(`(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).ProcessName`)).trim();
 	return { alive: !!name, name, pid };
 };
 
-// 候选端口对（默认第一组）。强杀实例后 socket 常常变成"幽灵"：**占用者进程已死但端口仍
-// LISTENING**，本机实测 9799 被 pid 47524（已退出）占住超过 3 分钟。幽灵只能靠重启/注销
-// 释放，所以这里不再死等 —— 默认组等 20s，等不到就换下一组，并**同步改写 launch.json 的
-// port**，让 attach 永远指向真实端口（否则又会变成"应用起来了但调试器连错端口"）。
-const CANDIDATES = [[9799, 5888], [9222, 5999], [9333, 6001], [9444, 6003], [9555, 6005]];
-const DEFAULT_PAIR = [debugPort, inspectPort];
+// ── 端口：**绝对恒定，绝不漂移**（2026-12-01 真机复现后重写）──────────────────────
+// 病根：VS Code 在跑 preLaunchTask **之前**就 resolve 了 debug 配置（含 port）。启动器若在
+//   任务里换端口、或改写 launch.json 的 port，都只对**下一次** F5 生效；本次 attach 仍连
+//   按 F5 那一刻读到的旧端口 ⇒ 90s 干等，用户看到的就是「按了完全没反应」✗。
+//   真机 19:33 现场：dev app 19:23 退出后，dsh Host 孤儿继承 listening socket ⇒ 9444 变
+//   幽灵（owner PID 35236 已死、端口仍 LISTEN、bind 报 EADDRINUSE）；旧逻辑漂到 9222/5999
+//   并改写 launch.json ⇒ 本次 F5 必然连错（app 在 9222，调试器连 9444）。
+// ⇒ 只认 launch.json 写的那一对。被幽灵占用就**清理继承 socket 的孤儿进程**再等释放；
+//   实在释放不了就 ABORT（preLaunchTask 明确失败、IDE 弹窗），绝不静默换端口。
+const portsOverridden = /^\d+:\d+$/.test(PORTS_ENV);
+
+/**
+ * 结束「父进程已死、却仍继承着 dev app listening socket」的 dsh-runtime 孤儿进程。
+ * Windows 上只要子进程还持有 socket 句柄，端口就一直 LISTEN 且 OwningProcess 报的是已死的
+ * 父 PID；只有结束这些进程才能释放端口（实测孤儿退出后 9444 立刻可 bind）。
+ * 限定：命令行必须含 `.vssaros-dev`（dev 专用 userData，绝不会碰 IDE 侧 runtime），且父 PID
+ * 已不存在，且此时 running()===0（没有活着的 dev 实例）⇒ 不会误杀任何在用实例。
+ */
+const releaseGhostSockets = () => {
+	// 两轮：孤儿常是「父 dsh Host → 子 lark/CLI」两层，杀掉父后子才变成父已死的孤儿；
+	// 单轮会漏掉第二层，socket 仍被它攥着。
+	const ps = [
+		'$total = 0',
+		'1..2 | ForEach-Object {',
+		'  $victims = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
+		"    $_.Name -eq 'node.exe' -and $_.CommandLine -match '\\.vssaros-dev' -and $_.ParentProcessId -and",
+		'    -not (Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue)',
+		'  })',
+		'  $victims | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+		'  $total += $victims.Count',
+		'  if ($victims.Count -gt 0) { Start-Sleep -Milliseconds 400 }',
+		'}',
+		'$total',
+	].join('\n');
+	const r = powerShellSafe(ps);
+	const n = Number(String(r).trim().match(/\d+/)?.[0] ?? 0);
+	note(`GHOSTCLEAN 结束 ${n} 个父进程已死的 dsh-runtime 孤儿 ⇒ 释放其继承的 listening socket`);
+	return n;
+};
 
 const waitFreePair = async (d, i, ms) => {
 	const t = Date.now();
@@ -309,43 +405,33 @@ const waitFreePair = async (d, i, ms) => {
 	return true;
 };
 
-let chosen = null;
-// DSH_DEV_PORTS 显式指定时**跳过自动挑端口**（以前会被下面的候选循环覆盖，等于没生效）
-const portsOverridden = /^\d+:\d+$/.test(PORTS_ENV);
-for (let k = 0; portsOverridden ? false : k < CANDIDATES.length; k++) {
-	const [d, i] = CANDIDATES[k];
-	// 先看是"真有活进程占着"还是"幽灵"：
-	//   · 活进程 ⇒ 值得等（可能正在退出），默认组等 20s、其它 3s；
-	//   · 幽灵  ⇒ 占用者进程已死，端口几秒内**不会**释放 ⇒ 立刻换下一组。
-	// 以前不分这两种，默认组在幽灵上白等 20s ⇒ 用户按完 F5 要等 30s 才见窗口，
-	// 主观上就是"按了没反应"（2026-10-25 实测 LAUNCH→PORTBUSY 之间 21s 空档）✗
-	const freeNow = (await portFree(d)) && (await portFree(i));
-	if (freeNow) { chosen = [d, i]; break; }
+/** 占用默认端口时的统一处置：清理幽灵 → 等待 → 仍占用就 ABORT（绝不换端口）。 */
+const ensurePinnedPorts = async (d, i) => {
+	if ((await portFree(d)) && (await portFree(i))) { return; }
 	const dd = WHO_OWNS(d), di = WHO_OWNS(i);
 	const ghostOnly = !dd.alive && !di.alive;
-	note(`PORTBUSY ${d}=${dd.alive ? dd.name + ' pid ' + dd.pid : 'GHOST'} ${i}=${di.alive ? di.name + ' pid ' + di.pid : 'GHOST'}${ghostOnly ? ' ⇒ 幽灵，直接换下一组' : ' ⇒ 等待释放'}`);
-	if (ghostOnly) { continue; }
-	const waitMs = (d === DEFAULT_PAIR[0] && i === DEFAULT_PAIR[1]) ? 20000 : 3000;
-	if (await waitFreePair(d, i, waitMs)) { chosen = [d, i]; break; }
-	note(`PORTWAIT ${d}/${i} 等 ${waitMs / 1000}s 仍被占用 ⇒ 换下一组`);
-}
-if (!chosen) {
-	// 全部候选都不可用（通常是幽灵累积）⇒ 交给系统分配（0），启动后从 DevToolsActivePort
-	// 读回真实端口再同步 launch.json ⇒ 保证 F5 **永不**因为端口问题失败。
-	debugPort = 0;
-	inspectPort = 0;
-	note('PORTRANDOM 所有候选端口都不可用（幽灵累积）⇒ 改用系统分配（--remote-debugging-port=0 / --inspect=0）');
+	note(`PORTBUSY ${d}=${dd.alive ? dd.name + ' pid ' + dd.pid : 'GHOST'} ${i}=${di.alive ? di.name + ' pid ' + di.pid : 'GHOST'}${ghostOnly ? ' ⇒ 清理孤儿后等同一组端口' : ' ⇒ 等待释放'}`);
+	if (ghostOnly) { releaseGhostSockets(); }
+	const waitMs = ghostOnly ? 12000 : 20000;
+	if (await waitFreePair(d, i, waitMs)) {
+		note(`PORTFREE ${d}/${i} 已释放 ⇒ 仍用 launch.json 的端口，attach 不会连错`);
+		return;
+	}
+	note(`ABORT launch.json 的端口 ${d}/${i} 仍被占用 ⇒ 不换端口（换了本次 F5 必然连错）；请结束占用者或重启后再按 F5`);
+	process.exit(2);
+};
+
+if (!portsOverridden) {
+	await ensurePinnedPorts(debugPort, inspectPort);
 }
 
-if (chosen) {
-	debugPort = chosen[0];
-	inspectPort = chosen[1];
-}
-
-// 让 attach 配置**永远**跟着实际端口走（否则 F5 必然连不上）。
-// ⚠ 时机很关键：必须等**本实例真的起来**（READY）再改。否则"第二次启动因单实例锁
-//   立刻 exit 0（handoff）"也会跑一遍同步，把已经正确的端口又改回它自己选的那个
-//   ⇒ launch.json 与实际端口错开（本机 21:24 就撞到：实例在 9333，launch.json 被改回 9222）。
+// ★★ 2026-12-01：**绝不在任务里改写 launch.json**。
+//   VS Code 在跑 preLaunchTask **之前**就 resolve 了 debug 配置（含 port 和 name）；任务里改
+//   文件只对**下一次** F5 生效，本次 attach 仍连旧端口 ⇒ 必然 90s 超时。真机 19:33 复现：
+//   启动器把 9444 改成 9222/5999 后，本次 F5 的 attach 仍连 9444（幽灵），静默失败 ✗。
+//   ⇒ 端口恒定取自 launch.json（readLaunchJsonPorts），启动器与 attach 天然一致；这里只
+//   做**只读校验**，不一致就明确告警（不静默），绝不写文件、绝不改 name（改 name 会让
+//   `debug.selectedconfigname` 失配 ⇒ F5 找不到选中配置，又变成「按了完全没反应」）。
 /** 系统分配端口时（debugPort===0），从 DevToolsActivePort 读回真实端口。 */
 const resolveRandomDebugPort = () => {
 	try {
@@ -366,22 +452,15 @@ const syncLaunchJsonPorts = () => {
 			return m ? Number(m[1]) : 0;
 		};
 		const curD = portAfter('Launch & Attach Dev', text);
-		const curR = portAfter('Attach to VS Code Renderer', text);   // 也是 chrome attach，必须同端口
+		const curR = portAfter('Attach to VS Code Renderer', text);
 		const curI = portAfter('Attach to Main Process', text);
-		// ⚠ 替换值必须用回调：`$1` 后面紧跟数字时（`$19333`）会被当成"第 19333 组"，写坏文件
-		const setPort = (src, from, to) => src.replace(new RegExp(`("port"\\s*:\\s*)${from}\\b`, 'g'), (_m, p1) => p1 + to);
-		let next = text;
-		if (curD && curD !== debugPort) { next = setPort(next, curD, debugPort); }
-		if (curR && curR !== debugPort && curR !== curD) { next = setPort(next, curR, debugPort); }
-		if (curI && curI !== inspectPort) { next = setPort(next, curI, inspectPort); }
-		next = next.split(`(${curD})`).join(`(${debugPort})`);
-		if (curR && curR !== curD) { next = next.split(`(${curR})`).join(`(${debugPort})`); }
-		if (next !== text) {
-			fs.writeFileSync(lj, next);
-			note(`LAUNCHJSON synced port ${curD}→${debugPort}, ${curI}→${inspectPort}（attach 指向真实端口，F5 可直接用）`);
+		if (curD === debugPort && curR === debugPort && curI === inspectPort) {
+			note(`PORTS-OK launch.json 与启动器一致 debug=${debugPort} inspect=${inspectPort}（本次 F5 attach 不会连错）`);
+		} else {
+			note(`PORTS-WARN launch.json=${curD}/${curR}/${curI} 与启动器=${debugPort}/${inspectPort} 不一致 ⇒ 本次 F5 可能连错；请核对后重试（不要手动改 name）`);
 		}
 	} catch (e) {
-		note(`LAUNCHJSON sync failed: ${String(e && e.message).slice(0, 120)} ⇒ 请手动把 launch.json 的 port 改成 ${debugPort}`);
+		note(`PORTS-WARN 无法校验 launch.json: ${String(e && e.message).slice(0, 120)}`);
 	}
 };
 note(`PORTS inspect=${inspectPort} debug=${debugPort}`);
@@ -470,8 +549,11 @@ if (watchCount > 0) {
 	}
 } else if (srcNewest.t > outNewest.t) {
 	note(`TRANSPILE src is newer than out (${srcNewest.name}) ⇒ running transpile-client`);
-	const r = spawnSync('cmd.exe', ['/d', '/s', '/c', 'npm run transpile-client'], {
+	// package.json: transpile-client = `node build/next/index.ts transpile`。
+	// 直接跑 node，绕开 npm.cmd/cmd.exe；env 用 cleanEnv 真正删掉 shim（不能设空串）。
+	const r = spawnSync(process.execPath, [path.join(REPO, 'build', 'next', 'index.ts'), 'transpile'], {
 		cwd: REPO, encoding: 'utf8', windowsHide: true, timeout: 600000,
+		env: cleanEnv(),
 	});
 	const tail = String(r.stdout || '').split(/\r?\n/).filter((l) => /Done in|ERROR|Build failed/.test(l)).slice(-2).join(' | ');
 	note(`TRANSPILE ${r.status === 0 ? 'ok' : 'FAILED status=' + r.status} ${tail.slice(0, 180)}`);
@@ -591,24 +673,15 @@ if (deployLines.length) {
 // "选端口 → 编译 → 部署" 期间可能已经有别的实例起来了（连按两次 F5、或另一个会话刚启动）。
 // 这时若照旧 spawn，第二个实例会 `Starting inspector on 127.0.0.1:5999 failed: address
 // already in use` + `Cannot start http server for devtools` ⇒ 秒退 code=1，
-// 日志上极易被误读成"崩了"。⇒ 这里复查实例与端口，能复用就复用、能换就换。
+// 日志上极易被误读成"崩了"。⇒ 这里复查实例与端口，能复用就复用。
+// ★ 2026-12-01：**绝不重选端口**（IDE 早已 resolve 旧 port，换了本次 attach 必连错）。
+//   被占用时只清理幽灵 + 等待；仍不释放就 ABORT，让 F5 明确失败而不是静默超时。
 if (running() > 0) {
 	note('SKIP 启动前复查：已有实例在跑（并发启动/连按 F5）⇒ 直接 attach，不再起第二个');
 	process.exit(0);
 }
-if (!(await portFree(debugPort)) || !(await portFree(inspectPort))) {
-	note(`PORTLATE debug=${debugPort}/inspect=${inspectPort} 在编译/部署期间被占用 ⇒ 重新选一组`);
-	let repick = null;
-	for (const [d, i] of CANDIDATES) {
-		if (await portFree(d) && await portFree(i)) { repick = [d, i]; break; }
-	}
-	if (!repick) {
-		note('ABORT 没有可用的 debug/inspect 端口对 ⇒ 不启动');
-		process.exit(2);
-	}
-	debugPort = repick[0];
-	inspectPort = repick[1];
-	note(`PORTS inspect=${inspectPort} debug=${debugPort}（重选）`);
+if (!portsOverridden) {
+	await ensurePinnedPorts(debugPort, inspectPort);
 }
 
 const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
@@ -650,13 +723,15 @@ setStage('spawn');
 note(`START  port=${debugPort}`);
 note(`CONSOLE ${errLog}`);
 
+// ★ 2026-12-01：env 必须走 cleanEnv()（**删除**这两个变量，不能给空字符串）。
+//   空串的 ELECTRON_RUN_AS_NODE 仍算「存在」⇒ 可能退化成纯 Node 跑 out/main.js；
+//   工具终端的 NODE_OPTIONS shim 也会污染子进程。详见 cleanEnv 注释。
 const child = spawn(EXE, args, {
 	cwd: REPO,
 	detached: true,
 	stdio: ['ignore', outFd, errFd],
 	windowsHide: false,
-	env: {
-		...process.env,
+	env: cleanEnv({
 		NODE_ENV: 'development',
 		VSCODE_DEV: '1',
 		VSCODE_CLI: '1',
@@ -668,7 +743,7 @@ const child = spawn(EXE, args, {
 		// 让主进程的 runJournal 把 START/EXIT/PREV-DIED 标成 launcher（与 launch.json 那两条的
 		// `debug-launch` 区分开）—— 两条启动路径共用一个 app-exit.log，靠这个字段分辨来源 ✓
 		DSH_LAUNCH_SRC: 'launcher',
-	},
+	}),
 });
 note(`PID    ${child.pid}`);
 
@@ -707,7 +782,7 @@ const readyTimer = setInterval(async () => {
 				if (m) { inspectPort = Number(m[1]); note(`PORTRANDOM 真实 inspect 端口 = ${inspectPort}（来自 stderr）`); }
 			} catch { /* ignore */ }
 		}
-		// 只有确认本实例真的起来了才改 launch.json（理由见 syncLaunchJsonPorts 的注释）
+		// 只有确认本实例真的起来了才做端口一致性校验（只读，理由见 syncLaunchJsonPorts 的注释）
 		syncLaunchJsonPorts();
 	}
 }, 2000);

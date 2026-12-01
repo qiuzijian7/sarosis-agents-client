@@ -2,111 +2,49 @@
  *  Copyright (c) Saros. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+/**
+ * 停止反馈（2026-12-01 按当前架构更新）。
+ *
+ * ★ 旧版这里测的是 preload 的「stop-only fetch 钩子」：从
+ *   `contextBridge.executeInMainWorld({ func: () => { ... } })` 切一段源码出来编译执行。
+ *   该钩子已在「多文件夹项目创建弹窗」那次改造中退役 —— 现在 preload 只暴露
+ *   `vssarosDshPrompt`（`call` / `cancel`），页面侧 `client.submissionControls.js`
+ *   监听 `vssaros-stop-transport` 事件渲染反馈 ⇒ 旧测试在 `indexOf` 处直接失败。
+ *   ⇒ 本文件改为钉住**仍存在的两层契约**：① preload 暴露面（源码级）
+ *     ② 页面侧反馈状态机 + React 渲染（真 DOM）。
+ *   ⚠ 不要为了"让守卫变绿"把退役钩子加回 preload：那条链已经没有消费者 ✗。
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { createRequire, Module } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { build, transformSync } from 'esbuild';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 
 const root = new URL('../../../', import.meta.url);
 const preload = readFileSync(new URL('src/vs/sessions/contrib/dshHarness/electron-browser/preload-dshView.ts', root), 'utf8');
-const start = preload.indexOf('contextBridge.executeInMainWorld({ func: () => {');
-const end = preload.indexOf('\n\t\t} });', start);
-assert.ok(start >= 0 && end > start);
-const hookSource = transformSync(preload.slice(start, end + '\n\t\t} });'.length), { loader: 'ts', format: 'cjs' }).code;
-const { bundled } = JSON.parse(readFileSync(new URL('dsh-plugins/dsh-compat.json', root), 'utf8'));
-const rpcSource = new URL(`dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh-client-connection/src/client/rpc.ts`, root);
-const rpcBundle = await build({ entryPoints: [fileURLToPath(rpcSource)], bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'error' });
-const rpcModule = new Module(fileURLToPath(import.meta.url));
-rpcModule.require = createRequire(import.meta.url);
-rpcModule._compile(rpcBundle.outputFiles[0].text, fileURLToPath(import.meta.url));
-const { createWebConnectionRpc } = rpcModule.exports;
 const uiSource = readFileSync(new URL('../lib/client.submissionControls.js', import.meta.url), 'utf8');
+
 function loadUi(window) {
 	let definition;
 	window.__ModuleLoader__ = { load: value => { definition = value; } };
 	new Function('window', uiSource)(window);
 	return definition.factory(name => { assert.equal(name, 'react'); return React; });
 }
-function fixture(bridge, previous) {
-	const events = [], fallbackCalls = [];
-	const window = { vssarosDshPrompt: bridge, __DSH_TRANSPORT__: previous,
-		fetch: (...args) => { fallbackCalls.push(args); return Promise.resolve(new Response('{}')); },
-		dispatchEvent: event => { events.push(event.detail); } };
-	class CustomEvent { constructor(type, init) { this.type = type; this.detail = init.detail; } }
-	new Function('contextBridge', 'window', 'document', 'location', 'CustomEvent', hookSource)(
-		{ executeInMainWorld: spec => spec.func() }, window, { baseURI: 'http://127.0.0.1:3080/' }, { origin: 'http://127.0.0.1:3080' }, CustomEvent);
-	return { window, events, fallbackCalls, fetch: window.__DSH_TRANSPORT__?.fetch };
-}
-const payload = { args: { request: { sessionId: 'session-1' } } };
-const response = (id, result = { ok: true, value: { accepted: true } }) => JSON.stringify({ type: 'server-response', rpcId: id, result });
 
-test('official RPC uses the public stop-only fetch hook and still owns the envelope and result validation', async () => {
-	const calls = [];
-	const f = fixture({ version: 2, call: async (id, body) => { calls.push(JSON.parse(body)); return response(id); }, cancel() {} });
-	const rpc = createWebConnectionRpc(f.fetch);
-	const original = rpc.call;
-	assert.deepEqual(await rpc.call('/api', 'session/cancel', payload), { ok: true, value: { accepted: true } });
-	assert.equal(rpc.call, original);
-	assert.equal(calls.length, 1);
-	assert.equal(calls[0].method, 'session/cancel');
-	assert.deepEqual(calls[0].payload, payload);
-	assert.deepEqual(f.events.map(e => e.phase), ['requesting', 'received']);
-	assert.equal(f.fallbackCalls.length, 0);
+test('preload 暴露 vssarosDshPrompt(call/cancel)，退役的 executeInMainWorld 钩子不再存在', () => {
+	assert.ok(preload.includes("contextBridge.exposeInMainWorld('vssarosDshPrompt'"),
+		'停止/提示 RPC 必须仍由 preload 暴露给页面 ✓');
+	assert.ok(preload.includes('call: (id: string, body: string)'), '必须有 call 通道 ✓');
+	assert.ok(preload.includes("ipcRenderer.send('vssaros:dsh:prompt-rpc-cancel'"), '必须有 cancel 通道 ✓');
+	assert.ok(!preload.includes('contextBridge.executeInMainWorld'),
+		'退役的 executeInMainWorld stop-only fetch 钩子不许回来（已无消费者 ✗）');
 });
 
-test('prompt and other requests retain their existing carrier, credentials and body', async () => {
-	const previousCalls = [];
-	const previous = { streamBaseUrl: 'ws://127.0.0.1:3080', fetch: (...args) => { previousCalls.push(args); return Promise.resolve(new Response('{}')); } };
-	const f = fixture({ version: 2, call() { throw Error('not a stop'); }, cancel() {} }, previous);
-	for (const path of ['api/session/prompt', 'api/session/list', 'https://example.invalid/api/session/cancel', 'api/session/cancel?extra=1']) {
-		const init = { method: 'POST', body: 'original', credentials: 'same-origin' };
-		await f.fetch(path, init);
-		assert.equal(previousCalls.at(-1)[1], init);
-	}
-	assert.equal(f.window.__DSH_TRANSPORT__.streamBaseUrl, previous.streamBaseUrl);
-	assert.equal(f.events.length, 0);
-});
-
-test('logical RPC owners and browser-only pages are not replaced', () => {
-	const owner = { rpc: { call() {} } };
-	assert.equal(fixture({ version: 2 }, owner).window.__DSH_TRANSPORT__, owner);
-	assert.equal(fixture(undefined).window.__DSH_TRANSPORT__, undefined);
-});
-
-test('official parser rejects mismatched receipts and preserves business refusals without success fabrication', async () => {
-	const refusal = { ok: false, error: { code: 'session/not-found', message: 'missing', details: {} } };
-	const f = fixture({ version: 2, call: async id => response(id, refusal), cancel() {} });
-	assert.deepEqual(await createWebConnectionRpc(f.fetch).call('/api', 'session/cancel', payload), refusal);
-	const bad = fixture({ version: 2, call: async () => response('wrong-id'), cancel() {} });
-	await assert.rejects(createWebConnectionRpc(bad.fetch).call('/api', 'session/cancel', payload), /rpcId mismatch/);
-});
-
-test('cancel signal stops the native request and ignores a late response without retries', async () => {
-	let resolve, calls = 0, cancelled = 0;
-	const f = fixture({ version: 2, call: id => { calls++; return new Promise(done => { resolve = () => done(response(id)); }); }, cancel() { cancelled++; } });
-	const controller = new AbortController();
-	const pending = createWebConnectionRpc(f.fetch).call('/api', 'session/cancel', payload, controller.signal);
-	const error = new Error('caller released');
-	controller.abort(error);
-	await assert.rejects(pending, value => value === error);
-	resolve();
-	await Promise.resolve();
-	assert.deepEqual({ calls, cancelled, phases: f.events.map(e => e.phase) }, { calls: 1, cancelled: 1, phases: ['requesting', 'failed'] });
-});
-
-test('native stop failures are reported and remain retryable through the official call', async () => {
-	let calls = 0;
-	const error = new Error('stop timed out');
-	const f = fixture({ version: 2, call: async () => { calls++; throw error; }, cancel() {} });
-	const rpc = createWebConnectionRpc(f.fetch);
-	await assert.rejects(rpc.call('/api', 'session/cancel', payload), value => value === error);
-	await assert.rejects(rpc.call('/api', 'session/cancel', payload), value => value === error);
-	assert.equal(calls, 2);
+test('页面侧 stop 反馈监听 vssaros-stop-transport 并带可断言锚点', () => {
+	assert.ok(uiSource.includes('vssaros-stop-transport'), '事件名必须与宿主侧逐字一致 ✓');
+	assert.ok(uiSource.includes('data-vssaros-stop-feedback'), '反馈节点必须有稳定 data 锚点 ✓');
+	assert.ok(uiSource.includes('createStopFeedback'), '反馈状态机必须仍导出可单测 ✓');
 });
 
 test('read-only feedback ignores stale receipts and never marks a running turn as stopped', () => {
