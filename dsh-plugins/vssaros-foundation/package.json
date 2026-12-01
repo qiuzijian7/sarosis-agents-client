@@ -16,7 +16,7 @@
     "lib/lock.js",
     "lib/workspaceContext.js",
     "lib/workspacePrompt.js",
-    "lib/fsMultiRoot.js",
+    "lib/sessionRoots.js",
     "lib/logBridge.js",
     "cordis.patch.yml"
   ],

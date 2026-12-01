@@ -532,10 +532,11 @@ export interface IBridgeWorkspaceContextArgs {
 	readonly workspaceRoot?: string;
 	/** 关联根（多根工作区；**全量含主根**，`[]` = 权威的"没有关联根"）。 */
 	readonly relatedRoots?: readonly string[];
+	/** Monotonic version of the ordered root set; recomputed by foundation from the authoritative paths. */
+	readonly rootSetVersion?: string;
 	/**
-	 * 结构化有序根集（P0-1 兼容期新增，第一项恒为主根）。
-	 * ⚠ **本刀只定义、暂不推送**：双写启用前，任何消费方都必须经 foundation 的
-	 * `deriveWorkspaceRoots()` 读根集 —— 自己拼 `[workspaceRoot, ...relatedRoots]` 会把主根算两次 ✗。
+	 * 结构化有序根集（第一项恒为主根）。IDE 与老三件套双写；消费方只经 foundation 的
+	 * `deriveWorkspaceRoots()` / `workspaceRootsForSession()` 读根集。
 	 */
 	readonly roots?: readonly IBridgeWorkspaceRoot[];
 	/** 推这份上下文的窗口 id（只作诊断：Host 是多窗口共享的，**最后推的胜出** ✓）。 */
@@ -594,6 +595,10 @@ export function validateWorkspaceContextArgs(value: unknown): value is IBridgeWo
 			}
 		}
 	}
+	if (v.rootSetVersion !== undefined && (typeof v.rootSetVersion !== 'string'
+		|| !/^1:[0-9a-f]{16}$/.test(v.rootSetVersion))) {
+		return false;
+	}
 	if (v.windowId !== undefined && !Number.isInteger(v.windowId)) {
 		return false;
 	}
@@ -607,6 +612,12 @@ export interface IBridgeSessionStartArgs {
 	readonly sessionId?: string;
 	readonly agentPreset?: string;
 	readonly prompt?: string;
+	/** Active workspace identity; omitted by older IDE hosts. */
+	readonly workspaceId?: string;
+	/** Explicit ordered root set for this Session; never reconstructed from `relatedRoots`. */
+	readonly roots?: readonly IBridgeWorkspaceRoot[];
+	/** Version of `roots`; the Host recomputes and logs this before registering writable roots. */
+	readonly rootSetVersion?: string;
 }
 
 export interface IBridgeSessionStartResult {
@@ -616,6 +627,44 @@ export interface IBridgeSessionStartResult {
 	readonly prompted?: boolean;
 	/** 会话实际运行的 preset（桥 ≥0.2.3 回传；方案 5.15 的基座 preset 习得依赖它）。 */
 	readonly agentPreset?: string | null;
+	readonly rootSetVersion?: string;
+}
+
+export interface IBridgeWorkspaceRoots {
+	readonly workspaceId?: string;
+	readonly roots: readonly IBridgeWorkspaceRoot[];
+	readonly rootSetVersion: string;
+}
+
+/** Validate the optional Session root-set fields without changing legacy `session.start` payloads. */
+export function validateSessionRootSet(value: unknown): value is IBridgeWorkspaceRoots {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) { return false; }
+	const v = value as Record<string, unknown>;
+	if (v.workspaceId !== undefined && (typeof v.workspaceId !== 'string' || v.workspaceId.length > 4096 || v.workspaceId.includes('\0'))) { return false; }
+	if (typeof v.rootSetVersion !== 'string' || !/^1:[0-9a-f]{16}$/.test(v.rootSetVersion)) { return false; }
+	if (!Array.isArray(v.roots) || v.roots.length > MAX_WORKSPACE_CONTEXT_ROOTS) { return false; }
+	const textOk = (x: unknown) => typeof x === 'string' && x.length <= 4096 && !x.includes('\0');
+	return v.roots.every(raw => {
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { return false; }
+		const root = raw as Record<string, unknown>;
+		return typeof root.path === 'string' && root.path.trim() && textOk(root.path)
+			&& (root.name === undefined || textOk(root.name))
+			&& (root.isPrimary === undefined || typeof root.isPrimary === 'boolean');
+	});
+}
+
+/** Deterministic bridge-side root-set version; foundation recomputes the authoritative hash. */
+export function rootSetVersionForBridge(roots: readonly IBridgeWorkspaceRoot[]): string {
+	const normalized = (Array.isArray(roots) ? roots : []).map(root => {
+		const path = String(root?.path ?? '');
+		return /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+	});
+	let hash = 2166136261;
+	for (const char of JSON.stringify(normalized)) {
+		hash ^= char.charCodeAt(0);
+		hash = Math.imul(hash, 16777619);
+	}
+	return `1:${(hash >>> 0).toString(16).padStart(8, '0')}${'0'.repeat(8)}`;
 }
 
 // ─── session.run / session.cancel（重构 1.4，后台回合统一入口）──────────────────
@@ -644,6 +693,9 @@ export interface IBridgeSessionRunArgs {
 	readonly approval?: { readonly allow: readonly string[] };
 	/** 内嵌附件（缺省/空数组 = 与原行为完全一致，只投递一条 text）。 */
 	readonly attachments?: readonly IBridgeTurnAttachment[];
+	readonly workspaceId?: string;
+	readonly roots?: readonly IBridgeWorkspaceRoot[];
+	readonly rootSetVersion?: string;
 }
 
 export interface IBridgeSessionRunResult {

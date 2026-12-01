@@ -44,6 +44,7 @@ export function renderWorkspaceRootsText(context, options = {}) {
 		lines.push('- ' + (r.isPrimary ? 'primary' : 'additional') + '  ' + r.name + '  ' + r.path);
 	}
 	lines.push('If several roots contain files with the same name, disambiguate with the absolute path.');
+	lines.push('A path written as @<root-name>:<relative/path> resolves against that named root; use it instead of switching the session cwd.');
 	const cwd = typeof options.cwd === 'string' ? options.cwd.trim() : '';
 	if (cwd && !sameWorkspaceRootPath(cwd, roots[0].path)) {
 		lines.push('This session\'s cwd is ' + cwd + ' (not the primary root) — pass an explicit cwd when the repository matters.');
@@ -53,7 +54,7 @@ export function renderWorkspaceRootsText(context, options = {}) {
 }
 
 /**
- * 解析 `@<根名>:<相对路径>`。
+ * 解析 `@<根名>:<相对路径>`；Windows/Posix 路径按根自身的方言解析。
  *
  * @returns `undefined` = 不是这种语法（调用方按普通路径处理）；
  *          `{root, absolutePath, relativePath}` = 命中；
@@ -89,25 +90,32 @@ export function parseRootQualifiedPath(input, roots) {
 	if (!root || typeof root.path !== 'string' || !root.path.trim()) {
 		return { error: 'workspace root has no usable path: ' + name };
 	}
-	if (path.isAbsolute(rel) || rel.startsWith('/') || rel.startsWith('\\') || rel.split(/[\\/]/).includes('..')) {
+	const windows = /^[a-z]:[\\/]/i.test(root.path) || /^[\\/]{2}[^\\/]/.test(root.path);
+	const dialect = windows ? path.win32 : path.posix;
+	if (dialect.isAbsolute(rel) || rel.startsWith('/') || rel.startsWith('\\') || rel.split(/[\\/]/).includes('..')) {
 		return { error: 'root-qualified path must be relative and must not escape its root' };
 	}
-	const absolutePath = path.resolve(root.path, rel);
-	const back = path.relative(root.path, absolutePath);
-	if (back.startsWith('..') || path.isAbsolute(back)) {
+	const absolutePath = dialect.resolve(root.path, rel);
+	const back = dialect.relative(root.path, absolutePath);
+	if (back === '..' || back.startsWith(`..${dialect.sep}`) || dialect.isAbsolute(back)) {
 		return { error: 'root-qualified path escapes its root' };
 	}
 	return { root, absolutePath, relativePath: rel };
 }
 
-/** Resolve the same session policy/cwd anchors used by the fs fence. */
+/** Read the Session's explicit root set, or the legacy window-scoped snapshot for display. */
 function workspaceTextFor(promptContext, resolvePolicy, service) {
 	const session = promptContext?.agent?.session ?? promptContext?.session;
 	const cwd = session?.header?.cwd;
-	if (typeof cwd !== 'string' || !cwd.trim()) { return ''; }
 	try {
-		const policy = resolvePolicy?.(session);
-		const roots = service.workspaceRootsFor({ cwd, ...(policy === undefined ? {} : { policy }) });
+		const sessionId = typeof session?.id === 'string' ? session.id : undefined;
+		const sessionRoots = sessionId && typeof service.workspaceRootsForSession === 'function'
+			? service.workspaceRootsForSession(sessionId) : [];
+		const roots = sessionRoots.length ? sessionRoots : (() => {
+			if (typeof cwd !== 'string' || !cwd.trim()) { return service.workspaceRoots?.() ?? []; }
+			const policy = resolvePolicy?.(session);
+			return service.workspaceRootsFor({ cwd, ...(policy === undefined ? {} : { policy }) });
+		})();
 		return renderWorkspaceRootsText({ roots }, { cwd });
 	} catch {
 		return '';

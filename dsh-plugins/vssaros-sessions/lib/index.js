@@ -1582,10 +1582,8 @@ const SUBAGENT_CSS = `
 function currentWorkspaceRoots() {
 	try {
 		const f = foundation();
-		const v = f && typeof f.workspaceContext === 'function' ? f.workspaceContext() : undefined;
-		if (!v || typeof v !== 'object') { return []; }
-		const all = [v.workspaceRoot, ...(Array.isArray(v.relatedRoots) ? v.relatedRoots : [])];
-		return all.filter(r => typeof r === 'string' && r.trim());
+		if (!f || typeof f.workspaceRoots !== 'function') { return []; }
+		return f.workspaceRoots().map(r => r?.path).filter(r => typeof r === 'string' && r.trim());
 	} catch {
 		return [];   // 没绑到 foundation / 从未推过上下文 ⇒ 空数组（退回按 cwd 分组 ✓）
 	}

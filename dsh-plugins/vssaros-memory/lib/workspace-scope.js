@@ -2,7 +2,7 @@
  * vssaros-memory — 多根工作区记忆作用域（P0 只读可见性，2026-11-10）。
  *
  * 设计纪律（对齐 @vssaros/dsh-foundation/lib/workspaceContext.js）：
- *   · 根集**只**从 foundation 的 `workspaceRoots()` 读（它已做主根去重/保序/带名），
+ *   · 根集**只**从 foundation 的 `workspaceRootsForSession()` / `workspaceRoots()` 读，
  *     绝不自己拼 `[workspaceRoot, ...relatedRoots]`（老载荷 relatedRoots 全量含主根）。
  *   · foundation 缺席 / 从未推过上下文 ⇒ 返回 null（不猜、不回落旧 config）。
  *   · 物理分区键不变：项目记忆仍按会话 cwd 上溯 git 根的 hash（store.projectDirOf）。
@@ -45,7 +45,10 @@ export function deriveMemoryScope(foundation, cwd, options = {}) {
   let roots
   try {
     context = typeof foundation.workspaceContext === 'function' ? foundation.workspaceContext() : undefined
-    roots = typeof foundation.workspaceRoots === 'function' ? foundation.workspaceRoots() : []
+    const sessionId = options.sessionId
+    roots = sessionId && typeof foundation.workspaceRootsForSession === 'function'
+      ? foundation.workspaceRootsForSession(sessionId)
+      : (typeof foundation.workspaceRoots === 'function' ? foundation.workspaceRoots() : [])
   } catch {
     return null // 服务未绑 / 探针假 ctx 抛错 ⇒ 降级，不让「读一眼根集」拖垮页面
   }

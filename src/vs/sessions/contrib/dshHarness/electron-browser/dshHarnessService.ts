@@ -81,7 +81,7 @@ import type { DshDesktopMenuAction } from '../common/dshDesktopMenu.js';
 import type { IDshSessionSummary } from '../common/dshSessionIndex.js';
 import { DshUpdateChannel } from '../common/dshCompat.js';
 import { MUX_READY_POLL_INTERVAL_MS, MUX_READY_WAIT_TIMEOUT_MS, decideMuxWait } from '../common/dshMuxReady.js';
-import { IBridgeBundleInfo, IBridgeCodeBuddyImportArgs, IBridgeCodeBuddyImportResult, IBridgeCodeBuddyStatus, IBridgeInspectResult, IBridgeInstallCancelResult, IBridgeInstallResult, IBridgeLightAIImportArgs, IBridgeLightAIImportResult, IBridgeLightAIStatus, IBridgePluginInventory, IBridgePluginRegistries, IBridgePluginRow, IBridgeProvidersSyncArgs, IBridgeProvidersSyncResult, IBridgeSessionCancelArgs, IBridgeSessionCancelResult, IBridgeSessionRunArgs, IBridgeSessionRunResult, IBridgeSessionStartArgs, IBridgeSessionStartResult, IBridgeTofSyncResult, IBridgeWorkspace, IBridgeWorkspaceContextArgs, IBridgeWorkspaceContextResult, DSH_TOF_CREDENTIAL_REF } from '../common/dshBridgeProtocol.js';
+import { IBridgeBundleInfo, IBridgeCodeBuddyImportArgs, IBridgeCodeBuddyImportResult, IBridgeCodeBuddyStatus, IBridgeInspectResult, IBridgeInstallCancelResult, IBridgeInstallResult, IBridgeLightAIImportArgs, IBridgeLightAIImportResult, IBridgeLightAIStatus, IBridgePluginInventory, IBridgePluginRegistries, IBridgePluginRow, IBridgeProvidersSyncArgs, IBridgeProvidersSyncResult, IBridgeSessionCancelArgs, IBridgeSessionCancelResult, IBridgeSessionRunArgs, IBridgeSessionRunResult, IBridgeSessionStartArgs, IBridgeSessionStartResult, IBridgeTofSyncResult, IBridgeWorkspace, IBridgeWorkspaceContextArgs, IBridgeWorkspaceContextResult, DSH_TOF_CREDENTIAL_REF, IBridgeWorkspaceRoot, rootSetVersionForBridge } from '../common/dshBridgeProtocol.js';
 import { DshChatViewAllocator } from '../common/dshChatViewIds.js';
 import { DSH_WORKSPACE_OPTION_LIMIT, DSH_WORKSPACE_ROOT_LIMIT, DSH_WORKTREE_OPTION_LIMIT, DshPageCommand, DshPageEvent, IDshInsertReference, IDshWorkspaceOption, IDshWorktreeOption } from '../common/dshPageBridgeProtocol.js';
 // 多根工作区（2026-10-16）：记录里的 `path` 可能是**工作区文件**（`.code-workspace`）
@@ -1138,6 +1138,31 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 		return roots.length ? [...new Set(roots)] : undefined;
 	}
 
+	/** Structured roots for one Session; never concatenate `workspaceRoot` with `relatedRoots`. */
+	private async _workspaceRootsForSessionStart(workspaceId?: string): Promise<readonly IBridgeWorkspaceRoot[]> {
+		const id = workspaceId ?? await this._startWorkspaceId().catch(() => this._studio.getActiveWorkspaceId());
+		const ws = id ? await this._studio.getWorkspace(id).catch(() => undefined) : undefined;
+		const folders = this._workspaceContextService.getWorkspace().folders;
+		const candidates = ws
+			? [{ path: ws.path }, ...(ws.relatedFolders ?? [])]
+			: folders.map(folder => ({ path: folder.uri.fsPath, name: folder.name }));
+		const seen = new Set<string>();
+		const roots: IBridgeWorkspaceRoot[] = [];
+		for (const folder of candidates) {
+			const candidate = folder as { path?: string; name?: string };
+			const path = typeof candidate.path === 'string' ? candidate.path.trim() : '';
+			if (!path || hasWorkspaceFileExtension(path) || seen.has(path)) { continue; }
+			seen.add(path);
+			roots.push({
+				path,
+				name: candidate.name?.trim() || basename(path),
+				isPrimary: roots.length === 0,
+			});
+			if (roots.length >= DSH_WORKSPACE_ROOT_LIMIT) { break; }
+		}
+		return roots;
+	}
+
 	/**
 	 * `browser` 插件的三个旋钮（**逐键判断"用户是否显式改过"**）。
 	 *
@@ -1691,13 +1716,26 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 	}
 
 	/** 建/接管 dsh 会话（方案第 7 章 `session.start`）：`sessionId` 给定时幂等接管同一会话。 */
-	startSession(args: IBridgeSessionStartArgs): Promise<IBridgeSessionStartResult> {
-		return this._channel.call<IBridgeSessionStartResult>(DshHarnessChannelCommand.StartSession, args);
+	async startSession(args: IBridgeSessionStartArgs): Promise<IBridgeSessionStartResult> {
+		// Every start, resume/fork and idempotent adopt carries the current explicit root set.
+		const roots = await this._workspaceRootsForSessionStart().catch(() => []);
+		return this._channel.call<IBridgeSessionStartResult>(DshHarnessChannelCommand.StartSession, {
+			...args,
+			workspaceId: args.workspaceId ?? this._studio.getActiveWorkspaceId(),
+			roots,
+			rootSetVersion: rootSetVersionForBridge(roots),
+		});
 	}
 
 	/** 后台回合（重构 1.4 `session.run`）：投 prompt、等回合跑完、回传结果。 */
-	runSession(args: IBridgeSessionRunArgs): Promise<IBridgeSessionRunResult> {
-		return this._channel.call<IBridgeSessionRunResult>(DshHarnessChannelCommand.RunSession, args);
+	async runSession(args: IBridgeSessionRunArgs): Promise<IBridgeSessionRunResult> {
+		const roots = await this._workspaceRootsForSessionStart().catch(() => []);
+		return this._channel.call<IBridgeSessionRunResult>(DshHarnessChannelCommand.RunSession, {
+			...args,
+			workspaceId: this._studio.getActiveWorkspaceId(),
+			roots,
+			rootSetVersion: rootSetVersionForBridge(roots),
+		});
 	}
 
 	/** 取消一条会话当前的活动（重构 1.4 `session.cancel`）。 */
@@ -1812,6 +1850,7 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 		// `_relatedRoots()` 的第一项就是该工作区的**主根**（`[ws.path, ...relatedFolders]` 去重 ✓），
 		// 与 `renderCodebaseOverlay` 用的是同一份取值 ⇒ 同源同刻 ✓。
 		const relatedRoots = await this._relatedRoots(workspaceId);
+		const roots = await this._workspaceRootsForSessionStart(workspaceId).catch(() => []);
 		const studioRoot = relatedRoots?.[0];
 		const windowRoot = this._workspaceContextService.getWorkspace().folders[0]?.uri.fsPath;
 		if (studioRoot && windowRoot && !this._sameFsPath(studioRoot, windowRoot)) {
@@ -1824,6 +1863,8 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 			...(workspaceId ? { workspaceId } : {}),
 			workspaceRoot: studioRoot ?? windowRoot,
 			relatedRoots: relatedRoots ?? [],
+			roots,
+			rootSetVersion: rootSetVersionForBridge(roots),
 			windowId: mainWindow?.vscodeWindowId,
 			at: Date.now(),
 		};

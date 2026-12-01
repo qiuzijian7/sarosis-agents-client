@@ -120,21 +120,25 @@ export function buildPromptContent(prompt, attachments) {
  * @param {object} deps { agents, sessionController, workspaceRegistry }
  */
 export function createRunsService(deps) {
-	const { agents, sessionController, workspaceRegistry, approvalGate } = deps;
+	const { agents, sessionController, workspaceRegistry, approvalGate, bindSessionRoots } = deps;
 
 	/**
 	 * 起/续一条会话，投递一条提示词，等回合跑完，返回结果。
-	 * @param {object} input { sessionId, cwd, prompt, agentPreset?, timeoutMs?, approval? }
+	 * @param {object} input { sessionId, cwd, prompt, agentPreset?, timeoutMs?, approval?, workspaceId?, roots?, rootSetVersion? }
 	 *   sessionId 缺省时由 controller 分配；同一 sessionId 重复调用 = 恢复会话再投一条（实测 ✓）。
 	 *   approval: { allow: string[] } = 本会话本轮允许的工具白名单；缺省 = 全拒（见文件头 1.5）。
 	 */
-	async function run({ sessionId, cwd, prompt, agentPreset, timeoutMs = DEFAULT_TIMEOUT_MS, approval, attachments }) {
+	async function run({ sessionId, cwd, prompt, agentPreset, timeoutMs = DEFAULT_TIMEOUT_MS, approval, attachments, workspaceId, roots, rootSetVersion }) {
 		if (typeof cwd !== 'string' || !cwd) { throw new Error('session.run: cwd required'); }
 		if (typeof prompt !== 'string' || !prompt.trim()) { throw new Error('session.run: prompt required'); }
 		const workspace = await workspaceRegistry.create(cwd);
 		const created = await sessionController.create({ cwd: workspace?.path ?? cwd, sessionId, agentPreset });
 		const id = created?.sessionId ?? sessionId;
 		if (!id) { throw new Error('session.run: 没拿到会话 id'); }
+		// Rebind the official writable roots for resume/idempotent runs too.
+		try { bindSessionRoots?.({ id, cwd, sessionId, workspaceId, roots, rootSetVersion }); } catch (error) {
+			console.warn(`[vssaros-bridge] session.run roots binding failed: ${String(error?.message ?? error)}`);
+		}
 		if (workspace && !(workspace.sessionIds ?? []).includes(id)) {
 			await workspace.attachSession(id);
 		}

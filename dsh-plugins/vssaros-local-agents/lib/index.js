@@ -127,11 +127,18 @@ export function apply(ctx, config = {}) {
 			try { return ctx.reflect?.get?.('vssarosFoundation', false) ?? ctx.get?.('vssarosFoundation'); }
 			catch { return undefined; }
 		};
-		const rootsOf = () => {
-			try { return foundationOf()?.workspaceRoots?.() ?? []; } catch { return []; }
+		const rootsOf = (options) => {
+			try {
+				const foundation = foundationOf();
+				const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : undefined;
+				const roots = sessionId && typeof foundation?.workspaceRootsForSession === 'function'
+					? foundation.workspaceRootsForSession(sessionId)
+					: foundation?.workspaceRoots?.() ?? [];
+				return roots;
+			} catch { return []; }
 		};
-		const cwdFor = () => rootsOf()[0]?.path ?? process.cwd();
-		const rootsFor = () => rootsOf().map(root => root?.path).filter(path => typeof path === 'string' && path.trim());
+		const cwdFor = (options) => rootsOf(options)[0]?.path ?? process.cwd();
+		const rootsFor = (options) => rootsOf(options).map(root => root?.path).filter(path => typeof path === 'string' && path.trim());
 		// P1-9：dsh sessionId ↔ cliSessionId 的持久映射（Host 重启后 resume）。
 		// ★ 懒 IO：第一次 ensureLive 才读盘；写用 tmp + rename 原子替换，失败不拖垮会话 ✓。
 		// ★ 只存 id：根集 / cwd / mcpServers 仍由 resume 请求显式重传，不隐式复活旧作用域 ✓。

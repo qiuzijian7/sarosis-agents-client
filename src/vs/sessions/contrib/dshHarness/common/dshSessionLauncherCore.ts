@@ -12,7 +12,7 @@
  * `test/common/dshSessionLauncher.test.ts`）。
  */
 
-import type { IBridgeSessionRunArgs, IBridgeSessionStartArgs } from './dshBridgeProtocol.js';
+import { rootSetVersionForBridge, type IBridgeSessionRunArgs, type IBridgeSessionStartArgs, type IBridgeWorkspaceRoot } from './dshBridgeProtocol.js';
 import { dshChatPresetSessionId, dshChatSessionId } from './dshChatSession.js';
 
 export interface ILaunchSessionIdOptions {
@@ -45,6 +45,8 @@ export function deriveLaunchSessionId(options: ILaunchSessionIdOptions): string 
 
 export interface ISessionStartOptions extends ILaunchSessionIdOptions {
 	readonly prompt?: string;
+	readonly workspaceId?: string;
+	readonly roots?: readonly IBridgeWorkspaceRoot[];
 }
 
 export interface ISessionRunOptions extends ILaunchSessionIdOptions {
@@ -63,11 +65,15 @@ export interface ISessionRunOptions extends ILaunchSessionIdOptions {
 
 /** 拼装桥方法 `session.start` 的入参（cwd 由调用方解析好传入）。 */
 export function toSessionStartArgs(cwd: string, options: ISessionStartOptions): IBridgeSessionStartArgs {
+	const roots = options.roots ?? [];
 	return {
 		cwd,
 		sessionId: deriveLaunchSessionId(options),
 		agentPreset: options.agentPreset,
 		prompt: options.prompt,
+		workspaceId: options.workspaceId,
+		roots,
+		rootSetVersion: rootSetVersionForBridge(roots),
 	};
 }
 
