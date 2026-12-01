@@ -676,6 +676,17 @@ export function apply(ctx, config = {}) {
 		sessionController: ctx.sessionController,
 		workspaceRegistry: ctx.workspaceRegistry,
 		approvalGate,
+		bindSessionRoots: (input) => {
+			const foundation = foundationOf();
+			if (!foundation || typeof foundation.bindSessionWorkspaceRoots !== 'function' || !Array.isArray(input?.roots)) { return; }
+			const liveSession = ctx.agents?.get?.(input.sessionId)?.session;
+			foundation.bindSessionWorkspaceRoots(input.sessionId, {
+				workspaceId: input.workspaceId,
+				workspaceRoot: input.cwd,
+				workspaceRoots: input.roots,
+				rootSetVersion: input.rootSetVersion,
+			}, liveSession);
+		},
 	});
 	Object.defineProperty(runs, Symbol.for('cordis.tracker'), {
 		value: { property: 'ctx', noShadow: true },
@@ -1052,6 +1063,7 @@ export function apply(ctx, config = {}) {
 						// P1-6：根集变了 ⇒ 报出"创建于旧根集"的在跑会话（**只报不改**：不热改它们的
 						// 授权范围，新会话才吃到新根集，与 ACP v2「resume 显式重传」同口径 ✓）。
 						const roots = typeof foundation.workspaceRoots === 'function' ? foundation.workspaceRoots() : [];
+						const version = typeof foundation.rootSetVersionOf === 'function' ? foundation.rootSetVersionOf(roots) : '(legacy)';
 						const stale = sessionRoots.mismatches(roots);
 						if (stale.length) {
 							const change = describeRootChange(sessionRoots.previous(), roots);
@@ -1059,7 +1071,7 @@ export function apply(ctx, config = {}) {
 						}
 						sessionRoots.note(roots);
 						// 每次切换留一行：这是"工作区上下文到底跟着走了没有"唯一的现场证据 ✓
-						console.log(`[vssaros-bridge] workspace context applied: workspaceId=${applied.workspaceId ?? '(none)'} root=${applied.workspaceRoot ?? '(none)'} related=${applied.relatedRoots.length} roots=${roots.length}`);
+						console.log(`[vssaros-bridge] workspace context applied: workspaceId=${applied.workspaceId ?? '(none)'} root=${applied.workspaceRoot ?? '(none)'} related=${applied.relatedRoots.length} roots=${roots.length} version=${version}`);
 						send({ id: req.id, result: { applied: true, context: applied } });
 						break;
 					}
@@ -1067,7 +1079,7 @@ export function apply(ctx, config = {}) {
 						// Plan §7: VsSaros starts a Session (chat tab binding / background entries)
 						// without going through the IDE's own chat service. Uses dsh's official
 						// session controller: create-or-idempotently-adopt by sessionId, then prompt.
-						const { cwd, sessionId, agentPreset, prompt } = req.params ?? {};
+						const { cwd, sessionId, agentPreset, prompt, workspaceId, roots, rootSetVersion } = req.params ?? {};
 						const run = async () => {
 							if (!cwd || typeof cwd !== 'string') {
 								throw new Error('session.start: cwd required');
@@ -1126,15 +1138,28 @@ export function apply(ctx, config = {}) {
 								}
 							}
 							const id = created?.sessionId ?? sessionId;
-							// P1-6：记录这条会话创建于哪个根集（**诊断位**，绝不影响会话创建 / 授权 ✓）。
-							// 幂等接管同一 sessionId 时以这次为准；Host 重启后由新的 session.start 重建，
-							// 不隐式复活旧快照 ✓。
+							// Bind the explicit root set to this Session and register official writable roots.
+							// Resume/fork and idempotent adopt repeat this call; nothing is recovered from a session log.
+							let boundVersion;
 							try {
 								const foundation = foundationOf();
-								if (foundation && typeof foundation.workspaceRoots === 'function') {
+								const liveSession = ctx.agents?.get?.(id)?.session;
+								if (foundation && typeof foundation.bindSessionWorkspaceRoots === 'function' && Array.isArray(roots)) {
+									const bound = foundation.bindSessionWorkspaceRoots(id, {
+										workspaceId,
+										workspaceRoot: cwd,
+										workspaceRoots: roots,
+										rootSetVersion,
+									}, liveSession);
+									boundVersion = bound?.rootSetVersion;
+									sessionRoots.bind(id, bound?.workspaceRoots ?? []);
+									console.log(`[vssaros-bridge] session roots bound: session=${id} workspace=${workspaceId ?? '(none)'} roots=${roots.length} version=${boundVersion ?? '(none)'}`);
+								} else if (foundation && typeof foundation.workspaceRoots === 'function') {
 									sessionRoots.bind(id, foundation.workspaceRoots());
 								}
-							} catch { /* 诊断位不许影响主链路 */ }
+							} catch (error) {
+								console.warn(`[vssaros-bridge] session roots binding failed: ${String(error?.message ?? error)}`);
+							}
 							// 万一 Host 仍返回了别的 id（另铸），留一行日志：这正是"空会话越积越多"的来源，不能静默。
 							if (sessionId && id !== sessionId) {
 								console.warn(`[vssaros-bridge] session.start: 请求 ${sessionId} 但 Host 返回 ${id}（另建了新会话）`);
@@ -1167,7 +1192,7 @@ export function apply(ctx, config = {}) {
 							}
 							// agentPreset 回传（方案 5.15）：VsSaros 据此习得基座会话实际运行的 preset，
 						// "切回基座 preset"才能解析回无后缀会话 id（幂等接管保住原历史）。
-						return { sessionId: id, workspaceId: workspace?.id, prompted, agentPreset: created?.agentPreset ?? null };
+						return { sessionId: id, workspaceId: workspace?.id, prompted, agentPreset: created?.agentPreset ?? null, rootSetVersion: boundVersion };
 						};
 						run().then(result => send({ id: req.id, result }), e => send({ id: req.id, error: { code: -32000, message: String(e?.message ?? e) } }));
 						break;

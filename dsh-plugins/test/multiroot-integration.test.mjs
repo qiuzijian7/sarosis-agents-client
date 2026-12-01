@@ -17,8 +17,8 @@
 //   TC-05 幂等推送不重复广播
 //   TC-06 提示词段 text() 是函数，动态重读真源
 //   TC-07 会话 cwd 非主根时的提示文案
-//   TC-08 沙箱：多根逐个放行、根外重抛官方错、单根/read-only 回落
-//   TC-09 fs 服务接线与卸载恢复
+//   TC-08 官方 sandboxPolicy 一次解析完整根清单
+//   TC-09 文件工具 @root 路径接线与卸载恢复
 //   TC-10 canonical 复核：symlink 逃逸在普通闸与群聊闸都被拒
 //   TC-11 群聊兜底 cwd / 默认 bot 放行，显式 cwd 越界拒
 //   TC-12 ACP v2：握手 → caps → new/resume 显式重传根集
@@ -30,7 +30,7 @@ import assert from 'node:assert/strict';
 import { createFoundationService } from '../vssaros-foundation/lib/index.js';
 import { normalizeWorkspaceContext, sameWorkspaceContext } from '../vssaros-foundation/lib/workspaceContext.js';
 import { renderWorkspaceRootsText, parseRootQualifiedPath, installWorkspaceRootsPrompt } from '../vssaros-foundation/lib/workspacePrompt.js';
-import { withMultiRootCheckedTarget, installMultiRootFs } from '../vssaros-foundation/lib/fsMultiRoot.js';
+import { installSessionWritableRoots, installRootQualifiedFs, resolveRootQualifiedPath } from '../vssaros-foundation/lib/sessionRoots.js';
 import { checkCwdGrant, canonicalCoveredBy, roomSessionGrantRefusal } from '../vssaros-agents/lib/grants.js';
 import { acpSessionParams, acpInitializeParams, acpCapabilitiesOf, acpResumeMethodOf } from '../vssaros-local-agents/lib/core/acp.js';
 import { createAcpSessionMap, parseAcpSessionMap } from '../vssaros-local-agents/lib/core/sessionMap.js';
@@ -115,7 +115,7 @@ await checkAsync('TC-02 结构化 5 根：有序/去重/主根/根名，提示�
 	const text = renderWorkspaceRootsText(svc.workspaceContext());
 	assert.ok(text.includes('## Workspace roots (multi-root)') && text.includes('This workspace has 5 roots.'));
 	for (const r of roots) { assert.ok(text.includes(r.path), `提示词缺根 ${r.path}`); }
-	assert.ok(text.includes('always use its absolute path') && !text.includes('@<root-name>'));
+	assert.ok(text.includes('always use its absolute path') && text.includes('@<root-name>:<relative/path>'));
 	const params = acpSessionParams({ cwd: roots[0].path, roots, capable: true });
 	assert.deepEqual(params.additionalDirectories, roots.slice(1).map(r => r.path));
 	assert.equal(parseRootQualifiedPath('@backend:src/App.tsx', roots).root.name, 'backend');
@@ -143,18 +143,14 @@ await checkAsync('TC-04 切工作区：提示词 / ACP / 沙箱 / 快照同时�
 	setFive(svc);
 	bindings.bind('s1', svc.workspaceRoots());
 	const beforeText = renderWorkspaceRootsText(svc.workspaceContext());
-	const sb = makeSandbox();
-	const wrapped5 = withMultiRootCheckedTarget(sb.original, () => svc.workspaceRoots());
-	assert.equal((await sb.attempt(wrapped5, FIVE[4].path + '/x.ts')).checkedWith, FIVE[4].path);
+	assert.equal(resolveRootQualifiedPath('@tools:x.ts', svc.workspaceRoots()).absolutePath.replace(/\\/g, '/'), FIVE[4].path + '/x.ts');
 
 	const TWO = FIVE.slice(0, 2);
 	svc.setWorkspaceContext(structuredPayload(TWO));
 	const afterText = renderWorkspaceRootsText(svc.workspaceContext());
 	assert.ok(beforeText.includes('This workspace has 5 roots.') && afterText.includes('This workspace has 2 roots.'));
 	assert.equal(acpSessionParams({ cwd: TWO[0].path, roots: svc.workspaceRoots(), capable: true }).additionalDirectories.length, 1);
-	sb.reset();
-	const wrapped2 = withMultiRootCheckedTarget(sb.original, () => svc.workspaceRoots());
-	await assert.rejects(() => sb.attempt(wrapped2, FIVE[4].path + '/x.ts'), e => e === DENIED);
+	assert.equal(resolveRootQualifiedPath('@tools:x.ts', svc.workspaceRoots()).error.includes('unknown'), true);
 	assert.deepEqual(bindings.mismatches(svc.workspaceRoots()), ['s1']);
 	bindings.bind('s1', svc.workspaceRoots()); // 幂等接管：重新绑定到当前根集
 	assert.equal(bindings.mismatches(svc.workspaceRoots()).length, 0);
@@ -202,34 +198,32 @@ await checkAsync('TC-07 会话 cwd 非主根时的提示文案', async () => {
 });
 
 // ── TC-08 ──────────────────────────────────────────────────────────────────
-await checkAsync('TC-08 沙箱：多根逐个放行、根外重抛官方错、单根/read-only 回落', async () => {
+await checkAsync('TC-08 官方 sandboxPolicy 一次解析完整根清单', async () => {
 	const svc = fresh();
-	const sb = makeSandbox();
-	const wrapped = withMultiRootCheckedTarget(sb.original, () => svc.workspaceRoots());
-	setFive(svc);
-	for (const r of FIVE) {
-		const out = await sb.attempt(wrapped, r.path + '/src/x.ts');
-		assert.equal(out.checkedWith, r.path);
-	}
-	sb.reset();
-	await assert.rejects(() => sb.attempt(wrapped, 'G:/outside/x.ts'), e => e === DENIED);
-	assert.equal(sb.calls, 5); // 1 主根 + 其余 4 根，主根不重复试
-	await assert.rejects(
-		() => sb.attempt(wrapped, FIVE[1].path + '/x.ts', { mode: 'read-only', workspaceRoot: FIVE[0].path }),
-		e => e === DENIED,
-	);
-	setLegacy(svc);
-	sb.reset();
-	await assert.rejects(() => sb.attempt(wrapped, FIVE[1].path + '/x.ts'), e => e === DENIED);
-	assert.equal(sb.calls, 1);
+	const registrations = [];
+	let dispose = () => {};
+	const ctx = {
+		sandboxPolicy: { registerWritableRoot: (_session, directory) => { registrations.push(directory); return () => {}; } },
+		inject: (_deps, cb) => cb(ctx),
+		effect: fn => { dispose = fn(); return dispose; },
+	};
+	assert.equal(installSessionWritableRoots(ctx, svc), true);
+	const session = { id: 's1', header: { cwd: process.cwd() } };
+	svc.bindSessionWorkspaceRoots('s1', { workspaceRoots: [
+		{ path: process.cwd(), name: 'primary', isPrimary: true },
+		{ path: process.cwd(), name: 'same-physical-root' },
+	] }, session);
+	assert.deepEqual(registrations, []);
+	assert.deepEqual(svc.workspaceRootsForSession('s1').map(r => r.path), [process.cwd()]);
+	dispose();
 });
 
 // ── TC-09 ──────────────────────────────────────────────────────────────────
-await checkAsync('TC-09 fs 服务接线与卸载恢复', async () => {
+await checkAsync('TC-09 文件工具 @root 路径接线与卸载恢复', async () => {
 	const svc = fresh();
 	setFive(svc);
-	const sb = makeSandbox();
-	const proto = { checkedTarget: sb.original };
+	svc.bindSessionWorkspaceRoots('s1', { workspaceRoots: FIVE }, { id: 's1', header: { cwd: FIVE[0].path } });
+	const proto = { resolve: async path => ({ displayPath: path }) };
 	const fsService = Object.create(proto);
 	let disposer = () => { };
 	const fakeCtx = {
@@ -237,13 +231,13 @@ await checkAsync('TC-09 fs 服务接线与卸载恢复', async () => {
 		effect: (fn) => { disposer = fn(); return disposer; },
 		fs: fsService,
 	};
-	assert.equal(installMultiRootFs(fakeCtx, svc), true);
-	assert.notEqual(fsService.checkedTarget, sb.original);
-	const out = await fsService.checkedTarget.call(sb.fsCtx, { displayPath: FIVE[3].path + '/x.ts' });
-	assert.equal(out.checkedWith, FIVE[3].path);
+	assert.equal(installRootQualifiedFs(fakeCtx, svc), true);
+	assert.notEqual(fsService.resolve, proto.resolve);
+	const out = await fsService.resolve('@site:x.ts', { sessionId: 's1' });
+	assert.equal(out.displayPath.replace(/\\/g, '/'), FIVE[3].path + '/x.ts');
 	disposer();
-	assert.equal(Object.prototype.hasOwnProperty.call(fsService, 'checkedTarget'), false);
-	assert.equal(installMultiRootFs({}, svc), false);
+	assert.equal(Object.prototype.hasOwnProperty.call(fsService, 'resolve'), false);
+	assert.equal(installRootQualifiedFs({}, svc), false);
 });
 
 // ── TC-10 ──────────────────────────────────────────────────────────────────

@@ -22,6 +22,7 @@ import {
 	deriveLaunchSessionId, resolveLaunchCwd,
 	toSessionRunArgs, toSessionStartArgs,
 } from '../../common/dshSessionLauncherCore.js';
+import { rootSetVersionForBridge } from '../../common/dshBridgeProtocol.js';
 
 const repoRoot = process.env.DSH_TEST_REPO_ROOT ?? process.cwd();
 const hostSource = readFileSync(join(repoRoot, 'src', 'vs', 'sessions', 'contrib', 'dshHarness', 'electron-browser', 'dshSessionLauncher.ts'), 'utf8');
@@ -55,14 +56,18 @@ suite('dshHarness / dshSessionLauncher', () => {
 	});
 
 	test('toSessionStartArgs：cwd / 派生 id / preset / 首条 prompt 完整透传', () => {
+		const roots = [{ path: '/ws/root', name: 'root', isPrimary: true }];
 		assert.deepStrictEqual(
-			toSessionStartArgs('/ws/root', { chatId: 'c1', agentPreset: 'PTC', prompt: '你好' }),
-			{ cwd: '/ws/root', sessionId: 'vssaros-chat-c1--ptc', agentPreset: 'PTC', prompt: '你好' },
+			toSessionStartArgs('/ws/root', { chatId: 'c1', agentPreset: 'PTC', prompt: '你好', workspaceId: 'ws-a', roots }),
+			{ cwd: '/ws/root', sessionId: 'vssaros-chat-c1--ptc', agentPreset: 'PTC', prompt: '你好', workspaceId: 'ws-a', roots, rootSetVersion: rootSetVersionForBridge(roots) },
 		);
+		const empty = toSessionStartArgs('/ws/root', {});
 		assert.deepStrictEqual(
-			toSessionStartArgs('/ws/root', {}),
+			{ cwd: empty.cwd, sessionId: empty.sessionId, agentPreset: empty.agentPreset, prompt: empty.prompt },
 			{ cwd: '/ws/root', sessionId: undefined, agentPreset: undefined, prompt: undefined },
 		);
+		assert.deepStrictEqual(empty.roots, []);
+		assert.match(String(empty.rootSetVersion), /^1:[0-9a-f]{16}$/);
 	});
 
 	test('toSessionRunArgs：prompt / approval / timeout 透传（deny-by-default 不被破坏）', () => {

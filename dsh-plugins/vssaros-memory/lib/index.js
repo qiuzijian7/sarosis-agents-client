@@ -1733,11 +1733,11 @@ export function apply(ctx, rawConfig = {}) {
   const queue = new SuggestionQueue(config.suggestionsFile)
   // 2026-11-10 P0：把 foundation 的运行期根集接进 Web API（只读）。
   // 与 codebase/kanban 同款纪律：ctx.get 缺席/抛错一律降级为 null，不抛到页面。
-  const getWorkspaceScope = (cwd) => {
+  const getWorkspaceScope = (cwd, sessionId) => {
     if (config.multiRootScopeEnabled === false) return null
     let foundation
     try { foundation = ctx.get?.('vssarosFoundation') ?? ctx.vssarosFoundation ?? null } catch { foundation = null }
-    return deriveMemoryScope(foundation, cwd, { workspaceKeyOf })
+    return deriveMemoryScope(foundation, cwd, { workspaceKeyOf, sessionId })
   }
   const todoStore = new TodoStore(config.memoryDir, projectDirResolver)
   // VsSaros（2026-11-05「记忆收敛成一套」）：把 @vssaros/dsh-agents 的旧 Bot / 工作区记忆并进来

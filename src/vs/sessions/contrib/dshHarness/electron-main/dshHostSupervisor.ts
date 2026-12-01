@@ -2006,6 +2006,7 @@ export class DshHostSupervisor extends Disposable {
 				if (sandboxFallback && !this._sandboxProbeLogged) {
 					this._sandboxProbeLogged = true;   // 只 warn 一次（Host 会被反复重启）
 					this._appendLog(`sandbox unusable on this machine — downgrading dsh sandbox mode to ${SANDBOX_FALLBACK_MODE}: ${sandboxProbe.detail}`);
+					this._appendLog('warning: the file sandbox is disabled; cross-root shell writes are not confined, approval (ask) is the only gate. Do not rely on danger-full-access for multi-root authorization.');
 				}
 				// ★ 2026-10-19：内置 agent 目录（由 `common/builtinAgents.ts` 这份**代码真源**生成 md 副本）。
 				//   生成失败**不致命**：只是列表里少一档内置 agent，不能因此起不来 Host（方法内自己吞错）。

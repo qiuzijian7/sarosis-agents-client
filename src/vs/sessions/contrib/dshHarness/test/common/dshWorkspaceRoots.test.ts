@@ -11,7 +11,7 @@
  */
 
 import assert from 'assert';
-import { MAX_WORKSPACE_CONTEXT_ROOTS, validateWorkspaceContextArgs } from '../../common/dshBridgeProtocol.js';
+import { MAX_WORKSPACE_CONTEXT_ROOTS, validateSessionRootSet, validateWorkspaceContextArgs, rootSetVersionForBridge } from '../../common/dshBridgeProtocol.js';
 
 suite('dshHarness / workspace context roots (P0-1)', () => {
 
@@ -56,5 +56,15 @@ suite('dshHarness / workspace context roots (P0-1)', () => {
 	test('老字段畸形仍拒收（新校验没有放宽旧纪律）', () => {
 		assert.strictEqual(validateWorkspaceContextArgs({ relatedRoots: 'not-an-array' }), false);
 		assert.strictEqual(validateWorkspaceContextArgs({ workspaceRoot: 123 }), false);
+	});
+
+	test('session.start 根集版本号与畸形载荷', () => {
+		const roots = [{ path: 'R:/a', name: 'frontend', isPrimary: true }, { path: 'R:/b', name: 'backend' }];
+		const version = rootSetVersionForBridge(roots);
+		assert.match(version, /^1:[0-9a-f]{16}$/);
+		assert.strictEqual(validateSessionRootSet({ workspaceId: 'ws-a', roots, rootSetVersion: version }), true);
+		assert.strictEqual(validateSessionRootSet({ roots, rootSetVersion: 'bad' }), false);
+		assert.strictEqual(validateSessionRootSet({ roots: [{ path: '' }], rootSetVersion: version }), false);
+		assert.strictEqual(validateSessionRootSet({ roots: 'x', rootSetVersion: version }), false);
 	});
 });

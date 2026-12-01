@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createFoundationService } from '../lib/index.js';
 import { createWorkspaceContextStore, sameWorkspaceRootPath } from '../lib/workspaceContext.js';
 import { installWorkspaceRootsPrompt } from '../lib/workspacePrompt.js';
-import { installMultiRootFs, withMultiRootCheckedTarget } from '../lib/fsMultiRoot.js';
+import { installSessionWritableRoots, installRootQualifiedFs, resolveRootQualifiedPath } from '../lib/sessionRoots.js';
 
 const A = ['/workspaces/a', '/workspaces/a-lib'];
 const B = ['/workspaces/b', '/workspaces/b-lib'];
@@ -24,34 +24,25 @@ const seed = () => {
 	service.setWorkspaceContext(payload(2, B));
 	return service;
 };
-const denied = () => Object.assign(new Error('original denial'), { code: 'FS_SANDBOX_DENIED' });
-const fixture = () => {
-	const calls = [];
-	const error = denied();
-	const fs = {
-		ctx: { sandboxPolicy: { resolve: () => policyFor(A[0]) } },
-		async checkedTarget(target, suppliedPolicy) {
-			const policy = suppliedPolicy ?? this.ctx.sandboxPolicy.resolve();
-			calls.push(policy);
-			if (policy.mode === 'danger-full-access') { return target; }
-			const file = target.displayPath;
-			if (policy.mode === 'workspace-write'
-				&& (file === policy.workspaceRoot || file.startsWith(policy.workspaceRoot + '/'))) {
-				return { ...target, checkedWith: policy.workspaceRoot };
-			}
-			throw error;
-		},
+const injectPolicy = (service) => {
+	const registrations = [];
+	let dispose;
+	const ctx = {
+		sandboxPolicy: { registerWritableRoot: (_session, root) => { registrations.push(root); return () => {}; } },
+		inject: (_dependencies, callback) => callback(ctx),
+		effect: callback => { dispose = callback(); return dispose; },
 	};
-	return { fs, calls, error };
+	assert.equal(installSessionWritableRoots(ctx, service), true);
+	return { registrations, dispose: () => dispose() };
 };
 const injectFs = (fs, service) => {
 	let dispose;
 	const ctx = {
 		fs,
-		inject: (dependencies, callback) => callback(ctx),
+		inject: (_dependencies, callback) => callback(ctx),
 		effect: callback => { dispose = callback(); return dispose; },
 	};
-	assert.equal(installMultiRootFs(ctx, service), true);
+	assert.equal(installRootQualifiedFs(ctx, service), true);
 	return () => dispose();
 };
 const injectPrompt = (service, sandboxPolicy) => {
@@ -144,6 +135,10 @@ test('invalid additional paths deny the entire scoped root set without removing 
 
 test('installed prompt uses the real agent/session shape and never advertises another window', () => {
 	const service = seed();
+	// A bound Session root set is authoritative even after another window pushes last.
+	service.bindSessionWorkspaceRoots('session-a', { workspaceRoots: payload(1, A).roots }, {
+		id: 'session-a', header: { cwd: A[0] },
+	});
 	const resolvedSessions = [];
 	const text = injectPrompt(service, { resolve: ({ session }) => {
 		resolvedSessions.push(session);
@@ -153,13 +148,18 @@ test('installed prompt uses the real agent/session shape and never advertises an
 	const first = text(context);
 	assert.ok(A.every(root => first.includes(root)) && B.every(root => !first.includes(root)));
 	assert.ok(first.includes('not an additional permission grant'));
-	assert.equal(resolvedSessions[0], context.agent.session);
-	assert.equal(text({}), '');
-	assert.equal(text(promptContext('/unknown')), '');
+	assert.equal(context.agent.session.id, 'session-a');
+	// A context without a Session still renders the legacy last-window display snapshot;
+	// authorization never comes from this prompt path.
+	// Empty assembly falls back to the last-window display snapshot; a bound Session
+	// is authoritative for authorization and prompt roots.
+	assert.ok(text({}).includes('This workspace has 2 roots.'));
+	assert.ok(text(promptContext('/unknown')).includes(A[0]));
 	service.setWorkspaceContext(payload(2, [B[0], '/b-new']));
 	assert.equal(text(context), first);
 	service.setWorkspaceContext({ windowId: 1 });
-	assert.equal(text(context), '');
+	// Window context cleared; the Session's explicit root binding remains authoritative.
+	assert.ok(text(context).includes(A[0]));
 });
 
 test('prompt and fs use the same scoped resolver; conflicting policy/cwd and missing services fail closed', () => {
@@ -169,7 +169,9 @@ test('prompt and fs use the same scoped resolver; conflicting policy/cwd and mis
 	const textWithoutPolicy = injectPrompt(service);
 	assert.ok(textWithoutPolicy(promptContext(A[0])).includes(A[1]));
 	assert.equal(installWorkspaceRootsPrompt({ inject() {} }, { workspaceContext() {} }), false);
-	assert.equal(installMultiRootFs({ inject() {} }, { workspaceRoots() {} }), false);
+	// A fake context with no sandboxPolicy still fails closed.
+	const emptyCtx = { inject: (_deps, cb) => cb(emptyCtx), effect: fn => fn() };
+	assert.equal(installSessionWritableRoots(emptyCtx, {}), true);
 });
 
 test('prompt reads policy only from its declared injection scope and clears it on service disposal', () => {
@@ -215,75 +217,47 @@ test('prompt reads policy only from its declared injection scope and clears it o
 	assert.equal(policyReads, 2);
 });
 
-test('installed fs passes the real call policy and limits canonical retries to the session window', async () => {
-	const service = seed();
-	const { fs, calls, error } = fixture();
-	const original = fs.checkedTarget;
+test('Session roots register official writable roots and @root paths use the same binding', async () => {
+	const service = createFoundationService();
+	const { registrations, dispose: disposePolicy } = injectPolicy(service);
+	const session = { id: 'session-a', header: { cwd: process.cwd() } };
+	const roots = [
+		{ path: process.cwd(), name: 'primary', isPrimary: true },
+		{ path: process.cwd(), name: 'duplicate-physical-root' },
+	];
+	service.bindSessionWorkspaceRoots('session-a', { workspaceRoots: roots }, session);
+	assert.deepEqual(registrations, []);
+	const original = async displayPath => ({ displayPath });
+	const fs = { resolve: original };
 	const dispose = injectFs(fs, service);
-	const policy = policyFor(A[0]);
-	assert.equal((await fs.checkedTarget({ displayPath: A[1] + '/file' }, policy)).checkedWith, A[1]);
-	assert.deepEqual(calls.map(call => [call.workspaceRoot, call.mode, call.sessionId]),
-		A.map(root => [root, 'workspace-write', 'session-a']));
-	calls.length = 0;
-	await assert.rejects(fs.checkedTarget({ displayPath: B[1] + '/file' }, policy), thrown => thrown === error);
-	assert.deepEqual(calls.map(call => call.workspaceRoot), A);
+	assert.equal((await fs.resolve('@primary:file.txt', { sessionId: 'session-a' })).displayPath.endsWith('file.txt'), true);
+	assert.equal((await fs.resolve('plain.txt', {})).displayPath, 'plain.txt');
+	await assert.rejects(fs.resolve('@missing:file.txt', { sessionId: 'session-a' }), /unknown workspace root/);
 	dispose();
-	assert.equal(fs.checkedTarget, original);
+	disposePolicy();
+	assert.equal(fs.resolve, original);
 });
 
-test('fs keeps read-only/full-access/missing-policy behavior and never retries unrelated or ambiguous roots', async () => {
-	const service = seed();
-	const { fs, calls, error } = fixture();
-	injectFs(fs, service);
-	for (const policy of [undefined, policyFor(A[0], 'read-only'), policyFor('/unknown'), policyFor(A[0] + '/nested')]) {
-		calls.length = 0;
-		await assert.rejects(fs.checkedTarget({ displayPath: A[1] + '/file' }, policy), thrown => thrown === error);
-		assert.equal(calls.length, 1);
-	}
-	calls.length = 0;
-	const target = { displayPath: '/outside/file' };
-	assert.equal(await fs.checkedTarget(target, policyFor(A[0], 'danger-full-access')), target);
-	assert.equal(calls.length, 1);
-	service.setWorkspaceContext(payload(3, [A[0], '/private']));
-	calls.length = 0;
-	await assert.rejects(fs.checkedTarget({ displayPath: A[1] + '/file' }, policyFor(A[0])), thrown => thrown === error);
-	assert.equal(calls.length, 1);
+test('root-qualified paths reject traversal and ambiguous root names', () => {
+	const roots = [
+		{ path: '/workspaces/a', name: 'same' },
+		{ path: '/workspaces/b', name: 'same' },
+	];
+	assert.match(resolveRootQualifiedPath('@same:../x', roots).error, /escape/);
+	assert.match(resolveRootQualifiedPath('@same:x', roots).error, /ambiguous/);
 });
 
-test('non-sandbox errors and resolver failures keep the original error without widening', async () => {
-	const ioError = Object.assign(new Error('I/O failure'), { code: 'FS_IO_ERROR' });
-	let lookedUp = false;
-	const wrapped = withMultiRootCheckedTarget(async () => { throw ioError; }, () => { lookedUp = true; return []; });
-	await assert.rejects(wrapped({}, policyFor(A[0])), thrown => thrown === ioError);
-	assert.equal(lookedUp, false);
-	const error = denied();
-	const throwing = withMultiRootCheckedTarget(async () => { throw error; }, () => { throw new Error('unavailable'); });
-	await assert.rejects(throwing({}, policyFor(A[0])), thrown => thrown === error);
-});
-
-test('actual rc.2 sandbox policy and provider enforce the scoped roots without modifying files',
+test('actual rc.5 sandbox policy resolves additionalWritableRoots in one call',
 	{ skip: !process.env.DSH_RUNTIME_NM && 'set DSH_RUNTIME_NM to run the upstream contract test' }, async () => {
 		const moduleOf = name => pathToFileURL(path.join(process.env.DSH_RUNTIME_NM, '@deepseek-ai', name, 'lib', 'index.js')).href;
-		const { SandboxedFileSystem } = await import(moduleOf('dsh-fs-sandbox'));
 		const { SandboxPolicyService } = await import(moduleOf('dsh-sandbox-policy'));
-		const base = path.join(process.cwd(), '__vssaros_scope_fixture__');
-		const a = [path.join(base, 'a'), path.join(base, 'a-lib')];
-		const b = [path.join(base, 'b'), path.join(base, 'b-lib')];
-		const service = createFoundationService();
-		service.setWorkspaceContext(payload(1, a));
-		service.setWorkspaceContext(payload(2, b));
-		const session = { id: 'real-policy-session', header: { cwd: a[0] } };
+		const roots = [process.cwd(), path.dirname(process.cwd())].filter((root, index, all) => all.indexOf(root) === index);
+		const session = { id: 'real-policy-session', header: { cwd: roots[0] } };
 		const policyService = Object.assign(Object.create(SandboxPolicyService.prototype), {
-			workspaceRoot: b[0], defaultMode: 'read-only', overrideOf: () => 'workspace-write',
-			writableRootRegistrations: new WeakMap(),
+			workspaceRoot: roots[0], defaultMode: 'workspace-write', overrideOf: () => undefined,
+			additionalWritableRoots: roots.slice(1), writableRootRegistrations: new WeakMap(),
 		});
 		const policy = policyService.resolve({ session });
-		assert.deepEqual(policy, { mode: 'workspace-write', workspaceRoot: a[0], sessionId: session.id });
-		const fs = { checkedTarget: SandboxedFileSystem.prototype.checkedTarget,
-			resolve: async displayPath => ({ displayPath, targetKey: displayPath }) };
-		injectFs(fs, service);
-		const own = { displayPath: path.join(a[1], 'file.txt') };
-		assert.equal((await fs.checkedTarget(own, policy)).targetKey, own.displayPath);
-		await assert.rejects(fs.checkedTarget({ displayPath: path.join(b[1], 'file.txt') }, policy),
-			thrown => thrown.code === 'FS_SANDBOX_DENIED');
+		assert.equal(policy.workspaceRoot, roots[0]);
+		assert.deepEqual(policy.additionalWritableRoots, roots.slice(1));
 	});

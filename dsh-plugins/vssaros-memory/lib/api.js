@@ -655,7 +655,7 @@ export function installApi(ctx, deps) {
         const sessionId = url.searchParams.get('sessionId')
         const cwd = deps.resolveCwd?.(sessionId)
         // P0（2026-11-10）：运行期根集/作用域，只读；新增字段全部可选 ⇒ 旧客户端零影响。
-        const scope = deps.getWorkspaceScope?.(cwd) ?? null
+        const scope = deps.getWorkspaceScope?.(cwd, sessionId) ?? null
         sendJson(res, 200, {
           files: buildMemoryFiles(deps.config, store, cwd, deps.resolveAgent?.(sessionId), scope),
           cwd: cwd ?? null,
@@ -675,7 +675,7 @@ export function installApi(ctx, deps) {
       if (req.method === 'GET' && path === '/memory-evolve/api/workspace-scope') {
         const sessionId = url.searchParams.get('sessionId')
         const cwd = deps.resolveCwd?.(sessionId)
-        sendJson(res, 200, { scope: deps.getWorkspaceScope?.(cwd) ?? null, cwd: cwd ?? null })
+        sendJson(res, 200, { scope: deps.getWorkspaceScope?.(cwd, sessionId) ?? null, cwd: cwd ?? null })
         return
       }
       if (req.method === 'POST' && path === '/memory-evolve/api/key/scope') {

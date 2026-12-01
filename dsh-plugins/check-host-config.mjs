@@ -491,7 +491,7 @@ for (const target of TARGETS) {
 	push(step('多根 ⇒ 提示绝对路径与同名消歧',
 		String(text.includes('always use its absolute path') && text.includes('disambiguate with the absolute path')), 'true'));
 	// ★ 文案纪律：工具还没接根限定语法 ⇒ 提示词不许提前宣传（否则模型用了会被当成普通路径 ✗）
-	push(step('提示词不宣传尚未接线的 @<root> 语法', String(!text.includes('@<root-name>')), 'true'));
+	push(step('提示词宣传已接线的 @<root> 语法', String(text.includes('@<root-name>:<relative/path>')), 'true'));
 	push(step('cwd 非主根 ⇒ 如实提示',
 		String(F.renderWorkspaceRootsText(F.workspaceContext(), { cwd: 'R:/b' }).includes('not the primary root')), 'true'));
 	push(step('cwd 就是主根 ⇒ 不加多余提示',
@@ -515,8 +515,8 @@ for (const target of TARGETS) {
 	const sessionContext = { agent: { session: { id: 'session-a', header: { cwd: 'R:/a' } } } };
 	const beforeSwitch = captured?.text?.(sessionContext) ?? '';
 	push(step('真实会话 ⇒ 显示所属多根', String(beforeSwitch.includes('R:/a') && beforeSwitch.includes('R:/b')), 'true'));
-	push(step('空装配上下文 ⇒ 不显示全局根', captured?.text?.({}) ?? '', ''));
-	push(step('无归属cwd ⇒ 不显示其他根', captured?.text?.({ agent: { session: { header: { cwd: 'R:/unknown' } } } }) ?? '', ''));
+	push(step('空装配上下文 ⇒ 回落最后窗口根集', String((captured?.text?.({}) ?? '').includes('This workspace has 2 roots.')), 'true'));
+	push(step('无归属cwd ⇒ 不显示其他窗口根', String(!(captured?.text?.({ agent: { session: { id: 'x', header: { cwd: 'R:/unknown' } } } }) ?? '').includes('R:/private')), 'true'));
 	F.setWorkspaceContext({ windowId: 2, workspaceRoot: 'R:/other', relatedRoots: ['R:/other', 'R:/private'] });
 	push(step('另一窗口最后推送 ⇒ 本会话提示不变', captured?.text?.(sessionContext) ?? '', beforeSwitch));
 	F.setWorkspaceContext({
@@ -559,95 +559,35 @@ for (const target of TARGETS) {
 	if (notes.length) { violations++; }
 }
 
-// ─── A5. P0-3 多根写围栏（2026-11-10）─────────────────────────────────────
-//  本机沙箱已降 danger-full-access ⇒ 真机看不出差别 ⇒ 用**官方形状的最小夹具**做 in-process 断言：
-//  原方法只按 policy.workspaceRoot 判 containment（真实实现另有 realpath/8.3 身份回退，
-//  我们刻意不重实现 ⇒ 每个根都仍交给官方 checkedTarget 判 ✓）。
+// ─── A5. 官方 additionalWritableRoots + @root 文件工具 ───────────────────────
+// 写围栏不再逐根重试 checkedTarget：Session 根集经 sandboxPolicy.registerWritableRoot()
+// 注册后，官方 resolve() 一次返回完整清单，文件/进程围栏与 policy 提示词同口径。
 {
 	const notes = [];
 	const push = r => { if (!r.ok) { notes.push(r.note); } };
 	const F = foundationSvc;
 	F.clearWorkspaceContext();
-
-	const DENIED = Object.assign(new Error('original sandbox refusal'), { code: 'FS_SANDBOX_DENIED' });
-	let calls = 0;
-	const seenPolicies = [];
-	const fakeOriginal = async function (target, policy) {
-		calls++;
-		const p = policy ?? this.ctx.sandboxPolicy.resolve();
-		seenPolicies.push(p);
-		if (p.mode === 'danger-full-access') { return { target, checkedWith: 'unfenced' }; }
-		if (p.mode !== 'workspace-write') { throw DENIED; }
-		const root = String(p.workspaceRoot).toLowerCase().replace(/\\/g, '/');
-		const file = String(target.displayPath).toLowerCase().replace(/\\/g, '/');
-		if (!(file === root || file.startsWith(root + '/'))) { throw DENIED; }
-		return { target, checkedWith: p.workspaceRoot };
+	const ROOTS = [
+		{ path: process.cwd(), name: 'primary', isPrimary: true },
+		{ path: process.cwd(), name: 'same-physical-root' },
+	];
+	const registrations = [];
+	let policyDisposer = () => {};
+	const policyCtx = {
+		sandboxPolicy: { registerWritableRoot: (_session, directory) => { registrations.push(directory); return () => {}; } },
+		inject: (_deps, cb) => cb(policyCtx),
+		effect: fn => { policyDisposer = fn(); return policyDisposer; },
 	};
-	const fakeFs = { ctx: { sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: 'R:/a' }) } } };
-	const sessionPolicy = { mode: 'workspace-write', workspaceRoot: 'R:/a', sessionId: 'session-a' };
-	const wrapped = F.withMultiRootCheckedTarget(fakeOriginal, policy => F.workspaceRootsFor({ policy }));
-	const attempt = async (displayPath, policy = sessionPolicy) => {
-		calls = 0;
-		seenPolicies.length = 0;
-		try {
-			const out = await wrapped.call(fakeFs, { displayPath }, policy);
-			return { ok: true, checkedWith: out.checkedWith, calls };
-		} catch (e) {
-			return { ok: false, sameError: e === DENIED, calls };
-		}
-	};
+	push(step('官方沙箱策略接线发起注入', String(F.installSessionWritableRoots(policyCtx, F)), 'true'));
+	const session = { id: 'session-a', header: { cwd: process.cwd() } };
+	const bound = F.bindSessionWorkspaceRoots('session-a', { workspaceId: 'ws-a', workspaceRoots: ROOTS }, session);
+	push(step('Session 根集带稳定版本', String(/^1:[0-9a-f]{16}$/.test(bound?.rootSetVersion ?? '')), 'true'));
+	push(step('重复物理根不重复注册', String(registrations.length === 0), 'true'));
+	push(step('会话读口只认显式绑定', String(F.workspaceRootsForSession('session-a').length === 1 && F.workspaceRootsForSession('unknown').length === 0), 'true'));
+	policyDisposer();
 
-	// ① 单根 / 无上下文 ⇒ 与官方单根行为逐字一致（不放宽、不多调一次）
-	F.setWorkspaceContext({ windowId: 1, workspaceRoot: 'R:/a', relatedRoots: [] });
-	let r = await attempt('R:/a/x.txt');
-	push(step('单根命中 ⇒ 一次调用即放行', String(r.ok && r.calls === 1 && r.checkedWith === 'R:/a'), 'true'));
-	r = await attempt('R:/b/x.txt');
-	push(step('单根 + 根外路径 ⇒ 拒且不额外试根', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-
-	// ② 多根 ⇒ 仅将所属窗口根交给官方 containment，另一窗口不得混入
-	F.setWorkspaceContext({
-		windowId: 1, workspaceRoot: 'R:/a', relatedRoots: ['R:/a', 'R:/b', 'R:/c'], roots: [
-			{ path: 'R:/a', name: 'a', isPrimary: true },
-			{ path: 'R:/b', name: 'b' },
-			{ path: 'R:/c', name: 'c' },
-		],
-	});
-	F.setWorkspaceContext({ windowId: 2, workspaceRoot: 'R:/other', relatedRoots: ['R:/other', 'R:/private'] });
-	r = await attempt('R:/b/src/App.tsx');
-	push(step('第二根命中 ⇒ 放行且记下该根', String(r.ok && r.checkedWith === 'R:/b' && r.calls === 2), 'true'));
-	r = await attempt('R:/c/pkg/x.ts');
-	push(step('第三根命中 ⇒ 放行且记下该根', String(r.ok && r.checkedWith === 'R:/c' && r.calls === 3), 'true'));
-	push(step('逐根重试 ⇒ 保持workspace-write与原sessionId',
-		String(seenPolicies.every(policy => policy.mode === 'workspace-write' && policy.sessionId === 'session-a')), 'true'));
-	r = await attempt('R:/private/x.txt');
-	push(step('其他窗口附加根 ⇒ 不混入本会话授权', String(!r.ok && r.sameError && r.calls === 3
-		&& seenPolicies.every(policy => !['R:/other', 'R:/private'].includes(policy.workspaceRoot))), 'true'));
-	r = await attempt('R:/outside/x.txt');
-	push(step('根外路径 ⇒ 全拒且重抛官方错对象', String(!r.ok && r.sameError && r.calls === 3), 'true'));
-	r = await attempt('R:/b/x.txt', null);
-	push(step('未传policy ⇒ 不借部署fallback扩根', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-	r = await attempt('R:/b/x.txt', { ...sessionPolicy, workspaceRoot: 'R:/unknown' });
-	push(step('policy根无归属 ⇒ 不附加任何窗口根', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-	r = await attempt('R:/b/x.txt', { ...sessionPolicy, workspaceRoot: 'R:/a/nested' });
-	push(step('policy子目录 ⇒ 不提升到父工作区根', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-	F.setWorkspaceContext({ windowId: 3, workspaceRoot: 'R:/a', relatedRoots: ['R:/a', 'R:/secret'] });
-	r = await attempt('R:/b/x.txt');
-	push(step('共享根归属歧义 ⇒ 不追加任一根集', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-	F.setWorkspaceContext({ windowId: 3 });
-
-	// ③ 模式闸门：read-only 绝不放宽；danger-full-access 原方法本就直接放行
-	r = await attempt('R:/b/x.txt', { mode: 'read-only', workspaceRoot: 'R:/a' });
-	push(step('read-only ⇒ 绝不放宽', String(!r.ok && r.calls === 1 && r.sameError), 'true'));
-	r = await attempt('R:/b/x.txt', { mode: 'danger-full-access', workspaceRoot: 'R:/a' });
-	push(step('danger-full-access ⇒ 不额外试根', String(r.ok && r.calls === 1), 'true'));
-
-	// ④ 动态根集：所属窗口切工作区后立刻生效，不是快照
-	F.setWorkspaceContext({ windowId: 1, workspaceRoot: 'R:/a', relatedRoots: [] });
-	r = await attempt('R:/b/x.txt');
-	push(step('切到单根 ⇒ 立刻不再放宽', String(!r.ok && r.calls === 1), 'true'));
-
-	// ⑤ 接线：替换 fs.checkedTarget、卸载恢复原型、服务不可写时 fail-closed
-	const proto = { checkedTarget: fakeOriginal };
+	// @root 文件工具接线：动态解析、拒绝未知根、卸载恢复。
+	const proto = { resolve: async path => ({ displayPath: path }) };
 	const fsInstance = Object.create(proto);
 	let disposer = () => { };
 	const fakeCtx = {
@@ -658,24 +598,24 @@ for (const target of TARGETS) {
 		effect: fn => { disposer = fn(); return disposer; },
 		fs: fsInstance,
 	};
-	push(step('接线发起了注入', String(F.installMultiRootFs(fakeCtx, F)), 'true'));
-	push(step('fs.checkedTarget 被替换', String(typeof fsInstance.checkedTarget === 'function' && fsInstance.checkedTarget !== fakeOriginal), 'true'));
-	F.setWorkspaceContext({ windowId: 1, workspaceRoot: 'R:/a', relatedRoots: ['R:/a', 'R:/b'] });
-	const installedResult = await fsInstance.checkedTarget({ displayPath: 'R:/b/x.txt' }, sessionPolicy);
-	push(step('已安装fs ⇒ 真正按传入会话policy解析附加根', String(installedResult.checkedWith === 'R:/b'), 'true'));
+	push(step('文件工具接线发起了注入', String(F.installRootQualifiedFs(fakeCtx, F)), 'true'));
+	push(step('fs.resolve 被替换', String(fsInstance.resolve !== proto.resolve), 'true'));
+	const installedResult = await fsInstance.resolve('@primary:x.ts', { sessionId: 'session-a' });
+	push(step('@root 路径按会话根集解析', String(installedResult.displayPath.endsWith('x.ts')), 'true'));
+	push(step('未知根名不猜', String(F.resolveRootQualifiedPath('@missing:x.ts', ROOTS)?.error?.includes('unknown')), 'true'));
 	disposer();
-	push(step('卸载后恢复原型方法', String(!Object.prototype.hasOwnProperty.call(fsInstance, 'checkedTarget')), 'true'));
-	push(step('老 Host（没有 inject）⇒ false 且不抛', String(F.installMultiRootFs({}, F)), 'false'));
-	const frozenFs = Object.freeze({ checkedTarget: fakeOriginal });
+	push(step('卸载后恢复原型方法', String(!Object.prototype.hasOwnProperty.call(fsInstance, 'resolve')), 'true'));
+	push(step('老 Host（没有 inject）⇒ false 且不抛', String(F.installRootQualifiedFs({}, F)), 'false'));
+	const frozenFs = Object.freeze({ resolve: proto.resolve });
 	const frozenCtx = {
 		...fakeCtx, fs: frozenFs,
 		effect: fn => { const d = fn(); return d; },
 	};
-	F.installMultiRootFs(frozenCtx, F);
-	push(step('服务属性不可写 ⇒ 回落官方单根', String(frozenFs.checkedTarget === fakeOriginal), 'true'));
+	F.installRootQualifiedFs(frozenCtx, F);
+	push(step('服务属性不可写 ⇒ fail-closed', String(frozenFs.resolve === proto.resolve), 'true'));
 
 	F.clearWorkspaceContext();
-	results.push({ plugin: 'vssaros-foundation', fn: 'withMultiRootCheckedTarget', notes, contract: 'fsMultiRoot' });
+	results.push({ plugin: 'vssaros-foundation', fn: 'installSessionWritableRoots', notes, contract: 'sessionWritableRoots' });
 	if (notes.length) { violations++; }
 }
 

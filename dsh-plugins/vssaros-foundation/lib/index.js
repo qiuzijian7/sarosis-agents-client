@@ -19,13 +19,13 @@ import {
 } from './lock.js';
 import {
 	createWorkspaceContextStore, normalizeWorkspaceContext, sameWorkspaceContext,
-	deriveWorkspaceRoots, rootNameOf, MAX_WORKSPACE_ROOTS, resolveSessionWorkspaceContext,
+	deriveWorkspaceRoots, rootNameOf, rootSetVersionOf, MAX_WORKSPACE_ROOTS, resolveSessionWorkspaceContext,
 } from './workspaceContext.js';
 import {
 	renderWorkspaceRootsText, parseRootQualifiedPath, installWorkspaceRootsPrompt,
 	MAX_WORKSPACE_PROMPT_TEXT, WORKSPACE_ROOTS_SECTION_NAME, WORKSPACE_ROOTS_SECTION_ORDER,
 } from './workspacePrompt.js';
-import { withMultiRootCheckedTarget, installMultiRootFs } from './fsMultiRoot.js';
+import { installRootQualifiedFs, installSessionWritableRoots, rootSetVersion, resolveRootQualifiedPath } from './sessionRoots.js';
 import { installLogBridge } from './logBridge.js';
 
 export const name = 'vssaros-foundation';
@@ -59,13 +59,20 @@ export function createFoundationService() {
 		workspaceRoots: () => deriveWorkspaceRoots(workspaceContext.get()),
 		// Session-aware consumers must use this read contract, not the legacy last-window value.
 		workspaceRootsFor: options => deriveWorkspaceRoots(resolveSessionWorkspaceContext(workspaceContext.getAll(), options)),
+		// Explicit Session root bindings from session.start; resume/fork must rebind.
+		workspaceRootsForSession: sessionId => deriveWorkspaceRoots(workspaceContext.getForSession(sessionId)),
+		bindSessionWorkspaceRoots: (sessionId, input, session) => workspaceContext.bindSession(sessionId, input, session),
+		onDidChangeSessionRoots: workspaceContext.onDidChangeSession,
+		disposeSessionRootGrants: workspaceContext.disposeGrantDisposers,
+		rememberSessionRootDisposers: workspaceContext.rememberGrantDisposers,
 		// 纯函数（探针/守卫直接 import 用来造夹具、比对；不进运行时热路径 ✓）
-		normalizeWorkspaceContext, sameWorkspaceContext, deriveWorkspaceRoots, rootNameOf, MAX_WORKSPACE_ROOTS,
+		normalizeWorkspaceContext, sameWorkspaceContext, deriveWorkspaceRoots, rootNameOf, rootSetVersionOf,
+		MAX_WORKSPACE_ROOTS,
 		// P0-2（2026-11-10）：模型上下文段 / 根限定路径解析（纯函数，工具接入前的公共准备 ✓）
 		renderWorkspaceRootsText, parseRootQualifiedPath, installWorkspaceRootsPrompt,
 		MAX_WORKSPACE_PROMPT_TEXT, WORKSPACE_ROOTS_SECTION_NAME, WORKSPACE_ROOTS_SECTION_ORDER,
-		// P0-3（2026-11-10）：多根写围栏（纯函数 + 接线，守卫用假 ctx 断言 ✓）
-		withMultiRootCheckedTarget, installMultiRootFs,
+		// Official per-Session writable roots + root-qualified file paths.
+		rootSetVersion, resolveRootQualifiedPath, installSessionWritableRoots, installRootQualifiedFs,
 	};
 }
 
@@ -101,9 +108,9 @@ export function apply(ctx) {
 	// ★ 走 `ctx.inject` 子作用域 ⇒ 不改插件级 `inject = []`（foundation 仍是谁都不等的底座）；
 	// ★ systemPrompt 服务缺席 / 老 Host / 离线 fake ctx ⇒ 静默跳过（与"能力不存在"逐字一致 ✓）。
 	installWorkspaceRootsPrompt(ctx, service);
-	// P0-3（2026-11-10）：把 fs 沙箱的写根接到工作区多根。
-	// ★ 同样走子作用域注入 ⇒ 不改 `inject = []`；fs 服务缺席 / 属性不可写 ⇒ 回落官方单根（fail-closed ✓）。
-	// ★ 本机已降 danger-full-access，看不出差别 ⇒ 验收靠 check-host-config.mjs 的 A5 夹具断言。
-	installMultiRootFs(ctx, service);
+	// Register explicit roots in the official sandbox policy; no per-root checkedTarget retries.
+	installSessionWritableRoots(ctx, service);
+	// Resolve @<root-name>:<relative/path> through the Session's bound root set.
+	installRootQualifiedFs(ctx, service);
 }
 
