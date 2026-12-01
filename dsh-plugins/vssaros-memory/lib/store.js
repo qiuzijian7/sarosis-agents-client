@@ -413,6 +413,9 @@ export function isStaleLock(lockPath) {
  * @template T
  */
 export function withLock(dir, fn) {
+	mkdirSync(dir, { recursive: true })
+	dir = realpathSync.native(resolve(dir))
+	if (process.platform === 'win32') dir = dir.toLowerCase()
   if (heldLocks.has(dir)) return fn()
   const lockPath = join(dir, '.memory.lock')
   mkdirSync(dir, { recursive: true })

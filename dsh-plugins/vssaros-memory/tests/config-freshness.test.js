@@ -89,7 +89,7 @@ test('功能验证：Web 面板改 keyProgressiveDisclosure → 新会话快照�
   assert.ok(!after.includes('甲项目的关键约定正文第一行'), 'full body must not leak after switching to summary mode')
   assert.ok(!after.includes('乙项目'), 'cross-project isolation holds in summary mode')
   // 摘要行带 [id]，模型可用 expand 按需加载（仅当前项目的条目）
-  assert.ok(/- \[[0-9a-f]{8}\] 甲项目约定/.test(after), 'summary line carries expand-able id')
+  assert.ok(/- \[[0-9a-f-]{32,36}\] 甲项目约定/.test(after), 'summary line carries expand-able id')
 
   // 4) 持久化：state 文件写入，重启（重新 apply）后依然是 on
   const ctx2 = fakeCtx()

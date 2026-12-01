@@ -51,6 +51,7 @@ const PANEL_KEYS = [
   'keyProgressiveDisclosure',
   'keyFullInjectThreshold',
   'keyFullInjectCharLimit',
+  'memoryInjectionTokenBudget',
 ]
 
 /** 截取 saveConfig 里 `const patch = { ... }` 那一段。 */
@@ -93,7 +94,7 @@ test('RuntimeConfig 接口字段与保存键一致（类型即契约）', () => 
   assert.notEqual(start, -1)
   const end = source.indexOf('\n}', start)
   const body = source.slice(start, end)
-  const fields = [...body.matchAll(/^\s{2}([a-zA-Z]+)\??:/gm)].map((m) => m[1]).sort()
+  const fields = [...body.matchAll(/^\s+([a-zA-Z]+)\??:/gm)].map((m) => m[1]).sort()
   const sent = [...SOURCE_PATCH.matchAll(/([a-zA-Z]+):\s*draft\.\1/g)].map((m) => m[1]).sort()
   assert.deepEqual(sent, fields, 'RuntimeConfig 声明了字段但 saveConfig 没发送（或反之）')
 })

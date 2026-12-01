@@ -55,14 +55,19 @@ const SUGGEST_TARGETS = ['memory', 'user', 'key'] as const
 /** One pending suggestion entry (subset of the queue record). */
 interface SuggestionEntry {
   time: string
+  /** Original 1-based queue position; absent on older servers. */
+  queueIndex?: number
   sessionId?: string | null
   /** 建议产生时的会话工作目录（项目级条目定位用；可能为 null=无 cwd 的老条目）。 */
   cwd?: string | null
   target: string
   content: string
-  reason?: string
+  action?: 'add' | 'replace' | 'remove' | 'archive'
+  reason?: string | null
   /** How many times this fact resurfaced in reviews (deduped queue). */
   hits?: number
+  /** Host event observations are evidence only; they are not approvable facts. */
+  candidateId?: string
 }
 
 /**
@@ -131,6 +136,7 @@ interface RuntimeConfig {
   keyFullInjectThreshold: number
   /** auto 模式下字符数阈值：总字符数 ≤ 此值时全量注入。 */
   keyFullInjectCharLimit: number
+	memoryInjectionTokenBudget: number
   /** 记忆写入看门狗（用户拍板 2026-09-04：默认关——根源是模型指令遵循
    *  能力，强模型不需要；打开后连续 N 轮未写 daily/project 快照会置顶提醒）。 */
   perTurnWriteGuard: boolean
@@ -191,7 +197,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
       // worth confirming — show them first. 每条携带服务端原始队列下标，
       // 操作时回传原始序号（见 SuggestionRow 注释），保证与服务端对齐。
       const sorted = [...s.entries]
-        .map((entry, index) => ({ entry, origIndex: index }))
+        .map((entry, index) => ({ entry, origIndex: (entry.queueIndex ?? index + 1) - 1 }))
         .sort((a, b) => (b.entry.hits ?? 1) - (a.entry.hits ?? 1))
       setEntries(sorted)
       setSkills(sk.entries)
@@ -287,6 +293,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
       syncEnabled: draft.syncEnabled,
       canvasEnabled: draft.canvasEnabled,
       keyProgressiveDisclosure: draft.keyProgressiveDisclosure,
+			memoryInjectionTokenBudget: draft.memoryInjectionTokenBudget,
       keyFullInjectThreshold: draft.keyFullInjectThreshold,
       keyFullInjectCharLimit: draft.keyFullInjectCharLimit,
     }
@@ -313,6 +320,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
    *  待办面板=todo-* 类。展示排序不影响序号——序号取 origIndex，与服务端对齐。 */
   const suggestionRows = (entries ?? [])
     .map((row) => ({ entry: row.entry, index: row.origIndex + 1 }))
+    .filter(({ entry }) => !entry.candidateId)
     .filter(({ entry }) => (feature === 'todo-suggestions')
       ? entry.target.startsWith('todo-')
       : !entry.target.startsWith('todo-'))
@@ -516,7 +524,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                             value={targetPicks[index] ?? entry.target}
                             onChange={(event) => setTargetPicks((prev) => ({ ...prev, [index]: event.target.value }))}
                           >
-                            {SUGGEST_TARGETS.map((target) => (
+                            {(entry.action && entry.action !== 'add' ? [entry.target] : SUGGEST_TARGETS).map((target) => (
                               <option key={target} value={target}>{suggestTargetLabel(t, target)}</option>
                             ))}
                           </select>
@@ -555,7 +563,9 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                       onChange={(event) => setEdits((prev) => ({ ...prev, [index]: event.target.value }))}
                     />
                     <p className="me-item-reason">
-                      {entry.reason !== undefined && entry.reason !== '' ? entry.reason : t('panel.suggestions.editHint')}
+                      {entry.reason?.trim()
+                        ? t('panel.suggestions.reasonLabel') + entry.reason
+                        : t('panel.suggestions.editHint')}
                     </p>
                   </li>
                 ))}
@@ -760,7 +770,7 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                   </span>
                   <select
                     className="me-todo-select"
-                    value={draft.keyProgressiveDisclosure ?? 'off'}
+                    value={draft.keyProgressiveDisclosure ?? 'auto'}
                     onChange={(event) => patchDraft({ keyProgressiveDisclosure: event.target.value })}
                   >
                     <option value="auto">{t('panel.config.keyProgressiveDisclosure.auto')}</option>
@@ -786,6 +796,10 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                     }}
                   />
                 </label>
+				<label className="me-field">
+					<span className="me-field-label">{t('panel.config.memoryInjectionTokenBudget')}</span>
+					<input type="number" className="me-input" min={0} value={draft.memoryInjectionTokenBudget ?? 8192} onChange={event => patchDraft({ memoryInjectionTokenBudget: Math.max(0, Math.floor(Number(event.target.value) || 0)) })} />
+				</label>
                 <label className="me-field">
                   <span className="me-field-label">
                     {t('panel.config.keyFullInjectCharLimit')}

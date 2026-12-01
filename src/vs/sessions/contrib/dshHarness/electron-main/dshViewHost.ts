@@ -31,7 +31,7 @@ import { DSH_VIEW_PARTITION, DSH_VIEW_PARTITION_CHAT_POOL_PREFIX, DSH_VIEW_PARTI
 import { dshDesktopEditingKeys, isDshDesktopMenuAction, type DshDesktopMenuAction } from '../common/dshDesktopMenu.js';
 import { resolveViewUrl } from '../common/dshPluginPage.js';
 import { DshAuthWarmup, sameAuthConnection } from '../common/dshAuthWarmup.js';
-import { unavailablePageUrl } from '../common/dshViewHostUnavailable.js';
+import { hostRestartingPageUrl, shouldReloadHostUnavailableView, unavailablePageUrl } from '../common/dshViewHostUnavailable.js';
 import { isUpdateStandbyAction } from '../common/dshUpdateStandby.js';
 import { IViewLoadRetryState, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
 import { DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
@@ -462,6 +462,8 @@ interface IViewSlot {
 	creditsReplayedAt?: number;
 	/** 连续判定"页面空白"的次数（满 `PAGE_BLANK_STRIKES` 才重载）。 */
 	blankChecks?: number;
+	/** 当前停在 Host 不可用的本地状态页；连接恢复时即使 origin/authUrl 相同也要重载。 */
+	hostUnavailable?: boolean;
 	/** 已因白屏自动重载几次（上限 `PAGE_MAX_BLANK_RELOADS`，防循环）。 */
 	blankReloads?: number;
 	/**
@@ -553,6 +555,7 @@ const OFFSCREEN = { x: -10000, y: -10000, width: 1024, height: 768 };
  * "Attempted to register a second handler" ⇒ 用模块级标志只注册一次。
  */
 const PICK_FOLDER_CHANNEL = 'vssaros:dsh:pick-folder';
+const PICK_PROJECT_FOLDERS_CHANNEL = 'vssaros:dsh:pick-project-folders';
 let pickFolderChannelReady = false;
 function ensurePickFolderChannel(logService: ILogService): void {
 	if (pickFolderChannelReady) { return; }
@@ -570,6 +573,21 @@ function ensurePickFolderChannel(logService: ILogService): void {
 			} catch (e) {
 				logService.warn('[dshHarness] pickFolder 打开对话框失败', e);
 				return '';
+			}
+		});
+		ipcMain.handle(PICK_PROJECT_FOLDERS_CHANNEL, async (event: IpcMainInvokeEvent) => {
+			const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+			const opts = {
+				title: '选择源文件夹',
+				buttonLabel: '添加',
+				properties: ['openDirectory', 'multiSelections', 'createDirectory'] as Array<'openDirectory' | 'multiSelections' | 'createDirectory'>,
+			};
+			try {
+				const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+				return r.canceled ? [] : r.filePaths;
+			} catch (e) {
+				logService.warn('[dshHarness] pickProjectFolders 打开对话框失败', e);
+				return [];
 			}
 		});
 	} catch (e) {
@@ -646,7 +664,55 @@ export class DshViewHost extends Disposable {
 	private _lastHostOrigin: string | undefined;
 	private _desktopUpdate: IDesktopUpdateSnapshot | undefined;
 	private _appUpdateSuspended = false;
+	/** 用户主动「重启 Harness」期间：断线出口显示"正在重启"状态页，而不是纯白 about:blank。 */
+	private _hostRestarting = false;
+	/** 重启后 Host 启动失败：把原因留在本地状态页，别一直显示"正在重启"。 */
+	private _hostRestartError: string | undefined;
 	private _upgradeSeq = 0;
+
+	/**
+	 * 桌面 caption「重启 Harness」等**预期会恢复**的停机入口。
+	 * 必须在 supervisor 进入 stopping 之前调用，否则通用断线分支已经把页面清成 about:blank。
+	 */
+	beginHostRestart(): void {
+		this._hostRestarting = true;
+		this._hostRestartError = undefined;
+		for (const slot of this._views.values()) {
+			this._showHostUnavailable(slot);
+		}
+	}
+
+	/** 后台服务重启失败（supervisor 报 `state:'error'`）：展示原因，并允许下次点击重试。 */
+	showHostRestartError(message: string): void {
+		if (!this._hostRestarting || this._connection) {
+			return;   // 普通运行中意外退出由既有重启/占位链路处理，不把整屏换成失败页
+		}
+		this._hostRestartError = String(message ?? '').trim().slice(0, 240);
+		for (const slot of this._views.values()) {
+			this._showHostUnavailable(slot);
+		}
+	}
+
+	/** 重启请求在停 Host 之前就失败：撤掉状态页，连接还在则回到 Host 页面。 */
+	cancelHostRestart(): void {
+		if (!this._hostRestarting) {
+			return;
+		}
+		this._hostRestarting = false;
+		this._hostRestartError = undefined;
+		for (const slot of this._views.values()) {
+			if (!slot.hostUnavailable) {
+				continue;
+			}
+			slot.hostUnavailable = false;
+			slot.retry = resetViewLoadRetry();
+			if (this._connection) {
+				void this._load(slot);
+			} else {
+				this._showHostUnavailable(slot);
+			}
+		}
+	}
 
 	/** 当前页面归属的 Host：正常取连接，安装停机期间取最后一次连接。 */
 	private _pageOrigin(): string | undefined {
@@ -904,18 +970,23 @@ export class DshViewHost extends Disposable {
 		if (connection) {
 			this._lastHostOrigin = connection.origin;
 			this._appUpdateSuspended = false;
+			this._hostRestarting = false;
+			this._hostRestartError = undefined;
 			this._authTimer = setInterval(() => void this._refreshAuth(), AUTH_REFRESH_INTERVAL_MS);
 			(this._authTimer as { unref?: () => void } | undefined)?.unref?.();
 			// P0-3：即使早 auth 事件没赶上，也在 setConnection 时先发起交换，_load 复用 in-flight。
 			this.prefetchAuth(connection);
 		}
-		if (!changed) {
+		// 停在不可用状态页的视图不能因 origin/authUrl 恰好相同而漏掉这次恢复。
+		const reloadUnavailable = [...this._views.values()].some(slot => slot.hostUnavailable);
+		if (!shouldReloadHostUnavailableView(changed, reloadUnavailable)) {
 			return;
 		}
 		for (const slot of this._views.values()) {
 			// 换代已使旧认证证明失效；复用新连接的预热，只有真正的 401/白屏才强制交换。
 			slot.retry = resetViewLoadRetry();
 			if (connection) {
+				slot.hostUnavailable = false;
 				void this._load(slot);
 			} else {
 				this._showHostUnavailable(slot);
@@ -1866,9 +1937,22 @@ export class DshViewHost extends Disposable {
 			this._logService.info(`[dshHarness] view ${slot.id} 保留当前页面：更新后台安装（卡片状态${pushed ? '已推送' : '不可推送，页面非 Host 页'}）`);
 			return;
 		}
+		if (this._hostRestarting) {
+			// ★ 2026-12-01（安装版 exe 点「重启 Harness」后白屏）：这里原来是 about:blank。
+			//   Host 冷启动 13.7~16.4s，期间启动面板早已移除、原生视图盖住 DOM ⇒ 整片纯白。
+			//   换成本地带说明与进度的状态页；Host 回来后由 setConnection 自动重载。
+			slot.blankChecks = 0;
+			slot.hostUnavailable = true;
+			this._logService.info(`[dshHarness] view ${slot.id} → 本地重启状态页：Harness 正在重启`);
+			void wc.loadURL(hostRestartingPageUrl({ error: this._hostRestartError })).catch(e => {
+				this._logService.warn(`[dshHarness] view ${slot.id} 重启状态页加载失败：${String((e as Error)?.message ?? e)}`);
+			});
+			return;
+		}
 		if (!slot.pageSurface) {
 			this._logService.info(`[dshHarness] view ${slot.id} → about:blank：Host 连接已消失（该视图不使用占位页）`);
 			void wc.loadURL('about:blank').catch(() => undefined);
+			slot.hostUnavailable = true;
 			return;
 		}
 		this._logService.info(
@@ -1880,6 +1964,7 @@ export class DshViewHost extends Disposable {
 			this._logService.warn(`[dshHarness] view ${slot.id} 占位页加载失败：${String((e as Error)?.message ?? e)}`);
 			if (!wc.isDestroyed()) { void wc.loadURL('about:blank').catch(() => undefined); }
 		});
+		slot.hostUnavailable = true;
 	}
 
 	private async _load(slot: IViewSlot): Promise<void> {
@@ -2213,7 +2298,7 @@ export class DshViewHost extends Disposable {
 			return;
 		}
 		// 隐藏的视图不体检（后台页不占资源、也不该被重载打断）；恢复可见时计数从头开始。
-		if (!slot.visible || !this._connection) {
+		if (!slot.visible || !this._connection || this._hostRestarting) {
 			slot.blankChecks = 0;
 			return;
 		}

@@ -719,6 +719,7 @@ export const REVIEW_CMD_DICT = {
   'reviewcmd.writtenMemory': ['✓ #{n} [{target}] 已写入记忆', '✓ #{n} [{target}] written into memory'],
   'reviewcmd.writtenTodo': ['✓ #{n} [{target}] 已写入待办', '✓ #{n} [{target}] written into todos'],
   'reviewcmd.existsSkip': ['- #{n} [{target}] 已存在，跳过', '- #{n} [{target}] already exists; skipped'],
+  'reviewcmd.evidenceOnly': ['✗ #{n} 仅为事件证据，不能作为记忆建议处理', '✗ #{n} is event evidence and cannot be processed as a memory suggestion'],
   'reviewcmd.failed': ['✗ #{n} [{target}] {detail}', '✗ #{n} [{target}] {detail}'],
   'reviewcmd.remaining': ['剩余待确认：{count} 条', '{count} suggestion(s) pending confirmation'],
   'reviewcmd.emptyQueue': ['没有待确认的记忆建议。', 'No memory suggestions are pending confirmation.'],

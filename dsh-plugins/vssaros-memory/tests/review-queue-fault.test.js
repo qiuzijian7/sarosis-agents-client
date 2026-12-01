@@ -54,6 +54,19 @@ test('enqueueSuggestion：同义重复只累加 hits，不新增条目', () => w
   assert.equal(rows[0].reason, '第二次')
 }))
 
+test('valid suggestions never deduplicate into legacy host evidence', () => withQueue(({ dir, queue }) => {
+  const agent = { id: 'session', session: { header: { cwd: dir } } }
+  const legacy = { target: 'key', content: 'Memory transaction committed: build uses pnpm',
+    candidateId: 'host-event', cwd: dir, hits: 1, reason: 'task-completed' }
+  queue.append(legacy)
+  const first = enqueueSuggestion(queue, 'key', 'build uses pnpm', 'Confirmed convention', agent)
+  const repeated = enqueueSuggestion(queue, 'key', 'build uses pnpm', 'Confirmed again', agent)
+  const rows = queue.read()
+  assert.deepEqual({ queued: [first.queued, repeated.queued], legacy: rows[0], facts: rows.slice(1).map(row => ({
+    content: row.content, hits: row.hits, candidateId: row.candidateId,
+  })) }, { queued: [1, 1], legacy, facts: [{ content: 'build uses pnpm', hits: 2, candidateId: undefined }] })
+}))
+
 for (const missingCwd of [false, true]) {
   test(`enqueueSuggestion：KEY ${missingCwd ? '缺失 cwd 与有 cwd' : '不同项目'}的相同文本不能合并`, () => withQueue(({ dir, queue }) => {
     const cwdA = missingCwd ? null : join(dir, 'project-a')

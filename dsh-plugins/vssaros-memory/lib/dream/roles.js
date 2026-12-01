@@ -14,6 +14,8 @@
  */
 import { readFile as fsReadFile } from 'node:fs/promises'
 import { normalizeProposals } from './proposal.js'
+import { tokenUpperBound } from '../retrieval.js'
+import { createHash } from 'node:crypto'
 
 const OPS = 'add / replace / archive / summarize / flag_conflict / link'
 
@@ -101,9 +103,13 @@ export async function callModelOnce(options = {}) {
     return { ok: false, reason: 'llm 服务未就绪（缺少 stream）' }
   }
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new Error('dream-call-timeout')) }, timeoutMs)
+  })
   let text = ''
   try {
+    return await Promise.race([timeout, (async () => {
     const stream = llm.stream({
       provider, model, system, maxTokens, signal: controller.signal,
       messages: [{
@@ -113,10 +119,13 @@ export async function callModelOnce(options = {}) {
       }],
     })
     for await (const chunk of stream) {
+      if (controller.signal.aborted) throw new Error('dream-call-timeout')
       if (chunk?.type === 'text-delta') text += String(chunk.text ?? '')
       else if (chunk?.type === 'error') throw new Error(String(chunk.message ?? 'llm error'))
+      if (tokenUpperBound(text) > maxTokens * 8) { controller.abort(); throw new Error('dream-response-budget-exceeded') }
     }
     return { ok: true, text }
+    })()])
   } catch (error) {
     return { ok: false, reason: String(error?.message ?? error) }
   } finally {
@@ -143,9 +152,12 @@ export function makeAnalyzer({ callModel, readFile = fsReadFile, system = ANALYZ
     })
     if (!reply?.ok) throw new Error(`analyzer 调用失败：${reply?.reason ?? '未知'}`)
     const parsed = extractJson(reply.text)
-    const { accepted, rejected } = acceptProposals(parsed?.proposals, file.name)
+    if (!parsed || !Array.isArray(parsed.proposals)) throw new Error('analyzer invalid JSON')
+    const { accepted, rejected } = acceptProposals(parsed.proposals, file.name)
+    for (const proposal of accepted) proposal.evidence = { ...(typeof proposal.evidence === 'object' ? proposal.evidence : {}), file: file.name }
     return {
       file: file.name, path: file.path, chars: String(body).length,
+      sourceExcerpt: String(body).slice(0, 1600),
       proposals: accepted, rejected, summary: String(parsed?.summary ?? ''),
     }
   }
@@ -162,7 +174,8 @@ export function makeOrganizer({ callModel, system = ORGANIZER_SYSTEM } = {}) {
       prompt: `${WORK_REQUEST}\n\n=== ANALYZER RESULTS ===\n${JSON.stringify(digested)}\n=== END ===`,
     })
     if (!reply?.ok) throw new Error(`organizer 调用失败：${reply?.reason ?? '未知'}`)
-    const parsed = extractJson(reply.text) ?? {}
+    const parsed = extractJson(reply.text)
+    if (!parsed || !Array.isArray(parsed.proposals)) throw new Error('organizer invalid JSON')
     const { accepted } = acceptProposals(parsed.proposals, 'organizer')
     return {
       proposals: accepted,
@@ -200,17 +213,22 @@ export function createLlmRoles(options = {}) {
   const {
     llm, provider = undefined, model = undefined, refuterModel = null,
     maxTokens = 4096, timeoutMs = 90_000, readFile = fsReadFile,
+    budget = { maxTokens: 250000, maxTurns: 100 },
   } = options
   if (!llm || typeof llm.stream !== 'function') return null
-  const callModel = ({ system, prompt }) => callModelOnce({
-    llm, provider, model, system, prompt, maxTokens, timeoutMs,
-  })
+  let reservedTokens = 0
+  let calls = 0
+  const invoke = ({ system, prompt }, selectedModel = model) => {
+    const cost = tokenUpperBound(system) + tokenUpperBound(prompt) + maxTokens * 8 + 512
+    if (reservedTokens + cost > budget.maxTokens || calls + 1 > budget.maxTurns) return Promise.resolve({ ok: false, reason: 'dream-total-budget-exceeded' })
+    reservedTokens += cost; calls++
+    return callModelOnce({ llm, provider, model: selectedModel, system, prompt, maxTokens, timeoutMs })
+  }
+  const callModel = options => invoke(options)
   // 官方经验：analyzer / organizer 用会话模型，refuter 可单独指定小模型，
   // 独立上下文 + 更便宜的复核。没配就与其余角色共用，不擅自换模型。
   const refuterCall = refuterModel
-    ? ({ system, prompt }) => callModelOnce({
-      llm, provider, model: refuterModel, system, prompt, maxTokens, timeoutMs,
-    })
+    ? options => invoke(options, refuterModel)
     : callModel
   return {
     analyze: makeAnalyzer({ callModel, readFile }),
@@ -221,5 +239,7 @@ export function createLlmRoles(options = {}) {
       organizer: model || 'inherit',
       refuter: refuterModel || model || 'inherit',
     },
+    promptVersion: createHash('sha256').update([ANALYZER_SYSTEM, ORGANIZER_SYSTEM, REFUTER_SYSTEM, maxTokens, provider, model, refuterModel].join('\n')).digest('hex'),
+    usage: () => ({ reservedTokens, calls }),
   }
 }

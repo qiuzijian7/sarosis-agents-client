@@ -19,7 +19,7 @@
 import assert from 'assert';
 import { existsSync, readFileSync } from 'fs';
 import { join } from '../../../../../base/common/path.js';
-import { unavailablePageHtml, unavailablePageUrl } from '../../common/dshViewHostUnavailable.js';
+import { hostRestartingPageHtml, hostRestartingPageUrl, shouldReloadHostUnavailableView, unavailablePageHtml, unavailablePageUrl } from '../../common/dshViewHostUnavailable.js';
 
 suite('dshHarness / Host 未运行占位页', () => {
 
@@ -34,6 +34,9 @@ suite('dshHarness / Host 未运行占位页', () => {
 	test('标题可覆盖；空白标题回落默认（不出现空 h1）', () => {
 		assert.ok(unavailablePageHtml({ title: '记忆库暂时不可用' }).includes('<h1>记忆库暂时不可用</h1>'));
 		assert.ok(unavailablePageHtml({ title: '   ' }).includes('<h1>页面暂时不可用</h1>'));
+		const html = unavailablePageHtml({ title: '</h1><script>alert(1)</script>' });
+		assert.ok(!html.includes('<script>'), '自定义标题也必须 HTML 转义（title 与 h1 两处）');
+		assert.ok(html.includes('&lt;/h1&gt;&lt;script&gt;'), '转义后的标题要仍然可读');
 	});
 
 	test('★ 路由必须 HTML 转义（不拼未转义的外部字符串）', () => {
@@ -49,6 +52,37 @@ suite('dshHarness / Host 未运行占位页', () => {
 		const encoded = url.slice(prefix.length);
 		assert.ok(!encoded.includes('<'), 'HTML 必须整段编码（否则 #/& 会被当成 URL 结构）');
 		assert.strictEqual(decodeURIComponent(encoded), unavailablePageHtml({ route: '/x/memory/' }));
+	});
+
+	suite('Harness 重启状态页（2026-12-01 安装版白屏）', () => {
+		test('不依赖 Host：data: 页面自带说明/自动恢复/日志入口与稳定 DOM 标记', () => {
+			const html = hostRestartingPageHtml();
+			assert.ok(html.includes('Harness 正在重启'), '必须说明正在重启，而不是留一片纯白');
+			assert.ok(html.includes('自动重新加载'), '必须说明 Host 回来后会自动恢复');
+			assert.ok(html.includes('IDE 查看日志'), '长时间不动要给出查看日志的入口');
+			assert.ok(html.includes('data-vssaros-host-restarting="1"'), '页面要有可断言的本地状态标记');
+			const url = hostRestartingPageUrl();
+			const prefix = 'data:text/html;charset=utf-8,';
+			assert.ok(url.startsWith(prefix), '必须是零外部资源的 data: URL');
+			assert.strictEqual(decodeURIComponent(url.slice(prefix.length)), html);
+		});
+
+		test('启动失败要显示原因，且外部文本必须 HTML 转义', () => {
+			const html = hostRestartingPageHtml({ error: '</code><script>alert(1)</script> port busy' });
+			assert.ok(html.includes('Harness 重启失败'), '失败时不能继续显示"正在重启"');
+			assert.ok(!html.includes('<script>'), '错误文本不得原样注入 HTML');
+			assert.ok(html.includes('&lt;script&gt;'), '错误文本必须转义');
+			assert.ok(html.includes('port busy'), '要保留可读的原因');
+			const long = hostRestartingPageHtml({ error: 'x'.repeat(1000) });
+			assert.ok(!long.includes('x'.repeat(241)), '错误文本必须限长，避免 data: URL 膨胀');
+		});
+
+		test('★ 连接恢复：origin/authUrl 恰好相同但视图停在状态页时仍要重载', () => {
+			assert.strictEqual(shouldReloadHostUnavailableView(true, false), true, '普通换代照旧重载');
+			assert.strictEqual(shouldReloadHostUnavailableView(false, true), true, '停在状态页不能因 !changed 早退而永久卡住');
+			assert.strictEqual(shouldReloadHostUnavailableView(false, false), false, '正常同连接不触发无意义重载');
+			assert.strictEqual(shouldReloadHostUnavailableView(false, undefined), false, '旧槽位无标记时保持原行为');
+		});
 	});
 
 	suite('dshViewHost 接线', () => {
@@ -83,6 +117,24 @@ suite('dshHarness / Host 未运行占位页', () => {
 				!/else if \(!slot\.view\.webContents\.isDestroyed\(\)\) \{[\s\S]{0,240}about:blank/.test(source),
 				'setConnection 的断线分支应调用 _showHostUnavailable',
 			);
+		});
+
+		test('★ 接线守卫：重启停机切状态页，通道与状态页入口都必须接上', () => {
+			assert.ok(source.length > 0, `读不到 ${REL}（cwd=${process.cwd()}）——守卫不能空跑`);
+			assert.match(source, /if \(this\._hostRestarting\)/, '断线出口必须有重启状态页分支');
+			assert.match(source, /hostRestartingPageUrl\(\{ error: this\._hostRestartError \}\)/, '重启失败原因必须进状态页');
+			assert.match(source, /shouldReloadHostUnavailableView\(changed, reloadUnavailable\)/, '连接恢复不能漏掉停在状态页的视图');
+			const channel = (() => {
+				const abs = join(REPO, 'src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts');
+				return existsSync(abs) ? readFileSync(abs, 'utf8') : '';
+			})();
+			assert.ok(channel.length > 0, '读不到 dshHarnessChannel.ts——守卫不能空跑');
+			assert.match(channel, /case 'restart':[\s\S]{0,500}this\._views\.beginHostRestart\(\)/, 'caption 重启命令必须在 stop 前切状态页');
+			assert.match(channel, /case DshHarnessChannelCommand\.BeginHostRestart:[\s\S]{0,160}this\._views\.beginHostRestart\(\)/, 'IDE 侧重启通道必须接上');
+			assert.match(channel, /status\.state === 'error' && status\.error[\s\S]{0,200}showHostRestartError/, '重启失败原因必须回传给视图');
+			assert.match(channel, /catch \(error\) \{[\s\S]{0,160}this\._views\.cancelHostRestart\(\)/, '重启请求异常时不能把状态页永久留在屏幕上');
+			assert.match(source, /cancelHostRestart\(\): void/, 'viewHost 必须有撤销重启状态的出口');
+			assert.match(source, /!this\._connection \|\| this\._hostRestarting/, '停机期间不许让白屏看门狗抢先重载状态页');
 		});
 	});
 });

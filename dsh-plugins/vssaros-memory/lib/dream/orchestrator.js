@@ -10,14 +10,15 @@
  *
  * @module vssaros-memory/dream/orchestrator
  */
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile, readFile, rename } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { beginRun, finishRun } from './state.js'
 import { conservationCheck, normalizeProposals } from './proposal.js'
 import { DEFAULT_CONCURRENCY, mapWithConcurrency } from './concurrency.js'
 import { estimateRunCost, evaluateRun } from './eval.js'
 
-const DEFAULT_BUDGET = { maxTokens: Infinity, maxTurns: Infinity }
+const DEFAULT_BUDGET = { maxTokens: 250000, maxTurns: 100 }
 
 function defaultEstimate(files) {
   return estimateRunCost(files)
@@ -95,7 +96,11 @@ export async function runDream(options = {}) {
     analyze,
     organize,
     refute,
+    retries = 2,
     models = { analyzer: 'injected', organizer: 'injected', refuter: 'injected' },
+    usage,
+    bindProposal,
+    promptVersion = 'memory-dream-v2',
     now = () => new Date().toISOString(),
   } = options
   const at = now()
@@ -112,6 +117,7 @@ export async function runDream(options = {}) {
   const runDir = join(outDir, 'runs', runId)
 
   const finalize = async (proposals) => {
+    if (usage) manifest.budget.usage = usage()
     let artifactsWritten = false
     try {
       await writeRunArtifacts(runDir, {
@@ -124,6 +130,7 @@ export async function runDream(options = {}) {
         ok: artifactsWritten && manifest.ok,
         at: now(), runId,
         reason: artifactsWritten ? manifest.reason : 'artifact-write-failed',
+        sessions: files.map(file => file.sourceContext).filter(Boolean),
       })
     }
     return { ok: manifest.ok, reason: manifest.reason, manifest, proposals, runId, outDir: runDir }
@@ -154,10 +161,33 @@ export async function runDream(options = {}) {
   // ② 分组 → 每份一个 analyzer；组内并行但有上限，一组做完再下一组。
   const results = []
   const failures = []
+  const checkpointDir = join(outDir, 'checkpoints')
+  try { await mkdir(checkpointDir, { recursive: true }) } catch (error) {
+    finishRun(stateFile, { ok: false, at: now(), runId, reason: 'artifact-write-failed' })
+    throw error
+  }
+  let attempts = 0
+  const retry = async work => {
+    for (let attempt = 0; ; attempt++) {
+      if (++attempts > (budget.maxTurns ?? 100)) throw new Error('budget-exceeded')
+      try { return await work() } catch (error) { if (attempt >= Math.min(3, retries)) throw error }
+    }
+  }
   for (const group of groupsOf(files, groupSize)) {
     const settled = await mapWithConcurrency(group, concurrency, async (file) => {
       try {
-        const result = await analyze(file)
+        const contentDigest = file.sourceContext?.digest ?? (file.path ? createHash('sha256').update(await readFile(file.path)).digest('hex') : file.size)
+        const identity = createHash('sha256').update(JSON.stringify([promptVersion, file.name, contentDigest, models.analyzer, file.sourceContext])).digest('hex')
+        const checkpointFile = join(checkpointDir, identity + '.json')
+        let result
+        try { result = JSON.parse(await readFile(checkpointFile, 'utf8')).result } catch { /* analyze missing checkpoint */ }
+        if (!result) {
+          result = await retry(() => analyze(file))
+          const temp = checkpointFile + '.' + process.pid + '.tmp'
+          await writeFile(temp, JSON.stringify({ result }), 'utf8')
+          await rename(temp, checkpointFile)
+        }
+        result = { ...result, file: file.name, sourceContext: file.sourceContext }
         return { ok: true, input: file.name ?? String(file.path ?? ''), result }
       } catch (error) {
         return { ok: false, input: file.name ?? String(file.path ?? ''), reason: String(error?.message ?? error) }
@@ -177,7 +207,7 @@ export async function runDream(options = {}) {
   // ③ organizer 只跑一次。
   let organized
   try {
-    organized = await organize(results)
+    organized = await retry(() => organize(results))
   } catch (error) {
     return await fail('organizer-failed', { failures: [{ input: 'organizer', reason: String(error?.message ?? error) }] })
   }
@@ -190,7 +220,7 @@ export async function runDream(options = {}) {
   // ④ 对抗 refuter：缺席 / 抛错 / 判定解析不出 ⇒ 零写入（cookbook-brain 规则）。
   let verdicts = null
   try {
-    const verdict = await refute(accepted)
+    const verdict = await retry(async () => { const value = await refute(accepted); if (!value) throw new Error('refuter-absent'); return value })
     verdicts = verdict?.verdicts ?? null
   } catch {
     verdicts = null
@@ -199,9 +229,31 @@ export async function runDream(options = {}) {
       verdicts.some((v) => typeof v?.keep !== 'boolean')) {
     return await fail('refuter-absent')
   }
-  const kept = accepted.filter((_, i) => verdicts[i].keep)
+  let kept = accepted.filter((_, i) => verdicts[i].keep).map(proposal => {
+    const source = results.find(result => result.file === proposal.evidence?.file || result.file === String(proposal.evidence ?? ''))
+    return { ...proposal, sourceContext: source?.sourceContext ? { ...source.sourceContext, excerpt: source.sourceExcerpt ?? '' } : null }
+  }).filter(proposal => {
+    if (files.some(file => file.sourceContext) && !proposal.sourceContext) {
+      manifest.rejected.push({ proposal, reason: 'unbound-source' }); return false
+    }
+    if (['key', 'project', 'bot'].includes(proposal.target) && !proposal.sourceContext?.cwd) {
+      manifest.rejected.push({ proposal, reason: 'missing-source-project' }); return false
+    }
+    return true
+  })
 
   // ⑤ 事实守恒：一条都不许丢。
+  if (bindProposal) {
+    try {
+      kept = kept.map(proposal => {
+        const bound = bindProposal(proposal)
+        if (!bound) manifest.rejected.push({ proposal, reason: 'source-entry-not-unique' })
+        return bound
+      }).filter(Boolean)
+    } catch (error) {
+      return await fail('source-binding-failed', { failures: [{ input: 'source-binding', reason: String(error?.message ?? error) }] })
+    }
+  }
   const conservation = conservationCheck(organized?.factsBefore, organized?.factsAfter)
   if (!conservation.ok) {
     return await fail('conservation-failed', { missing: conservation.missing })
@@ -211,10 +263,12 @@ export async function runDream(options = {}) {
   manifest.applied = 0
   manifest.ok = true
   manifest.reason = null
+  manifest.budget.attempts = attempts
   manifest.quality = evaluateRun({
     manifest,
     factsBefore: organized?.factsBefore,
     factsAfter: organized?.factsAfter,
   })
-  return await finalize(kept)
+  const final = await finalize(kept)
+  return final
 }

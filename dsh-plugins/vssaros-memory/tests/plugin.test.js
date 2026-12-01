@@ -392,7 +392,7 @@ test('memory tool end-to-end add/list/replace/remove', async () => {
 test('memory tool archive + archived list round-trip', async () => {
   const dir = tempDir()
   const ctx = fakeCtx()
-  apply(ctx, { memoryDir: dir })
+  apply(ctx, { memoryDir: dir, keyWriteMode: 'direct' })
   const tool = ctx.state.tools.find((t) => t.name === 'memory')
   const execCwd = (cwd) => ({ agent: { session: { header: { cwd } } }, callId: 'c1', signal: new AbortController().signal })
 

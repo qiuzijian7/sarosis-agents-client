@@ -120,11 +120,18 @@ export function buildMemoryFiles(config, store, cwd, sessionAgent, scope) {
     if (!existsSync(row.path)) return out
     let text
     try {
-      text = readFileSync(row.path, 'utf8')
+		if (typeof store.snapshotOf === 'function' && ['memory', 'user', 'key', 'project', 'daily', 'bot'].includes(row.key)) {
+			const snapshot = store.snapshotOf(row.key, row.key === 'bot' ? sessionAgent : projectAgent)
+			text = snapshot.text
+			out.records = snapshot.records
+		} else text = readFileSync(row.path, 'utf8')
     } catch {
       return out // unreadable file → treat as empty, keep the row visible
     }
     out.exists = true
+	if (!out.records && typeof store.recordsOf === 'function' && ['memory', 'user', 'key', 'project', 'daily', 'bot'].includes(row.key)) {
+		out.records = store.recordsOf(row.key, row.key === 'bot' ? sessionAgent : projectAgent)
+	}
     // 全量下发：前端美观视图按条目分页渲染（见 MemoryTabView），
     // raw 视图直接渲染长文本（现代浏览器可承受数 MB 文本节点）。
     // 展示剥离：条目身份证 [id:…]（跨设备合并锚点）是内部机制，Tab 显示

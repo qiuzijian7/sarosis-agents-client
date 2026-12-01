@@ -121,6 +121,75 @@ test('api approve/reject/approve-all/reject-all', async () => {
   }
 })
 
+test('suggestions API filters evidence and preserves original indices for edited approval', async () => {
+  const api = await bootApi()
+  try {
+    const legacy = { target: 'key', content: 'hostStartedAt=...', candidateId: 'host-event', cwd: api.dir }
+    api.queue.append(legacy)
+    api.queue.append({ target: 'user', content: 'User fact', hits: 1 })
+    api.queue.append({ target: 'todo-work', content: 'Task fact', hits: 5 })
+    const badge = await api.request('GET', '/memory-evolve/api/badge')
+    const list = await api.request('GET', '/memory-evolve/api/suggestions')
+    assert.deepEqual({ count: badge.data.count, memory: badge.data.suggestions, todo: badge.data.todoSuggestions,
+      rows: list.data.entries.map(row => [row.queueIndex, row.content]) },
+    { count: 2, memory: 1, todo: 1, rows: [[2, 'User fact'], [3, 'Task fact']] })
+    const approved = await api.request('POST', '/memory-evolve/api/suggestions/approve', {
+      indices: [list.data.entries[0].queueIndex], contents: ['Edited fact'], targets: { '2': 'memory' },
+    })
+    assert.deepEqual({ status: approved.status, remaining: approved.data.remaining,
+      user: api.store.entriesOf('user'), memory: api.store.entriesOf('memory').map(row => row.replace(/^\[[^\]]+\] /, '')),
+      queue: api.queue.read() },
+    { status: 200, remaining: 1, user: [], memory: ['Edited fact'], queue: [legacy, { target: 'todo-work', content: 'Task fact', hits: 5 }] })
+  } finally {
+    await api.close()
+    rmSync(api.dir, { recursive: true, force: true })
+  }
+})
+
+test('direct suggestion API operations cannot process legacy evidence', async () => {
+  const api = await bootApi()
+  try {
+    const legacy = { target: 'key', content: 'Found 111 matches', candidateId: 'host-event', cwd: api.dir }
+    api.queue.append(legacy)
+    for (const op of ['approve', 'archive', 'reject']) {
+      const result = await api.request('POST', `/memory-evolve/api/suggestions/${op}`, {
+        indices: [1], ...(op === 'approve' ? { contents: ['Edited evidence'], targets: { '1': 'memory' } } : {}),
+      })
+      assert.deepEqual({ status: result.status, remaining: result.data.remaining, queue: api.queue.read(),
+        key: api.store.entriesOf('key', { session: { header: { cwd: api.dir } } }),
+        memory: api.store.entriesOf('memory'), archive: api.archive.entriesOf('key', api.dir) },
+      { status: 200, remaining: 0, queue: [legacy], key: [], memory: [], archive: [] })
+    }
+  } finally {
+    await api.close()
+    rmSync(api.dir, { recursive: true, force: true })
+  }
+})
+
+for (const op of ['approve-all', 'reject-all']) {
+  test(`API ${op} handles facts and todos while retaining legacy evidence`, async () => {
+    const api = await bootApi()
+    try {
+      const legacy = { target: 'key', content: 'Memory transaction committed', candidateId: 'host-event', cwd: api.dir }
+      api.queue.append(legacy)
+      api.queue.append({ target: 'memory', content: 'Durable fact' })
+      api.queue.append({ target: 'todo-work', content: 'Valid task' })
+      const result = await api.request('POST', `/memory-evolve/api/suggestions/${op}`)
+      const repeated = await api.request('POST', `/memory-evolve/api/suggestions/${op}`)
+      const list = await api.request('GET', '/memory-evolve/api/suggestions')
+      const badge = await api.request('GET', '/memory-evolve/api/badge')
+      assert.deepEqual({ status: result.status, remaining: result.data.remaining, repeated: repeated.data.remaining,
+        queue: api.queue.read(), list: list.data.entries, badge: badge.data.count,
+        memory: api.store.entriesOf('memory').map(row => row.replace(/^\[[^\]]+\] /, '')) },
+      { status: 200, remaining: 0, repeated: 0, queue: [legacy], list: [], badge: 0,
+        memory: op === 'approve-all' ? ['Durable fact'] : [] })
+    } finally {
+      await api.close()
+      rmSync(api.dir, { recursive: true, force: true })
+    }
+  })
+}
+
 test('api config get/update with validation', async () => {
   const api = await bootApi()
   try {

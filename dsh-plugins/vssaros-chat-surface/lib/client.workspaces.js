@@ -1419,7 +1419,7 @@ window.__ModuleLoader__.load({
 				viewOptions: "视图选项", groupBy: "分组", workspace: "按工作区", workspaceTree: "按工作区树", flat: "单列表",
 				orderBy: "排序", manual: "手动排序", updated: "最近更新", filterBy: "过滤", hideArchived: "隐藏已归档", showArchived: "全部对话（显示已归档）", onlyArchived: "仅显示已归档",
 				archived: "已归档", restore: "恢复归档", restoreHint: "该会话已归档，请先恢复归档", restoreError: "恢复归档失败：{message}",
-				add: "添加工作区", addDirectory: "添加工作区（单个目录）", import: "从 .code-workspace 导入（多根）", adding: "正在添加工作区…",
+				add: "添加工作区", addDirectory: "创建项目（多个源文件夹）", import: "从 .code-workspace 导入（多根）", adding: "正在添加工作区…",
 				pickerUnavailable: "宿主没有可用的目录选择器", workspaceUnavailable: "workspaces 服务不可用", canceled: "已取消选择目录（未添加工作区）",
 				addError: "添加工作区失败：{message}", opening: "工作区已添加，正在打开会话…", openError: "工作区已添加，会话打开失败：{message}", retryOpen: "重试打开会话", added: "已添加工作区：{path}",
 			},
@@ -1430,7 +1430,7 @@ window.__ModuleLoader__.load({
 				viewOptions: "View Options", groupBy: "Group By", workspace: "Workspace", workspaceTree: "Workspace Tree", flat: "Single List",
 				orderBy: "Sort By", manual: "Manual", updated: "Recently Updated", filterBy: "Filter", hideArchived: "Hide Archived", showArchived: "All Sessions (Including Archived)", onlyArchived: "Archived Only",
 				archived: "Archived", restore: "Unarchive", restoreHint: "Unarchive This Session Before Opening It", restoreError: "Unarchive Failed: {message}",
-				add: "Add Workspace", addDirectory: "Add Workspace (Directory)", import: "Import .code-workspace (Multiple Roots)", adding: "Adding Workspace…",
+				add: "Add Workspace", addDirectory: "Create Project (Multiple Folders)", import: "Import .code-workspace (Multiple Roots)", adding: "Adding Workspace…",
 				pickerUnavailable: "No Directory Picker Available", workspaceUnavailable: "Workspaces Service Is Unavailable", canceled: "Directory Selection Canceled (No Workspace Added)",
 				addError: "Add Workspace Failed: {message}", opening: "Workspace Added; Opening Session…", openError: "Workspace Added, but Opening Session Failed: {message}", retryOpen: "Retry Opening Session", added: "Workspace Added: {path}",
 			},
@@ -1847,6 +1847,18 @@ window.__ModuleLoader__.load({
 				}
 				return Object.entries(args).reduce((value, [name, arg]) => value.replaceAll("{" + name + "}", String(arg)), text);
 			};
+			// ★ 2026-12-01：创建成功后立刻刷新官方工作区账本 ⇒ 新项目出现在侧栏里。
+			//   Host 路由与 IDE 桥都只回「请求已受理」；列表是否出现由这次 refresh 落地。
+			try { ctx.effect(() => {
+				const onCreated = () => {
+					try {
+						const ws = typeof ctx.get === "function" ? ctx.get("workspaces") : null;
+						if (ws && typeof ws.refresh === "function") { void Promise.resolve(ws.refresh()).catch(() => undefined); }
+					} catch { /* 刷新失败不影响宿主登记 */ }
+				};
+				window.addEventListener("vssaros:create-project-created", onCreated);
+				return () => window.removeEventListener("vssaros:create-project-created", onCreated);
+			}); } catch { /* 测试桩没有 effect ⇒ 弹窗仍可用 */ }
 
 			/* ★ 2026-11-12（用户：「切换 bot 会莫名新建工作区」）：
 			   根因 = openBot 的复用判据依赖 `bots.home` 名册缓存 + `workspaces.list` 快照，两者都是异步的；
@@ -2393,6 +2405,20 @@ window.__ModuleLoader__.load({
 			let workspaceAddBusy = false;
 			const addWorkspace = async (setMsg, setAddState, retryId) => {
 				if (workspaceAddBusy) { return; }
+				// ★ 2026-12-01（用户要求「点击添加工作区按钮后弹出创建项目 UI」）：区头「+」的
+				//   新入口直接开弹窗；弹窗自己多选源文件夹、填项目名并请宿主生成 .code-workspace。
+				//   不带宿主桥的 dsh desktop 也直接开弹窗（弹窗会走 dsh Host 路由落盘）。
+				if (!retryId) {
+					try {
+						if (typeof window.CustomEvent === "function") {
+							window.dispatchEvent(new window.CustomEvent("vssaros:open-create-project"));
+						} else {
+							makeSayer(setMsg)("当前环境不支持创建项目弹窗（缺少浏览器事件能力）", "error");
+						}
+					}
+					catch (e) { makeSayer(setMsg)("无法打开创建项目弹窗：" + String((e && e.message) || e), "error"); }
+					return;
+				}
 				workspaceAddBusy = true;
 				const say = makeSayer(setMsg);
 				try {

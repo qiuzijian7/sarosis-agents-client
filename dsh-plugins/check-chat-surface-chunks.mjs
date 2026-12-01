@@ -960,6 +960,7 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				// ★ 2026-10-26：从 .code-workspace 导入多根工作区（页面 → 桥 → IDE）
 				['importCodeWorkspace', '必须提供「从 .code-workspace 导入」这个动作'],
 				['bridge.importCodeWorkspace', '导入必须走宿主桥（页面读不了文件、也没有文件选择器）'],
+				['vssaros:open-create-project', '「添加工作区」必须无条件打开创建项目弹窗'],
 				['data-vssaros-ws-menu', '＋ 菜单必须有标记（点外面要能关掉它 ⇒ 靠这个选择器）'],
 			];
 			for (const [needle, why] of must) {
@@ -973,6 +974,27 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				if (code.indexOf(needle) >= 0) { problems.push(`client.workspaces.js: 出现「${needle}」—— ${why} ✗`); }
 			}
 			notes.push('client.workspaces.js: ＋按钮（取法 / 返回形状 / 失败可见）断言通过');
+			const dialogSrc = fs.readFileSync(path.join(LIB, 'client.createProject.js'), 'utf8');
+			for (const [needle, why] of [
+				['data-vssaros-create-project-name', '弹窗必须有项目名称输入框'],
+				['data-vssaros-create-project-add', '弹窗必须能添加源文件夹'],
+				['api.pickProjectFolders', '源文件夹必须经原生多选对话框选择'],
+				['PICK_API', '无宿主桥时源文件夹必须走 dsh Host 原生选择器路由'],
+				['bridge.createProjectWorkspace', '有宿主桥时创建必须生成并登记 .code-workspace'],
+				['CREATE_API', '无宿主桥时创建必须走 dsh Host 落盘路由'],
+				['创建项目', '必须有「创建项目」确认按钮'],
+			]) {
+				if (!dialogSrc.includes(needle)) { problems.push(`client.createProject.js: 缺「${needle}」—— ${why} ✗`); }
+			}
+			notes.push('client.createProject.js: 创建项目弹窗（项目名 / 多源文件夹 / 宿主落盘）断言通过');
+			const hostSrc = fs.readFileSync(path.join(LIB, 'index.js'), 'utf8');
+			for (const [needle, why] of [
+				['CREATE_PROJECT_API', 'dsh Host 必须提供创建项目落盘路由'],
+				['PICK_PROJECT_FOLDERS_API', 'dsh Host 必须提供原生多选文件夹路由'],
+				['workspaces.create({ path })', '创建项目必须把各源文件夹登记进 dsh 工作区'],
+			]) {
+				if (!hostSrc.includes(needle)) { problems.push(`vssaros-chat-surface/lib/index.js: 缺「${needle}」—— ${why} ✗`); }
+			}
 		}
 		{
 			for (const name of ['normalizeWorkspaceView', 'projectWorkspaceRows', 'deriveWorkspaceSearch', 'adoptWorkspace']) {
@@ -2783,7 +2805,7 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 		{
 			const entrySrc = fs.readFileSync(path.join(LIB, 'client.js'), 'utf8');
 			const branch = entrySrc.indexOf('bridge.surface === "workbench"');
-			const gate = entrySrc.indexOf('bridge.surface !== "chat" && bridge.surface !== "full"');
+			const gate = entrySrc.indexOf('if (!surfaceAllowsUiParts)');
 			for (const [label, ok] of [
 				['workbench 分支在"非 chat/full 一律 return"之前', branch >= 0 && gate >= 0 && branch < gate],
 				['宿主 / 工作台不到场 ⇒ 退回 SSR 完整页', /window\.location\.replace\(route \+ "\?surface=editor"\)/.test(entrySrc)],

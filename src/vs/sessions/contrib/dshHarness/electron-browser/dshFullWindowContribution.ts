@@ -1364,7 +1364,7 @@ export class DshFullWindowContribution extends Disposable {
 	private async _runDesktopMenuCommand(command: DshDesktopMenuCommand, windowId: number): Promise<void> {
 		switch (command) {
 			case 'restart':
-				await this._dsh.restart();
+				await this._dsh.restart();   // restart() 先切本地状态页，再停 Host（避免停机期白屏）
 				break;
 			case 'restartSafeMode':
 				await this._dsh.restartInSafeMode();

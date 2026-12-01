@@ -48,17 +48,17 @@ test('beginRun：首次领取成功，running 期间第二次被拒绝（防重�
 }))
 
 test('finishRun 成功：推进 last_run / last_success，清除 running，留运行记录', () => withTmp((file) => {
-  beginRun(file, { at: '2026-11-12T01:00:00Z' })
-  const state = finishRun(file, { ok: true, at: '2026-11-12T01:02:30Z', runId: 'run-1' })
+  const begin = beginRun(file, { at: '2026-11-12T01:00:00Z' })
+  const state = finishRun(file, { ok: true, at: '2026-11-12T01:02:30Z', runId: begin.runId })
   assert.equal(state.last_run, '2026-11-12T01:02:30Z')
   assert.equal(state.last_success, '2026-11-12T01:02:30Z')
   assert.equal(state.running, false)
-  assert.equal(state.runs[0].id, 'run-1')
+  assert.equal(state.runs[0].id, begin.runId)
 }))
 
 test('finishRun 失败：last_run 不推进（窗口保留），但 running 必须释放', () => withTmp((file) => {
-  beginRun(file, { at: '2026-11-12T01:00:00Z' })
-  const state = finishRun(file, { ok: false, at: '2026-11-12T01:02:30Z', runId: 'run-failed', reason: 'incomplete' })
+  const begin = beginRun(file, { at: '2026-11-12T01:00:00Z' })
+  const state = finishRun(file, { ok: false, at: '2026-11-12T01:02:30Z', runId: begin.runId, reason: 'incomplete' })
   assert.equal(state.last_run, null, '失败的一夜不能推进窗口，否则会话被永久跳过')
   assert.equal(state.last_success, null)
   assert.equal(state.running, false, '不释放会让以后每一轮都 already-running')
@@ -67,8 +67,8 @@ test('finishRun 失败：last_run 不推进（窗口保留），但 running 必�
 }))
 
 test('失败后下一轮仍能领取同一窗口', () => withTmp((file) => {
-  beginRun(file, { at: '2026-11-12T01:00:00Z' })
-  finishRun(file, { ok: false, at: '2026-11-12T01:02:00Z', runId: 'r1', reason: 'refuter-absent' })
+  const begin = beginRun(file, { at: '2026-11-12T01:00:00Z' })
+  finishRun(file, { ok: false, at: '2026-11-12T01:02:00Z', runId: begin.runId, reason: 'refuter-absent' })
   const next = beginRun(file, { at: '2026-11-13T01:00:00Z' })
   assert.equal(next.ok, true)
   assert.equal(readState(file).last_run, null)
@@ -76,8 +76,8 @@ test('失败后下一轮仍能领取同一窗口', () => withTmp((file) => {
 
 test('runs 记录有上限，不无限增长', () => withTmp((file) => {
   for (let i = 0; i < 45; i++) {
-    beginRun(file, { at: `2026-11-${String(i + 1).padStart(2, '0')}T01:00:00Z` })
-    finishRun(file, { ok: true, at: `2026-11-${String(i + 1).padStart(2, '0')}T01:01:00Z`, runId: `r${i}` })
+    const begin = beginRun(file, { at: `2026-11-${String(i + 1).padStart(2, '0')}T01:00:00Z` })
+    finishRun(file, { ok: true, at: `2026-11-${String(i + 1).padStart(2, '0')}T01:01:00Z`, runId: begin.runId })
   }
   assert.ok(readState(file).runs.length <= 30)
   assert.equal(existsSync(file), true)

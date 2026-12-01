@@ -11,6 +11,7 @@ import { State } from '../../../../../platform/update/common/update.js';
 import { IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../../common/dshDesktopUpdate.js';
 import { DshPageCommand, IDshUpgradeState, validatePageCommand } from '../../common/dshPageBridgeProtocol.js';
 import { DSH_UPDATE_STANDBY_ACTION, isUpdateStandbyAction, updateStandbyHtml, updateStandbyUrl } from '../../common/dshUpdateStandby.js';
+import { hostRestartingPageUrl, shouldReloadHostUnavailableView } from '../../common/dshViewHostUnavailable.js';
 import { DshDesktopUpdateController } from '../../electron-main/dshDesktopUpdateController.js';
 
 const VIEW = 'src/vs/sessions/contrib/dshHarness/electron-main/dshViewHost.ts';
@@ -105,6 +106,7 @@ function fixture() {
 	const context = {
 		Host: undefined as unknown as { new(): Host },
 		updateStandbyUrl, isUpdateStandbyAction, sameAuthConnection: (a: object, b: object) => a === b,
+		hostRestartingPageUrl, shouldReloadHostUnavailableView,
 		DSH_DESKTOP_UPDATE_IPC: 'vssaros:dsh:desktop-update',
 		DSH_PAGE_IPC_UPGRADE: 'vssaros:dsh:upgrade', mergeDesktopUpdateReplica,
 		resetViewLoadRetry: () => ({}), setInterval: () => 1, clearInterval() {}, AUTH_REFRESH_INTERVAL_MS: 100,
@@ -301,7 +303,7 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 		const channel = readFileSync('src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts', 'utf8');
 		assert.ok(channel.indexOf('this._views.beginAppUpdate();') < channel.indexOf('await this._supervisor.prepareForAppUpdate(token)'));
 		assert.match(source, /_appUpdateSuspended && !this\._connection/);
-		assert.match(source, /if \(!slot\.visible \|\| !this\._connection\)/);
+		assert.match(source, /if \(!slot\.visible \|\| !this\._connection \|\| this\._hostRestarting\)/);
 		assert.match(source, /isUpdateStandbyAction\(/);
 		assert.ok(!methods(VIEW, ['_showHostUnavailable']).includes('updateStandbyUrl('),
 			'后台安装路径不许再生成/加载全屏状态页 ✗');

@@ -1481,6 +1481,9 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 	}
 
 	async restart(): Promise<IDshHostStatus> {
+		// IDE 渲染进程里的「重启 Host」/状态条「重试」同样会经历十几秒停机：
+		// 让主进程先切到本地状态页，避免原生视图盖住 DOM 时出现无说明的白屏。
+		await this._channel.call(DshHarnessChannelCommand.BeginHostRestart);
 		const workspaceId = await this._startWorkspaceId();
 		const s = await this._channel.call<IDshHostStatus>(DshHarnessChannelCommand.Restart, this._startOptions(await this._relatedRoots(workspaceId), workspaceId));
 		this._update(s);

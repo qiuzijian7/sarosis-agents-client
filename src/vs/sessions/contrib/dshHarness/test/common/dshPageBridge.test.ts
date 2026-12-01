@@ -130,6 +130,18 @@ suite('dshHarness / page bridge', () => {
 		assert.ok(registered, `IDE 命令 ${cmdId} 在仓库里没有 registerAction2（id: '${cmdId}'）⇒ 宿主执行它必抛"命令不存在" ⇒ 页面点了没反应 ✗`);
 	});
 
+	test('createProjectWorkspace：项目名/多根白名单 + 原生多选对话框命令 + 不拉起 IDE 主窗口', () => {
+		const folders = ['C:\\repo\\client', 'C:/repo/client/', 'D:\\repo\\server'];
+		const expected = { method: 'createProjectWorkspace', name: '新项目', folders: ['C:\\repo\\client', 'D:\\repo\\server'] };
+		assert.deepStrictEqual(validatePageCommand({ method: 'createProjectWorkspace', name: '新项目', folders }), expected);
+		assert.deepStrictEqual(validatePageCommand({ method: 'pickProjectFolders' }), { method: 'pickProjectFolders' });
+		assert.strictEqual(validatePageCommand({ method: 'createProjectWorkspace', name: '', folders }), undefined, '项目名不能为空');
+		assert.strictEqual(validatePageCommand({ method: 'createProjectWorkspace', name: '新项目', folders: [] }), undefined, '至少要有一个源文件夹');
+		assert.strictEqual(validatePageCommand({ method: 'createProjectWorkspace', name: '新项目', folders: ['relative/path'] }), undefined, '不接受相对路径');
+		assert.ok(DSH_PAGE_COMMANDS_WITHOUT_IDE_UI.has('pickProjectFolders'));
+		assert.ok(DSH_PAGE_COMMANDS_WITHOUT_IDE_UI.has('createProjectWorkspace'));
+	});
+
 	test('openTerminal：cwd 必须绝对、command 有上限；页面桥**只填空不执行**', () => {
 		// 2026-10-13：工具卡里"跑过的命令"要能一键在 VsSaros 终端重现。协议侧刻意**不做 runInTerminal**
 		// （页面里任何第三方前端插件都能调页面桥 ⇒ 替用户执行命令属于执行类能力 ✗✗）——

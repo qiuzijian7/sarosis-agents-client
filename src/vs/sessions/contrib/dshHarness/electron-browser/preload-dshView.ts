@@ -140,7 +140,8 @@
 		// ★ 2026-11-05：`25 → 26`（新增 `rightbarBrowser` —— 右侧栏内嵌浏览器）。
 		// ★ 2026-11-17：`26 → 27`（新增 `createWorktree` / `removeWorktree` —— worktree 意图转发给 dsh Host）。
 		// ★ 2026-11-23：29 → 30（新增 upgradeAll —— 宿主侧串行编排的批量升级任务）。
-		bridgeVersion: 30,
+		// ★ 2026-12-01：30 → 31（新增 pickProjectFolders / createProjectWorkspace —— 创建项目并生成 .code-workspace）。
+		bridgeVersion: 31,
 		surface,
 		// ★ 2026-10-18：`chatOnly` 也放进 bridge（**同步可知**）。
 		//   为什么不能只靠 `data-vssaros-chat-only`：那个 DOM 标记要等 DOMContentLoaded 才写，
@@ -262,6 +263,9 @@
 		// 工作区记录 → 各根注册进 dsh）。**只导入，不切窗口** ✓（页面桥是单向的 ⇒ 结果由 IDE 通知
 		// + 工作区记录推送体现）。
 		importCodeWorkspace: () => invoke({ method: 'importCodeWorkspace' }),
+		// ★ 2026-12-01（桥 30 → 31）：「创建项目」弹窗把项目名 + 多个源文件夹交给宿主；
+		//   宿主写标准 .code-workspace、落多根工作区记录、把各根注册进 dsh。
+		createProjectWorkspace: (name: string, folders: string[]) => invoke({ method: 'createProjectWorkspace', name, folders }),
 		// 打开 Agent 商城（输入框 Agents 面板的底部动作）：商城是编辑器页，页面自己开不了 ⇒ 交宿主。
 		openAgentMarket: () => invoke({ method: 'openAgentMarket' }),
 		// 打开原生 Agent 列表（花名册的宿主等价入口）；宿主找不到该视图时会回落资源管理页。
@@ -308,6 +312,8 @@
 	 *   走**专用通道**（不经页面命令白名单）：它需要返回一个字符串路径。
 	 */
 	pickFolder: () => ipcRenderer.invoke('vssaros:dsh:pick-folder'),
+	// ★ 2026-12-01：创建项目弹窗的原生多选文件夹（返回绝对路径数组；取消 ⇒ 空数组）。
+	pickProjectFolders: () => ipcRenderer.invoke('vssaros:dsh:pick-project-folders'),
 	// 方案 C2（桥 `20 → 21`）：一次点击 = 中栏会话 + 右栏设置（左右并排由宿主布局）
 	openBot: (agentId: string, name?: string) => invoke({ method: 'openBot', agentId, name }),
 		// 打开知识库设置 / 关系图谱（桥 `6 → 7`，2026-10-15）：与上面 `openAgentSettings` 同源 ——

@@ -8,6 +8,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { withLock } from '../store.js'
 
 const MAX_RUNS = 30
 
@@ -65,32 +66,47 @@ export function writeState(file, state) {
 
 /** 领取一轮；已在跑就拒绝（skip-if-running），不改已有 run_id。 */
 export function beginRun(file, { at = new Date().toISOString() } = {}) {
+  return withLock(dirname(file), () => {
   const state = readState(file)
-  if (state.running) return { ok: false, reason: 'already-running', state, runId: null }
+  if (state.running) {
+    let alive = true
+    if (Number.isInteger(state.pid)) { try { process.kill(state.pid, 0) } catch { alive = false } }
+    if (alive) return { ok: false, reason: 'already-running', state, runId: null }
+    state.running = false
+    state.recoveredRun = state.run_id
+  }
   const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   state.running = true
   state.run_id = runId
   state.started_at = at
+  state.pid = process.pid
   writeState(file, state)
   return { ok: true, state, runId }
+  })
 }
 
 /**
  * 收尾：无论成败都释放 running；**只有 ok 才推进 last_run / last_success**。
  * @returns {object} 落盘后的 state
  */
-export function finishRun(file, { ok, at = new Date().toISOString(), runId = null, reason = null } = {}) {
+export function finishRun(file, { ok, at = new Date().toISOString(), runId = null, reason = null, sessions = [] } = {}) {
+  return withLock(dirname(file), () => {
   const state = readState(file)
+  if (runId && state.run_id && state.run_id !== runId) return state
   const id = runId ?? state.run_id
   state.running = false
   state.run_id = null
+  state.pid = null
   if (ok) {
     state.last_run = at
     state.last_success = at
+	state.sessions ??= {}
+	for (const source of sessions) if (source?.sessionId) state.sessions[source.sessionId] = { digest: source.digest, version: source.checkpointVersion, at }
   }
   const record = { id, ok: Boolean(ok), at }
   if (reason) record.reason = reason
   state.runs = [record, ...(Array.isArray(state.runs) ? state.runs : [])].slice(0, MAX_RUNS)
   writeState(file, state)
   return state
+  })
 }

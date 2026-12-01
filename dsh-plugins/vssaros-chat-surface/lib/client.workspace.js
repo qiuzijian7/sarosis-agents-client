@@ -1097,6 +1097,17 @@ window.__ModuleLoader__.load({
 				 */
 				const addWorkspace = () => {
 					if (busy) { return; }
+					// ★ 2026-12-01：与侧栏「+」同口径 —— 所有形态统一打开「创建项目」弹窗
+					//   （项目名 + 多源文件夹 → 生成 .code-workspace）。
+					try {
+						if (typeof window.CustomEvent === "function") {
+							window.dispatchEvent(new window.CustomEvent("vssaros:open-create-project"));
+						} else {
+							setNote("当前环境不支持创建项目弹窗（缺少浏览器事件能力）");
+						}
+					}
+					catch (e) { setNote("无法打开创建项目弹窗：" + String((e && e.message) || e)); }
+					return;
 					const picker = readDirectoryPicker();
 					if (!picker || typeof picker.pick !== "function") {
 						setNote("宿主没有目录选择器（remote.directoryPicker 不可用）⇒ 加不了工作区");

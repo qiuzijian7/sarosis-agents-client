@@ -14,7 +14,8 @@
  */
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { relativePath } from '../../../../base/common/resources.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { joinPath, relativePath } from '../../../../base/common/resources.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -82,9 +83,11 @@ import { TerminalLocation } from '../../../../platform/terminal/common/terminal.
 // 布局能力探询：agent 布局**底部没有 panel** ⇒ 终端不能建在 Panel 位置（否则建了也看不见 ✗）
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
 // ★ 2026-11-05：右侧栏内嵌浏览器 —— 复用集成浏览器的 WebContentsView（默认 Global storage，不做隔离）。
 import { IBrowserViewModel, IBrowserViewWorkbenchService } from '../../../../workbench/contrib/browserView/common/browserView.js';
 import { IBrowserViewBounds } from '../../../../platform/browserView/common/browserView.js';
+import { createProjectWorkspaceJson, projectFileNameOf } from '../../agentStudio/common/createProjectWorkspace.js';
 
 /**
  * 「系统与更新」面板（2026-10-30）。
@@ -390,6 +393,82 @@ function samePathLoose(a: string | undefined, b: string | undefined): boolean {
 	return norm(a) === norm(b);
 }
 
+/** Register a `.code-workspace` file as one multi-root workspace without switching windows. */
+async function registerCodeWorkspace(
+	accessor: ServicesAccessor,
+	fileUri: URI,
+	name: string,
+	roots: readonly string[],
+	filesExclude?: Record<string, boolean>,
+): Promise<boolean> {
+	const studio = accessor.get(IAgentStudioService);
+	const dsh = accessor.get(IDshHarnessService);
+	const notifications = accessor.get(INotificationService);
+	const log = accessor.get(ILogService);
+	const all = await studio.getWorkspaces().catch(() => [] as readonly { id: string; path?: string; codeWorkspacePath?: string; relatedFolders?: { path: string }[] }[]);
+	const existing = all.find(w => samePathLoose(w.codeWorkspacePath, fileUri.fsPath) || samePathLoose(w.path, roots[0]));
+	let target: { id: string; relatedFolders?: { path: string }[] };
+	try {
+		target = existing
+			? await studio.updateWorkspace(existing.id, { name, path: roots[0], filesExclude, codeWorkspacePath: fileUri.fsPath })
+			: await studio.createWorkspace({ name, path: roots[0], filesExclude, codeWorkspacePath: fileUri.fsPath });
+	} catch (e) {
+		const msg = String((e as Error)?.message ?? e);
+		log.warn(`[dshHarness] registerCodeWorkspace: 落工作区记录失败：${msg}`);
+		notifications.error(localize('dshHarness.registerCodeWorkspace.recordFailed', "没能把这个多根工作区登记进来：{0}", msg));
+		return false;
+	}
+	const have = new Set((target.relatedFolders ?? []).map(f => f.path.replace(/[\\/]+$/, '').toLowerCase()));
+	for (const p of roots.slice(1)) {
+		if (have.has(p.replace(/[\\/]+$/, '').toLowerCase())) { continue; }
+		try {
+			await studio.addRelatedFolder(target.id, p);
+		} catch (e) {
+			log.warn(`[dshHarness] registerCodeWorkspace: 追加关联根失败（${p}）：${String((e as Error)?.message ?? e)}`);
+		}
+	}
+	try {
+		await dsh.ensureDshWorkspaces(roots);
+	} catch (e) {
+		const msg = String((e as Error)?.message ?? e);
+		log.warn(`[dshHarness] registerCodeWorkspace: 注册到 dsh 失败（${roots.length} 个根）：${msg}`);
+		notifications.error(localize('dshHarness.registerCodeWorkspace.registerFailed', "工作区已登记，但没能注册到 dsh（Host 可能没连上）：{0}", msg));
+		return false;
+	}
+	log.info(`[dshHarness] registerCodeWorkspace: 「${name}」（${roots.length} 个根）⇒ ${roots.join(' | ')}`);
+	return true;
+}
+
+/** Create a project from the page dialog and persist it as a standard `.code-workspace` file. */
+async function createProjectWorkspace(accessor: ServicesAccessor, name: string, folders: readonly string[]): Promise<void> {
+	const files = accessor.get(IFileService);
+	const notifications = accessor.get(INotificationService);
+	const log = accessor.get(ILogService);
+	const environment = accessor.get(IEnvironmentService);
+	const defaultDir = joinPath(userDataRootFromRoamingHome(environment.userRoamingDataHome), 'projects');
+	const stem = projectFileNameOf(name).slice(0, -WORKSPACE_SUFFIX.length);
+	let target = joinPath(defaultDir, `${stem}${WORKSPACE_SUFFIX}`);
+	let suffix = 2;
+	while (await files.exists(target)) {
+		target = joinPath(defaultDir, `${stem}-${suffix++}${WORKSPACE_SUFFIX}`);
+	}
+	try {
+		await files.createFolder(defaultDir);
+	} catch {
+		// Existing directory is expected; writeFile reports any real permission problem.
+	}
+	try {
+		await files.writeFile(target, VSBuffer.fromString(createProjectWorkspaceJson(folders)));
+		if (await registerCodeWorkspace(accessor, target, name, folders)) {
+			notifications.info(localize('dshHarness.createProjectWorkspace.done', "已创建项目「{0}」：{1}", name, target.fsPath));
+		}
+	} catch (e) {
+		const msg = String((e as Error)?.message ?? e);
+		log.warn(`[dshHarness] createProjectWorkspace: 写入工作区文件失败：${msg}`);
+		notifications.error(localize('dshHarness.createProjectWorkspace.writeFailed', "没能保存项目工作区文件：{0}", msg));
+	}
+}
+
 /**
  * 导入一个 `.code-workspace` 文件：把它的 `folders[]` 落成**一条多根工作区记录**，
  * 并把各根注册进 dsh。
@@ -419,8 +498,6 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const dialogs = accessor.get(IFileDialogService);
 		const files = accessor.get(IFileService);
-		const studio = accessor.get(IAgentStudioService);
-		const dsh = accessor.get(IDshHarnessService);
 		const notifications = accessor.get(INotificationService);
 		const log = accessor.get(ILogService);
 
@@ -462,46 +539,23 @@ registerAction2(class extends Action2 {
 			return;
 		}
 
-		// 落一条记录：同一个 .code-workspace（或同一个主根）就更新，不新建重复的 ✓
-		const all = await studio.getWorkspaces().catch(() => [] as readonly { id: string; path?: string; codeWorkspacePath?: string; relatedFolders?: { path: string }[] }[]);
-		const existing = all.find(w => samePathLoose(w.codeWorkspacePath, fileUri.fsPath) || samePathLoose(w.path, roots[0]));
-		let target: { id: string; relatedFolders?: { path: string }[] };
-		try {
-			if (existing) {
-				target = await studio.updateWorkspace(existing.id, { name, path: roots[0], filesExclude, codeWorkspacePath: fileUri.fsPath });
-			} else {
-				target = await studio.createWorkspace({ name, path: roots[0], filesExclude, codeWorkspacePath: fileUri.fsPath });
-			}
-		} catch (e) {
-			const msg = String((e as Error)?.message ?? e);
-			log.warn(`[dshHarness] importCodeWorkspace: 落工作区记录失败：${msg}`);
-			notifications.error(localize('dshHarness.importCodeWorkspace.recordFailed', "没能把这个多根工作区登记进来：{0}", msg));
-			return;
+		if (await registerCodeWorkspace(accessor, fileUri, name, roots, filesExclude)) {
+			notifications.info(localize('dshHarness.importCodeWorkspace.done', "已导入多根工作区「{0}」（{1} 个根）并注册到 dsh；窗口未切换。", name, roots.length));
 		}
+	}
+});
 
-		// 其余根补进 relatedFolders（按路径去重 —— 重复导入不会把记录弄脏 ✓）
-		const have = new Set((target.relatedFolders ?? []).map(f => f.path.replace(/[\\/]+$/, '').toLowerCase()));
-		for (const p of roots.slice(1)) {
-			if (have.has(p.replace(/[\\/]+$/, '').toLowerCase())) { continue; }
-			try {
-				await studio.addRelatedFolder(target.id, p);
-			} catch (e) {
-				log.warn(`[dshHarness] importCodeWorkspace: 追加关联根失败（${p}）：${String((e as Error)?.message ?? e)}`);
-			}
-		}
-
-		// 注册到 dsh（**与窗口无关**的追加登记；窗口那条是整体替换 ⇒ 不能混用 ✓）
-		try {
-			await dsh.ensureDshWorkspaces(roots);
-		} catch (e) {
-			const msg = String((e as Error)?.message ?? e);
-			log.warn(`[dshHarness] importCodeWorkspace: 注册到 dsh 失败（${roots.length} 个根）：${msg}`);
-			notifications.error(localize('dshHarness.importCodeWorkspace.registerFailed', "工作区已登记，但没能注册到 dsh（Host 可能没连上）：{0}", msg));
-			return;
-		}
-
-		log.info(`[dshHarness] importCodeWorkspace: 已导入「${name}」（${roots.length} 个根）⇒ ${roots.join(' | ')}`);
-		notifications.info(localize('dshHarness.importCodeWorkspace.done', "已导入多根工作区「{0}」（{1} 个根）并注册到 dsh；窗口未切换。", name, roots.length));
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'agentStudio.workspace.createProjectWorkspace',
+			title: localize2('dshHarness.createProjectWorkspace.command', "创建项目并生成 .code-workspace"),
+			category: CATEGORY,
+			f1: true,
+		});
+	}
+	async run(accessor: ServicesAccessor, name: string, folders: readonly string[]): Promise<void> {
+		await createProjectWorkspace(accessor, name, folders);
 	}
 });
 
@@ -1505,6 +1559,11 @@ class DshPageCommandContribution extends Disposable implements IWorkbenchContrib
 				//   ⚠ 页面桥是单向的（拿不到回执）⇒ 成功/失败由那条命令自己通知 + 工作区记录推送体现 ✓。
 				this._logService.info('[dshHarness] page importCodeWorkspace ⇒ 交给 IDE 命令 agentStudio.workspace.importCodeWorkspace');
 				await this._commands.executeCommand('agentStudio.workspace.importCodeWorkspace');
+				return;
+			}
+			case 'createProjectWorkspace': {
+				this._logService.info(`[dshHarness] page createProjectWorkspace ⇒ 创建项目「${command.name}」（${command.folders.length} 个源文件夹）`);
+				await this._commands.executeCommand('agentStudio.workspace.createProjectWorkspace', command.name, command.folders);
 				return;
 			}
 			case 'openAgentMarket':

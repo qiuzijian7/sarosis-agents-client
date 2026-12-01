@@ -20,8 +20,12 @@ async function withTmp(fn) {
   try { return await fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-function filesOf(n) {
-  return Array.from({ length: n }, (_, i) => ({ name: `s${i}.txt`, path: `/tmp/s${i}.txt`, size: 100 }))
+function filesOf(n, root) {
+  return Array.from({ length: n }, (_, i) => {
+    const path = join(root, `s${i}.txt`)
+    writeFileSync(path, 'synthetic transcript')
+    return { name: `s${i}.txt`, path, size: 100 }
+  })
 }
 
 function base(root, overrides = {}) {
@@ -30,7 +34,7 @@ function base(root, overrides = {}) {
   const stateFile = join(outDir, 'state.json')
   return {
     memoryDir, outDir, stateFile,
-    files: filesOf(11),
+    files: filesOf(11, root),
     groupSize: 5,
     analyze: async (file) => ({ file: file.name, proposals: [], summary: 'ok' }),
     organize: async () => ({

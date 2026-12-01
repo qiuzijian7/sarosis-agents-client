@@ -103,7 +103,7 @@ export async function rememberStep(config, evidence, deps = {}) {
 	//   它还没就绪（Host 启动早期）⇒ 暂存进旧目录的收件箱；统一存储下次启动时并入，不会丢。
 	const unified = unifiedMemoryStore(1);
 	const fact = unified && typeof unified.addBotEntry === 'function'
-		? unifiedFact(unified.addBotEntry(evidence.botId, factOf(evidence)))
+		? unifiedFact(unified.addBotEntry(evidence.botId, factOf(evidence), evidence))
 		: appendToInbox(config, evidence.botId, factOf(evidence));
 	const result = { fact: { ok: fact.ok, message: fact.message, ...(fact.duplicate ? { duplicate: true } : {}) } };
 	if (evidence.mode !== 'skill') { return result; }
