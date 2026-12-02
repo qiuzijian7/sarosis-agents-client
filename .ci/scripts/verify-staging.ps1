@@ -143,6 +143,15 @@ if (-not (Test-Path (Join-Path $repoRoot "dsh-runtime\$bundledVer"))) {
   exit 1
 }
 $required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh\lib\bin.js"
+# ★ 2026-12-01：与 src/vs/sessions/contrib/dshHarness/common/dshRuntimeInstall.ts 的
+#   runtimeInstallMissing 同源。只查 dsh/lib/bin.js 会放过「dsh-app-boot 只剩 lib/types、
+#   lib/worker 与 src」这种坏包：装机后首启直接报「内置 dsh 不完整（缺 .../package.json）」。
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh\package.json"
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh-app-boot\package.json"
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh-app-boot\lib\index.js"
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh-tools\package.json"
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh-tools\lib\index.js"
+$required += "dsh-runtime\$bundledVer\node_modules\@deepseek-ai\dsh-tools\lib\pipeline.js"
 $required += "dsh-runtime\$bundledVer\node_modules\sherpa-onnx-win-x64\sherpa-onnx.node"  # 语音输入引擎（win）
 # ★ 2026-10-28：profile 种子由"只告警"**收紧为硬性**（原软门的理由是"CI 机器不一定有 pnpm"，
 #   该理由已不成立：install-deps.ps1 会装 pnpm，构建日志里实测能看到 `pnpm OK`）。

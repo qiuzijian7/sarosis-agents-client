@@ -148,6 +148,24 @@ if (-not (Test-Path $dshRuntimeBin)) {
   exit 1
 }
 Write-Host "[OK] 内置 dsh 运行时 $bundledDsh 已确认进包 ($appStaging\dsh-runtime)"
+# ★ 2026-12-01：verify-staging.ps1 红了也拦不住后续步骤，这里必须在调用 Inno 之前硬拦。
+#   判据与 dshRuntimeInstall.ts 的 runtimeInstallMissing 同源：只查 bin.js 会放过
+#   「dsh-app-boot 缺 package.json / lib\index.js」的坏包（装完首启弹截图里的错误）。
+$dshRuntimeRequired = @(
+  'node_modules\@deepseek-ai\dsh\package.json',
+  'node_modules\@deepseek-ai\dsh\lib\bin.js',
+  'node_modules\@deepseek-ai\dsh-app-boot\package.json',
+  'node_modules\@deepseek-ai\dsh-app-boot\lib\index.js',
+  'node_modules\@deepseek-ai\dsh-tools\package.json',
+  'node_modules\@deepseek-ai\dsh-tools\lib\index.js',
+  'node_modules\@deepseek-ai\dsh-tools\lib\pipeline.js'
+)
+$dshRuntimeMissing = @($dshRuntimeRequired | Where-Object { -not (Test-Path -LiteralPath (Join-Path $appStaging "dsh-runtime\$bundledDsh\$_")) })
+if ($dshRuntimeMissing.Count -gt 0) {
+  Write-Error ("FATAL: 打包产物内置 dsh 运行时不完整（缺 " + ($dshRuntimeMissing -join '、') + "）—— 装完首启会弹「内置 dsh 不完整」，禁止出包。" + [Environment]::NewLine + "       先跑 node build/prepack-dsh-runtime.mjs；若仍缺，检查打包暂存目录是否陈旧（不要复用上一轮的 dsh-runtime）")
+  exit 1
+}
+Write-Host "[OK] 内置 dsh 运行时 $bundledDsh 关键构件齐全 ($appStaging\dsh-runtime)"
 
 function Invoke-InnoTask {
   param([string]$Task)
