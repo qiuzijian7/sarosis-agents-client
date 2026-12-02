@@ -424,7 +424,7 @@ suite('desktop 模式：IDE 主窗口不许露面（点登录也不许）', () =
 		assert.match(boot, /首次启动或版本变更[\s\S]{0,60}分钟[\s\S]{0,40}请勿关闭窗口/);
 		const subscribeAt = boot.indexOf('this._dsh.onDidProgress(');
 		assert.ok(subscribeAt >= 0 && subscribeAt < boot.indexOf('await this._dsh.ensureStarted()'), '必须先订阅再启动');
-		assert.match(boot, /onDidProgress\(line => \{\s*booting\.textContent = line;/, '真实阶段必须更新占位');
+		assert.match(boot, /onDidProgress\(line => \{\s*bootPanel\.note\(line\);/, '真实阶段必须更新进度面板');
 		assert.match(boot, /auxWindow\.onUnload\(\(\) => \{\s*bootProgress\.dispose\(\)/, '关窗释放进度订阅');
 		assert.match(boot, /closedWhileBooting = true;/, '确认窗口真的关闭后才中断启动流程');
 		assert.match(boot, /finally \{\s*bootProgress\.dispose\(\)/, '成功或失败后都要释放，避免覆盖后续阶段或错误');

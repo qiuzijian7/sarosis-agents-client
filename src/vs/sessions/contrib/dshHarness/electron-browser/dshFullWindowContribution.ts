@@ -61,7 +61,131 @@ import type { IContextMenuItem } from '../../../../base/parts/contextmenu/common
 // ★ 2026-10-30（运行时自测）：读环境变量 `VSSAROS_DSH_SPLIT_SELFTEST` ⇒ 开窗后自动跑一遍多格场景。
 import { process as sandboxProcess } from '../../../../base/parts/sandbox/electron-browser/globals.js';
 import { decideSessionStartRetry, ensureDesktopHostStarted, SESSION_START_MAX_ATTEMPTS, sessionStartRetryDelayMs } from '../common/dshDesktopSessionStart.js';
+// ★ 2026-12-02：旧启动路径（A 方案）也显示阶段进度面板，判据与 B 方案 `dshDesktop.ts` 同源。
+import { BOOT_STUCK_HINT_MS, BootTimeline, formatDuration, type BootStageId, type IBootStageView } from '../common/dshBootTimeline.js';
 import { IDshHarnessService } from './dshHarnessService.js';
+
+/**
+ * A 方案四阶段的文案（按**这条路径的真实时序**重排，复用 `BOOT_STAGES` 的四个 id）。
+ * 阶段定义本身只在 `dshBootTimeline.ts` 里维护一份；这里只换文案，不另立一份名单。
+ */
+const LEGACY_BOOT_STAGE_TEXT: Record<BootStageId, { label: string; detail: string }> = {
+	shell: { label: '初始化窗口', detail: '创建桌面窗口壳与自绘标题栏；启动流程据此隐藏 IDE 主窗口。' },
+	view: { label: '准备运行环境', detail: '启动 dsh 后台服务；首次启动还要同步 profile、检查伴生插件，通常是最慢的一步。' },
+	runtime: { label: '建立会话通道', detail: '等待 mux 路由就绪并创建会话；桥连不上时会重试，界面暂时停在这一步。' },
+	ui: { label: '加载桌面界面', detail: '等页面换皮锚点出现后显示原生视图；最多等 9 秒，超时也会直接显示。' },
+};
+
+interface IDesktopBootPanel {
+	setMessage(text: string): void;
+	note(line: string): void;
+	begin(id: BootStageId): void;
+	/** 启动流程结束时停表；A 方案不调用 finish/failCurrent，定时器不会自己停。 */
+	dispose(): void;
+}
+
+/**
+ * ★ 2026-12-02（打包版「启动页面进度 UI 消失」）：`1287a791b39` 只给 B 方案的轻量壳
+ * `dshDesktop.html/ts` 加了阶段面板。打包版一旦因为带 URL / 文件目标、配置或环境变量
+ * 回退到旧路径，屏幕上就只剩一行 `booting.textContent` ⇒ 用户看不出卡在哪、等了多久。
+ * 这里把占位重绘成同款卡片（阶段说明 / 实时耗时 / 主进程进度子步骤 / 卡点提示）。
+ *
+ * ⚠ 样式一律内联：aux 窗口是 `about:blank`，向 head 注入 `<style>` 跨 document 不可靠，
+ * 与 `_installTitleBar` 的做法保持一致。宿主被移除或启动流程结束（`dispose()`）时停表；
+ * 失败重试层接管期间只让位、不停表，否则点「重试」后没有地方能重启定时器。
+ */
+function installDesktopBootPanel(host: HTMLElement, titleBarH: number): IDesktopBootPanel {
+	const el = (tag: string, css: string): HTMLElement => {
+		const node = $(tag);
+		node.style.cssText = css;
+		return node;
+	};
+	host.style.cssText = [
+		'position:absolute', `inset:${titleBarH}px 0 0 0`, 'display:flex',
+		'align-items:center', 'justify-content:center', 'padding:0 24px',
+		'font-size:13px', 'color:#9d9d9d', 'text-align:center',
+	].join(';');
+	const card = el('div.boot-card', 'width:min(580px,100%);max-height:calc(100% - 40px);overflow:hidden;box-sizing:border-box;padding:18px 20px;background:#252526;border:1px solid #3c3c3c;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.35);text-align:left;');
+	const title = el('div', 'font-size:14px;font-weight:600;color:#e7e7e7;margin-bottom:4px;');
+	const message = el('div', 'font-size:12px;line-height:1.5;color:#9d9d9d;white-space:pre-wrap;margin-bottom:6px;');
+	const total = el('div', 'font-size:11px;color:#858585;font-variant-numeric:tabular-nums;margin-bottom:12px;');
+	const list = el('div', 'display:flex;flex-direction:column;gap:9px;');
+	const hint = el('div', 'margin-top:12px;font-size:11px;line-height:1.5;color:#cca700;');
+	append(card, title, message, total, list, hint);
+	append(host, card);
+
+	const timeline = new BootTimeline();
+	let timer: number | undefined;
+	const stop = () => { if (timer !== undefined) { window.clearInterval(timer); timer = undefined; } };
+	const renderStage = (stage: IBootStageView): HTMLElement => {
+		const text = LEGACY_BOOT_STAGE_TEXT[stage.id];
+		const accent = stage.state === 'running' ? '#FF5A2E' : stage.state === 'done' ? '#4ec9b0' : stage.state === 'failed' ? '#f14c4c' : '#3c3c3c';
+		const opacity = stage.state === 'running' || stage.state === 'failed' ? '1' : stage.state === 'done' ? '.85' : '.55';
+		const row = el('div', `border-left:2px solid ${accent};padding-left:10px;opacity:${opacity};`);
+		const head = el('div', 'display:flex;align-items:baseline;gap:8px;font-size:12px;');
+		const mark = el('span', `flex:none;width:12px;color:${accent};`);
+		mark.textContent = stage.state === 'done' ? '✓' : stage.state === 'failed' ? '✕' : stage.state === 'running' ? '●' : '○';
+		const label = el('span', 'flex:1;font-weight:600;color:#cccccc;');
+		label.textContent = text.label;
+		const time = el('span', 'flex:none;color:#9d9d9d;font-variant-numeric:tabular-nums;');
+		time.textContent = stage.state === 'pending' ? '待进行' : formatDuration(stage.elapsedMs);
+		append(head, mark, label, time);
+		append(row, head);
+		if (stage.state !== 'pending') {
+			const detail = el('div', 'margin:3px 0 0 20px;font-size:11px;line-height:1.5;color:#858585;');
+			detail.textContent = text.detail;
+			append(row, detail);
+		}
+		if (stage.steps.length) {
+			const steps = el('div', 'display:flex;flex-direction:column;gap:2px;margin:5px 0 0 20px;');
+			const hidden = stage.steps.length - 5;
+			if (hidden > 0) {
+				const more = el('div', 'font-size:11px;color:#6f6f6f;font-style:italic;');
+				more.textContent = `… 此前还有 ${hidden} 条进度`;
+				append(steps, more);
+			}
+			for (const step of stage.steps.slice(-5)) {
+				const line = el('div', `display:flex;gap:8px;font-size:11px;color:${step.running ? '#e7e7e7' : '#9d9d9d'};`);
+				const stepLabel = el('span', 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;');
+				stepLabel.textContent = step.label;
+				const spent = el('span', 'flex:none;color:#858585;font-variant-numeric:tabular-nums;');
+				spent.textContent = formatDuration(step.elapsedMs);
+				append(line, stepLabel, spent);
+				append(steps, line);
+			}
+			append(row, steps);
+		}
+		return row;
+	};
+	const render = () => {
+		// 宿主卸载 ⇒ 停表。失败重试层 `replaceChildren()` 换掉卡片时只让位、不停表：
+		// Host 可能连挂几次，用户点「重试」后 `_waitForDesktopHostRetry` 会撤掉错误层，
+		// 下一帧（或下一次 setMessage）就把卡片装回来继续计时；这里若 stop() 就没人能重启定时器了。
+		if (!host.isConnected) { stop(); return; }
+		if (card.parentElement !== host) {
+			if (host.querySelector('.dsh-desktop-startup-error')) { return; }
+			append(host, card);
+		}
+		const view = timeline.view();
+		title.textContent = view.failed ? 'VsSaros 启动失败' : view.finished ? 'VsSaros 启动完成' : 'VsSaros 正在启动';
+		message.textContent = view.message;
+		total.textContent = `${view.finished ? '启动完成' : '已用时'} ${formatDuration(view.totalMs)}`;
+		const stageLabel = LEGACY_BOOT_STAGE_TEXT[view.runningStageId ?? 'shell'].label;
+		hint.textContent = (!view.finished && !view.failed && view.runningStageMs >= BOOT_STUCK_HINT_MS)
+			? `「${stageLabel}」已停留 ${formatDuration(view.runningStageMs)}。若长时间没有变化，可点击右上角 IDE 查看日志。` : '';
+		hint.style.display = hint.textContent ? '' : 'none';
+		list.replaceChildren(...view.stages.map(renderStage));
+		if (view.finished || view.failed) { stop(); }
+	};
+	render();
+	timer = window.setInterval(render, 250);
+	return {
+		setMessage(text) { timeline.setMessage(text); render(); },
+		note(line) { timeline.note(line); render(); },
+		begin(id) { timeline.begin(id); render(); },
+		dispose() { stop(); },
+	};
+}
 
 /**
  * 「启动时把 IDE 主窗口收进了任务栏」这一事实的**共享标记**（桌面窗口侧收，页面命令侧读）。
@@ -1598,8 +1722,10 @@ export class DshFullWindowContribution extends Disposable {
 		// P3 双锚点：旧布局等常驻页签条外壳；新布局（中栏不再有 TabStrip）等自家 guide 根节点。
 		// 先给旧锚点 1.5s，失败再等新锚点 7.5s ⇒ 总超时仍 9s，且新布局不会每次白等满 9s。
 		const legacyReady = await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-wb-tabstrip]', 1_500).catch(() => false);
+		// ★ 2026-12-02：聊天视图上旧锚点都不存在 ⇒ 认 B 方案同款 `style[data-vssaros-skin]`，
+		//   否则每次靠 9s 超时才撤占位（守卫 dshIdeWindowGuard ⑪）。
 		const vssarosReady = legacyReady
-			|| await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-guide-root]', 7_500).catch(() => false);
+			|| await this._dsh.waitViewSelector(chatViewId, '[data-vssaros-guide-root],style[data-vssaros-skin]', 7_500).catch(() => false);
 		if (!vssarosReady) {
 			this._log.warn('[dshHarness] desktop: 等换皮超时（9s）⇒ 仍然显示视图（可能是页面本身有问题）');
 		}
@@ -1763,6 +1889,9 @@ export class DshFullWindowContribution extends Disposable {
 			const disposables = new DisposableStore();
 			const finish = (value: boolean) => {
 				disposables.dispose();
+				// ★ 2026-12-02：撤掉错误层，让进度面板在重试时重新接管 booting。
+				//   上面的 `replaceChildren()` 把卡片挤走了；错误层不清，界面会一直停在失败文案上。
+				content.remove();
 				resolve(value);
 			};
 			disposables.add(addDisposableListener(retry, 'click', () => finish(true)));
@@ -1823,10 +1952,12 @@ export class DshFullWindowContribution extends Disposable {
 		const titleBarH = this._installTitleBar(auxWindow, windowTitle);
 		// 占位（原生视图盖上来之前别让用户对着一块纯色猜）。⚠ 用**主窗口** document 建元素（aux 的 createElement 被禁）。
 		const booting = append(auxWindow.container, $('.dsh-desktop-booting'));
-		booting.style.cssText = `position:absolute;inset:${titleBarH}px 0 0 0;display:flex;align-items:center;justify-content:center;color:var(--vscode-descriptionForeground);font-size:13px;`;
+		// ★ 2026-12-02：占位改成与 B 方案同源的阶段进度面板（见 installDesktopBootPanel）。
+		const bootPanel = installDesktopBootPanel(booting, titleBarH);
+		bootPanel.begin('shell');
 		// ★ 2026-10-28（用户：「首次打开加载时间太长」）：文案分阶段。原来一句话挂到底，
 		//   用户看不出是"卡住了"还是"在干活"⇒ 首启 30s 的体感比实际更糟。
-		booting.textContent = '首次启动或版本变更需要几分钟，请勿关闭窗口；后续启动会快很多';
+		bootPanel.setMessage('首次启动或版本变更需要几分钟，请勿关闭窗口；后续启动会快很多');
 		// Host 就绪前用户就把窗口关了 ⇒ **退出应用**（2026-10-22 用户要求：桌面模式下不露 IDE）：
 		//   · 隐藏启动下 IDE 主窗口**从出生就是隐藏的**（`_ideHiddenByStartup` 可能还没置位）⇒
 		//     只走 `_quitAfterDesktopClosed` 会判"不是我们藏的"而跳过 ⇒ 进程活着却没有界面 ✗；
@@ -1836,10 +1967,11 @@ export class DshFullWindowContribution extends Disposable {
 		// 手动 popout（IDE 还露着、用户在用）关掉桌面窗口不该把整个 app 带走 ✓
 		const quitsOnClose = !!onShellOpened || this._ideHiddenByStartup;
 		const bootDisposables = this._desktopBootDisposables.add(new DisposableStore());
+		bootDisposables.add(toDisposable(() => bootPanel.dispose()));
 		const bootCancellation = new CancellationTokenSource();
 		bootDisposables.add(toDisposable(() => bootCancellation.dispose(true)));
 		const bootProgress = this._dsh.onDidProgress(line => {
-			booting.textContent = line;
+			bootPanel.note(line);
 		});
 		bootDisposables.add(bootProgress);
 		bootDisposables.add(auxWindow.onUnload(() => {
@@ -1876,11 +2008,12 @@ export class DshFullWindowContribution extends Disposable {
 			bootDisposables.add(toDisposable(() => clearTimeout(timer)));
 		}));
 		onShellOpened?.();
+		bootPanel.begin('view');
 		let hostReady = false;
 		try {
 			hostReady = await ensureDesktopHostStarted(async () => {
 				if (!bootCancellation.token.isCancellationRequested) {
-					booting.textContent = localize('dsh.desktop.startingHost', "正在启动后台服务…");
+					bootPanel.setMessage(localize('dsh.desktop.startingHost', "正在启动后台服务…"));
 					await this._dsh.ensureStarted();
 				}
 			}, message => {
@@ -1894,7 +2027,8 @@ export class DshFullWindowContribution extends Disposable {
 			this._desktopBootDisposables.delete(bootDisposables);
 			return false;
 		}
-		booting.textContent = '后台服务已启动，正在等待会话通道就绪…';
+		bootPanel.setMessage('后台服务已启动，正在等待会话通道就绪…');
+		bootPanel.begin('runtime');
 		const popoutStyle = this._configurationService.getValue<string>(DshHarnessSettings.PopoutStyle) ?? 'composed';
 		// ★ 2026-11-24（P2 深度提速）：拼装式桌面先以空 sessionId 创建/预热视图，再等 mux 并启动会话；
 		//   页面加载与 mux 探测并行。视图在会话绑定成功前保持隐藏，启动占位/失败黄条不被原生视图盖住。
@@ -1908,10 +2042,10 @@ export class DshFullWindowContribution extends Disposable {
 		const ensureSessionAfterMux = async (): Promise<{ ok: boolean; sessionId?: string }> => {
 			const muxReady = await this._dsh.waitForMuxReady();
 			if (muxReady) {
-				booting.textContent = '后台服务已就绪，正在加载界面…';
+				bootPanel.setMessage('后台服务已就绪，正在加载界面…');
 			} else {
 				this._log.warn('[dshHarness] full window: mux 路由未在等待窗口内就绪 ⇒ 照旧走会话重试');
-				booting.textContent = '后台服务已启动，正在加载界面…';
+				bootPanel.setMessage('后台服务已启动，正在加载界面…');
 			}
 			if (closedWhileBooting || bootCancellation.token.isCancellationRequested) {
 				this._log.info('[dshHarness] desktop window closed while waiting for the session channel ⇒ 不再继续');
@@ -1948,6 +2082,7 @@ export class DshFullWindowContribution extends Disposable {
 					return false;
 				}
 				revealComposedView = async () => {
+					bootPanel.begin('ui');
 					const viewId = this._desktopWindows.get(windowId)?.viewId;
 					if (viewId) {
 						await this._dsh.setViewVisible(viewId, true, true);
@@ -1973,6 +2108,7 @@ export class DshFullWindowContribution extends Disposable {
 		const sessionId = webSession.sessionId;
 		this._desktopBootDisposables.delete(bootDisposables);
 		// web 档有自己的占位（文案不同）⇒ 先撤掉启动占位，免得两层叠字
+		bootPanel.begin('ui');
 		booting.remove();
 		const container = auxWindow.container;
 		container.style.background = 'var(--vscode-editor-background)';

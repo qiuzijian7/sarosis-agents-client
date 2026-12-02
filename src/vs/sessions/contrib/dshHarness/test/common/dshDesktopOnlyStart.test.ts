@@ -35,6 +35,7 @@ const SHELL = 'src/vs/sessions/electron-browser/dshDesktop.ts';
 const LIFECYCLE = 'src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts';
 const CHANNEL = 'src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts';
 const CONTROLLER = 'src/vs/sessions/contrib/dshHarness/electron-main/dshDesktopUpdateController.ts';
+const FULL_WINDOW = 'src/vs/sessions/contrib/dshHarness/electron-browser/dshFullWindowContribution.ts';
 
 function read(rel: string): string {
 	const abs = path.join(process.cwd(), rel);
@@ -231,6 +232,24 @@ suite('启动只露桌面窗口（不许 IDE 闪一下）', () => {
 		assert.match(html, /boot-stage-detail/, '每个阶段必须有详细说明的容器');
 		assert.match(html, /boot-stage-time/, '每个阶段必须显示耗时');
 		assert.match(html, /boot-steps/, '进度子步骤必须逐条显示');
+	});
+
+	test('10) 旧启动路径（A 方案）也必须显示阶段进度面板', () => {
+		// 打包版一旦因为带 URL / 文件目标、配置或环境变量回退到 A 方案，B 方案那套面板就不会出现；
+		// 2026-12-02 真机截图就是只剩一行「后台服务已启动，正在等待会话通道就绪…」。
+		const full = code(FULL_WINDOW);
+		assert.match(full, /installDesktopBootPanel\(booting, titleBarH\)/, 'A 方案启动壳没装进度面板');
+		assert.match(full, /bootPanel\.note\(line\)/, '主进程进度必须逐条成为子步骤');
+		for (const stage of ['shell', 'view', 'runtime', 'ui']) {
+			assert.match(full, new RegExp(`bootPanel\\.begin\\('${stage}'\\)`), `${stage} 阶段必须显式记时`);
+		}
+		assert.ok(!/\bbooting\.textContent\s*=/.test(full), '不许再用一行 textContent 覆盖整张卡片');
+		assert.match(full, /if \(host\.querySelector\('\.dsh-desktop-startup-error'\)\) \{ return; \}/,
+			'失败重试层接管时只能暂停绘制，不许停表（停了就再也恢复不了）');
+		assert.match(full, /content\.remove\(\);\s*resolve\(value\)/,
+			'点重试后必须撤掉错误层，否则卡片被 replaceChildren 挤走后回不来');
+		assert.match(full, /toDisposable\(\(\) => bootPanel\.dispose\(\)\)/,
+			'启动流程结束必须停表，别让 250ms 定时器空转');
 	});
 });
 
