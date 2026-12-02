@@ -22,6 +22,13 @@ const FILES = {
   tab: 'dsh-plugins/vssaros-memory/lib/memory-tab.js',
   snapshotTest: 'dsh-plugins/vssaros-memory/tests/render-snapshot-stability.test.js',
   queueTest: 'dsh-plugins/vssaros-memory/tests/review-queue-fault.test.js',
+  quality: 'dsh-plugins/vssaros-memory/lib/quality.js',
+  review: 'dsh-plugins/vssaros-memory/lib/review.js',
+  repository: 'dsh-plugins/vssaros-memory/lib/repository.js',
+  candidates: 'dsh-plugins/vssaros-memory/lib/candidates.js',
+  qualityTest: 'dsh-plugins/vssaros-memory/tests/memory-suggestion-quality.test.js',
+  lossless: 'dsh-plugins/vssaros-memory/lib/lossless.js',
+  losslessTest: 'dsh-plugins/vssaros-memory/tests/memory-tool-lossless.test.js',
   pkg: 'package.json',
 }
 
@@ -31,6 +38,9 @@ const LABELS = {
   writesSerialized: '记录链：变更走 withLock + tmp/rename 原子写',
   tabStripsMetadata: '检索链：记忆 Tab 展示剥离 [id:] / [summary:] 元数据',
   onCheckChain: '本守卫已登记在 check:dsh-plugins 链上',
+  qualityGate: '记录链：机械候选/工具回执原文不得进注入轨（有门禁 + 测试钉住）',
+  candidateNoKey: '记录链：后台候选默认不升级为 key 建议',
+  losslessOutput: '记录链：memory 工具返回值归一为 lossless JSON（replayed:undefined 不再泄漏）',
 }
 
 function verdict(src) {
@@ -47,6 +57,15 @@ function verdict(src) {
     tabStripsMetadata: src.tab.includes('stripEntrySummary(trimmed)')
       && src.tab.includes('[id:'),
     onCheckChain: src.pkg.includes('check-memory-io-contract.mjs'),
+    qualityGate: /qualityVerdictForSuggestion/.test(src.review)
+      && /MAX_APPROVE_BATCH/.test(src.quality)
+      && /机械候选原文被拦且留在队列/.test(src.qualityTest),
+    candidateNoKey: /target: 'observation'/.test(src.candidates)
+      && /promoteToSuggestions = false/.test(src.candidates)
+      && /默认只记录观察，不把工具回执提成确认建议/.test(src.qualityTest),
+    losslessOutput: /toLosslessJsonValue\(result\)/.test(src.index)
+      && /result\.replayed \? \{ replayed: true \} : \{\}/.test(src.repository ?? '')
+      && /所有 add \/ list 返回路径都是 lossless JSON/.test(src.losslessTest),
   }
 }
 
@@ -56,6 +75,9 @@ const MUTATIONS = [
   { key: 'writesSerialized', file: 'store', from: 'renameSync(tmp, path)', to: 'renameSyncRemoved(tmp, path)' },
   { key: 'tabStripsMetadata', file: 'tab', from: 'stripEntrySummary(trimmed)', to: 'trimmed' },
   { key: 'onCheckChain', file: 'pkg', from: 'check-memory-io-contract.mjs', to: '__guard_removed__' },
+  { key: 'qualityGate', file: 'review', from: 'qualityVerdictForSuggestion', to: '__quality_gate_removed__' },
+  { key: 'candidateNoKey', file: 'candidates', from: "target: 'observation'", to: "target: 'key'" },
+  { key: 'losslessOutput', file: 'index', from: 'toLosslessJsonValue(result)', to: 'result' },
 ]
 
 const problems = []

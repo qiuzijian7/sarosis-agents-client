@@ -1,6 +1,7 @@
 import { createCandidateCollector, attachMemoryCandidates } from './candidates.js'
 import { boundMemorySections, searchMemory, readMemorySource } from './retrieval.js'
 import { createMemoryRepository, hostMemoryContext, humanMemoryContext } from './repository.js'
+import { toLosslessJsonValue } from './lossless.js'
 /**
  * vssaros-memory — persistent long-term memory and background memory
  * review for DeepSeek Harness. Pure plugin: only public seams
@@ -1614,7 +1615,9 @@ export function memoryTool(ctx, config, store, queue, getRuntime, archive, write
         // e.g. project memory without a session cwd
         result = { ok: false, message: error?.message ?? String(error), target }
       }
-      return result
+      // 输出归一（2026-12-02）：dsh 校验器拒绝含 undefined 属性的返回值。
+      // 所有返回路径统一过这一道，避免「写入已落盘、调用却被判失败」。
+      return toLosslessJsonValue(result)
     },
   }
 }
@@ -1851,7 +1854,7 @@ export function apply(ctx, rawConfig = {}) {
   // 与 counter 同款一次性创建、全局共享；perTurnWriteGuard 关闭时计数器
   // 早退（零成本），提醒渲染也独立复查开关（两半各自安全降级）。
   const writeGap = writeGapCounter(ctx, () => getRuntime().perTurnWriteGuard !== false)
-  attachMemoryCandidates(ctx, createCandidateCollector({ memoryDir: config.memoryDir, queue }))
+  attachMemoryCandidates(ctx, createCandidateCollector({ memoryDir: config.memoryDir, queue, promoteToSuggestions: false }))
   const updateRuntime = (patch) => {
     const entries = Object.entries(patch)
     for (const [key, value] of entries) validateRuntimePatch(key, value)

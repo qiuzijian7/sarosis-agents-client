@@ -72,9 +72,10 @@ function makeReact(store: { hooks: unknown[]; cursor: number; dirty: boolean }):
 }
 
 /** 装载 chunk 并**真的执行 install()**，返回导出、被注册的组件与每次注册的 spec。 */
-function loadChunk(rel: string, ctx: Record<string, any>, state: Record<string, unknown>) {
+function loadChunk(rel: string, ctx: Record<string, any>, state: Record<string, unknown>, extraWindow?: Record<string, unknown>) {
 	let definition: any;
-	new Function('window', read(rel))({ __ModuleLoader__: { load: (d: any) => { definition = d; } } });
+	const win: any = Object.assign({ __ModuleLoader__: { load: (d: any) => { definition = d; } } }, extraWindow || {});
+	new Function('window', read(rel))(win);
 	const store = { hooks: [] as unknown[], cursor: 0, dirty: false };
 	const react = makeReact(store);
 	const mod: Record<string, any> = definition.factory((id: string) => {
@@ -248,6 +249,57 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 				'必须经宿主切（宿主按 path 起/接管该目录的会话 → rebind 回推 ✓）');
 			assert.deepStrictEqual(pageSwitched, [],
 				'页面**不许**自己调 uiWorkspace.openWorkspace —— 那只会换页面选择，宿主仍绑着旧会话 ✗');
+		});
+
+		/**
+		 * ★ 2026-12-02（用户裁决「彻底取消自动展开」）：真实客户端形态（有页面桥 window.vssarosDsh）
+		 * 首次渲染**不许**自动展开下拉框；切换会话会让 header 组件重挂载 ⇒ 旧口径按「有页面桥就展开」
+		 * 初始化时每次切会话都会自动弹出 ✗。这里用与真机同形的 window 桩钉住产品默认值，
+		 * 并验证点 chip 仍可正常开合、显式预览 flag 仍保留（评审态 / CDP 取证用）。
+		 */
+		suite('工作区下拉默认开合（切换会话不自动弹出）', () => {
+			/** chunk 读的是 loadChunk 传入的 window 形参 ⇒ 直接把桩传给装载器（不碰 globalThis ✓）。 */
+			const mkWin = (extra: Record<string, unknown> = {}): Record<string, unknown> => Object.assign({
+				location: { search: '' },
+				sessionStorage: { getItem: () => null },
+				vssarosDsh: { switchWorktree: () => Promise.resolve(true) },
+			}, extra);
+			const openOnFirstRender = (extra: Record<string, unknown> = {}): boolean => {
+				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], [], WS), {}, mkWin(extra));
+				return !!findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-panel');
+			};
+
+			test('真实客户端形态（有页面桥、无预览 flag）⇒ 首次渲染面板关闭', () => {
+				assert.strictEqual(openOnFirstRender(), false, '不许按页面桥存在与否默认展开');
+			});
+
+			test('切换会话（组件重挂载）⇒ 下拉框仍保持关闭', () => {
+				// 假 react 的 hooks 跨 render 保留 ⇒ 真正的「重挂载」要用**新的 loadChunk 实例**（新 hook store）。
+				const first = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], [], WS), {}, mkWin());
+				const second = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], [], WS), {}, mkWin());
+				assert.strictEqual(!!findByAttr(first.render(0, { sessionId: 's-a' }), 'data-vssaros-context-panel'), false);
+				assert.strictEqual(!!findByAttr(second.render(0, { sessionId: 's-b' }), 'data-vssaros-context-panel'), false,
+					'换绑到另一会话（组件重挂载）后不许自动弹出下拉框');
+			});
+
+			test('点 chip 仍能打开、再点可关闭（不被修复破坏）', () => {
+				const h = loadChunk(`${LIB}/client.workspace.js`, makeCtx([], [], WS), {}, mkWin());
+				const btn = findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip');
+				assert.ok(btn, 'chip 必须渲染');
+				assert.strictEqual(!!findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-panel'), false, '默认关闭');
+				btn.props.onClick();
+				assert.ok(findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-panel'), '点 chip ⇒ 打开');
+				const btn2 = findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-chip');
+				btn2.props.onClick();
+				assert.strictEqual(!!findByAttr(h.render(0, { sessionId: 's-a' }), 'data-vssaros-context-panel'), false, '再点 ⇒ 关闭');
+			});
+
+			test('三种显式预览 flag 仍可强制展开；显式关闭仍生效', () => {
+				assert.strictEqual(openOnFirstRender({ __vssarosWsDefaultOpen: true }), true, 'window.__vssarosWsDefaultOpen=true');
+				assert.strictEqual(openOnFirstRender({ location: { search: '?vssaros-ws-open=1' } }), true, '?vssaros-ws-open=1');
+				assert.strictEqual(openOnFirstRender({ sessionStorage: { getItem: () => '1' } }), true, 'sessionStorage=1');
+				assert.strictEqual(openOnFirstRender({ __vssarosWsDefaultOpen: false }), false, '显式关闭');
+			});
 		});
 
 		test('读不到任何工作区 ⇒ 不渲染（不显示假名字）', () => {

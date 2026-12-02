@@ -1304,6 +1304,33 @@ window.__ModuleLoader__.load({
 			}
 			return ids;
 		}
+		/**
+		 * ★ 2026-12-02（codex 式置顶显示）：渲染层把已置顶会话抽到顶部「置顶」分组。
+		 * 数据层（buildSidebar / orderGroupSessions）**刻意不动** —— 它仍按「恒在组首」产出模型，
+		 * 守卫 check-chat-surface-chunks ⑤-h 与拖拽顺序表都依赖这份模型；这里只在渲染时做两件事：
+		 *   ① 跨工作区收集 pinned 会话（去重、按置顶序即各组组首的相对顺序 → 时间倒序）；
+		 *   ② 从原工作区分组的 sessions 里摘掉这些 id ⇒ 同一会话不会在两处出现。
+		 * 搜索结果（kind: "list"）不参与抽离：搜索命中按相关度/时间展示，抽离反而让结果找不到。
+		 * 纯函数 ⇒ 守卫可直接断言；入参不改（返回新数组/新对象）。
+		 */
+		function partitionPinnedRows(rows) {
+			const source = Array.isArray(rows) ? rows : [];
+			const pinned = [];
+			const seen = new Set();
+			const rest = [];
+			for (const row of source) {
+				if (!row) { continue; }
+				if (row.kind === "list") { rest.push(row); continue; }
+				const sessions = Array.isArray(row.sessions) ? row.sessions : [];
+				for (const s of sessions) {
+					if (!s || s.pinned !== true || seen.has(s.id)) { continue; }
+					seen.add(s.id);
+					pinned.push(Object.assign({}, s, { workspaceLabel: workspaceLabelOf(row) }));
+				}
+				rest.push(Object.assign({}, row, { sessions: sessions.filter((s) => !s || s.pinned !== true) }));
+			}
+			return { pinned, rows: rest };
+		}
 		/** @param visibleIds 可选（Set）：传入后角标只统计这份可见集合，未传保持旧的全量口径。 */
 		function tabBadgeCounts(sessSnap, unreadList, activeRounds, visibleIds) {
 			const byId = (sessSnap && sessSnap.byId) || {};
@@ -1422,6 +1449,7 @@ window.__ModuleLoader__.load({
 				add: "添加工作区", addDirectory: "创建项目（多个源文件夹）", import: "从 .code-workspace 导入（多根）", adding: "正在添加工作区…",
 				pickerUnavailable: "宿主没有可用的目录选择器", workspaceUnavailable: "workspaces 服务不可用", canceled: "已取消选择目录（未添加工作区）",
 				addError: "添加工作区失败：{message}", opening: "工作区已添加，正在打开会话…", openError: "工作区已添加，会话打开失败：{message}", retryOpen: "重试打开会话", added: "已添加工作区：{path}",
+				pinnedSection: "置顶", pinnedHint: "置顶会话跨工作区聚合，恒在列表顶部；取消置顶后回到原工作区。", pinnedToast: "已置顶（显示在顶部置顶区）",
 			},
 			en: {
 				statistics: "All Nonblank Sessions; Unaffected by Search or View Filters",
@@ -1433,6 +1461,7 @@ window.__ModuleLoader__.load({
 				add: "Add Workspace", addDirectory: "Create Project (Multiple Folders)", import: "Import .code-workspace (Multiple Roots)", adding: "Adding Workspace…",
 				pickerUnavailable: "No Directory Picker Available", workspaceUnavailable: "Workspaces Service Is Unavailable", canceled: "Directory Selection Canceled (No Workspace Added)",
 				addError: "Add Workspace Failed: {message}", opening: "Workspace Added; Opening Session…", openError: "Workspace Added, but Opening Session Failed: {message}", retryOpen: "Retry Opening Session", added: "Workspace Added: {path}",
+				pinnedSection: "Pinned", pinnedHint: "Pinned sessions are grouped across workspaces at the top; unpin to return to the original workspace.", pinnedToast: "Pinned (shown in the top Pinned section)",
 			},
 		};
 
@@ -2075,7 +2104,7 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					void Promise.resolve(fn.call(uw, sid)).then(
-						() => { say(on ? "已置顶（排在所属工作区最前）" : "已取消置顶", "note"); },
+						() => { say(on ? vt("pinnedToast") : "已取消置顶", "note"); },
 						(e) => { say((on ? "置顶失败：" : "取消置顶失败：") + errText(e), "error"); },
 					);
 				} catch (e) { say("置顶失败：" + errText(e), "error"); }
@@ -2542,6 +2571,12 @@ window.__ModuleLoader__.load({
 				headT: { flex: "1 1 auto", fontSize: 12.5 },
 				iconBtn: { background: "none", border: "none", color: "inherit", cursor: "pointer", padding: "2px 4px", borderRadius: 4, fontSize: 12, lineHeight: 1 },
 				list: { flex: "1 1 auto", minHeight: 0, overflowY: "auto" },
+				// ★ 2026-12-02 codex 式「置顶」分组：顶部常驻、虚线框把它们与普通工作区分开
+				pinnedZone: { margin: "4px 4px 6px", padding: "2px 2px 4px", borderRadius: 10, border: "1px dashed var(--dsw-alias-border-l2, #383838)", background: "var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.04))" },
+				pinnedSec: { display: "flex", alignItems: "center", gap: 6, padding: "7px 8px 3px", fontSize: 11, fontWeight: 600, color: "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)" },
+				pinnedSecCt: { fontWeight: 500, color: "var(--dsw-alias-label-tertiary, #737373)" },
+				pinnedHint: { margin: "0 8px 2px", padding: "6px 9px", borderRadius: 8, border: "1px solid var(--dsw-alias-border-l1, #3a3a3a)", fontSize: 10.5, lineHeight: 1.5, color: "var(--dsw-alias-label-tertiary, #737373)" },
+				pinnedWsTag: { flex: "0 0 auto", fontSize: 9.5, lineHeight: "15px", padding: "0 6px", borderRadius: 4, border: "1px solid var(--dsw-alias-border-l2, #383838)", color: "var(--dsw-alias-label-tertiary, #737373)", maxWidth: 96, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
 				// ★ 2026-11-02（对齐官方 `Rows.module.css` 的 `.projectRow`）：
 				//   分组行 **34px**、`gap:6`、`padding:0 8px` —— 官方 projectRow 34 / sessionRow 32，
 				//   分组比会话略高；原来我们 28/29 两者几乎等高，层级只靠箭头区分，显得平 ✗。
@@ -3689,7 +3724,10 @@ window.__ModuleLoader__.load({
 					return !activeWorkbench || !!workspace && workbenchService.workspaceVisible(workspace.workspaceId);
 				}) } : searchSource;
 				const searchResults = deriveWorkspaceSearch(rows, q, currentSearch);
-				const shown = q ? [{ kind: "list", key: "search", sessions: searchResults.items }] : layoutRows.filter((row) => !row.ancestors || row.ancestors.every((key) => collapsed[key] !== true));
+				const layoutShown = layoutRows.filter((row) => !row.ancestors || row.ancestors.every((key) => collapsed[key] !== true));
+				// ★ 2026-12-02 codex 式置顶：搜索态不抽离（命中按相关度展示）；普通态把 pinned 抽到顶部独立区
+				const pinnedSplit = q ? { pinned: [], rows: [] } : partitionPinnedRows(layoutShown);
+				const shown = q ? [{ kind: "list", key: "search", sessions: searchResults.items }] : pinnedSplit.rows;
 				const pickViewOption = (field, value) => {
 					if (field === "orderBy" && value !== viewOptions.orderBy) {
 						const nextOrders = {};
@@ -4468,6 +4506,11 @@ window.__ModuleLoader__.load({
 					}
 					if (s.rootName && !s.isPrimaryRoot) {
 						decorations.push(react.createElement("span", { key: "rt", style: S.rtag }, s.rootName));
+					}
+					// ★ 置顶会话脱离了原工作区分组 ⇒ 行尾补一枚原工作区名标签（多根时再带根名），保留上下文
+					if (s.pinned === true && s.workspaceLabel) {
+						const wsText = s.workspaceLabel + (s.rootName && !s.isPrimaryRoot ? " · " + s.rootName : "");
+						decorations.push(react.createElement("span", { key: "pws", style: S.pinnedWsTag, title: wsText }, wsText));
 					}
 					const wtChip = s.isCurrent ? readWtChipBadge() : null;
 					if (wtChip) {
@@ -5968,7 +6011,13 @@ window.__ModuleLoader__.load({
 							onClick: () => Promise.resolve(workbenchService.showWorkspace(w.workspaceId, activeWorkbench)).catch(e => say('重新显示失败：' + errText(e), 'error')),
 						}, w.title || w.path || w.workspaceId))) : null,
 					react.createElement("div", { style: S.list, "data-vssaros-session-list": q ? "search" : viewOptions.groupBy },
-						shown.length === 0 ? react.createElement("div", { style: { padding: "10px 8px", fontSize: 12, color: "var(--dsw-alias-label-tertiary, #737373)" } }, activeWorkbench ? '尚无本工作台会话，可在 AI 助手中选择工作区开始。' : "暂无工作区") : null,
+						// ★ 顶部「置顶」分组（codex 同款）：跨工作区聚合，原分组已在 partitionPinnedRows 里去重
+						pinnedSplit.pinned.length > 0 ? react.createElement("div", { key: "pinned", "data-vssaros-pinned-zone": "1", style: S.pinnedZone },
+							react.createElement("div", { style: S.pinnedSec }, "📌 " + vt("pinnedSection"),
+								react.createElement("span", { style: S.pinnedSecCt }, String(pinnedSplit.pinned.length))),
+							pinnedSplit.pinned.map((s) => react.createElement("div", { key: s.id }, renderSessions({ kind: "list", key: "pinned", sessions: [s] }))),
+							react.createElement("div", { style: S.pinnedHint }, vt("pinnedHint"))) : null,
+						shown.length === 0 && pinnedSplit.pinned.length === 0 ? react.createElement("div", { style: { padding: "10px 8px", fontSize: 12, color: "var(--dsw-alias-label-tertiary, #737373)" } }, activeWorkbench ? '尚无本工作台会话，可在 AI 助手中选择工作区开始。' : "暂无工作区") : null,
 						shown.map((row) => {
 							if (row.kind === "list") { return react.createElement("div", { key: row.key }, renderSessions(row)); }
 							if (row.kind === "group") {
@@ -6543,6 +6592,8 @@ window.__ModuleLoader__.load({
 		// 仅测试用：分组收敛 / 路径比较 / 时间文案的纯逻辑（插件装载只读 install）。
 		exports.__test = {
 			samePath, baseName, parseRecords, timeLabel, buildSidebar, rootOfSession, nextCollapsed, pickCurrentSessionId,
+			// ★ 2026-12-02 codex 式置顶分组：渲染层抽离（守卫可直接断言）
+			partitionPinnedRows,
 			WORKSPACE_VIEW_KEY, normalizeWorkspaceView, projectWorkspaceRows, deriveWorkspaceSearch, sanitizeSearchQuery, adoptWorkspace, SEARCH_DELAY_MS, SEARCH_QUERY_LIMIT, SEARCH_RESULT_LIMIT,
 			SESSION_ROW_SLOTS, mirrorSessionRowSlots,
 			// 2026-11-10 P1-C：组展开后常驻的多根列表（与 hover 卡同源，守卫 ⑤-m 直接断言）✓

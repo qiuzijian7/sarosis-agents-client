@@ -11,7 +11,7 @@ const textOf = message => typeof message?.content === 'string' ? message.content
 const CORRECTION = /(?:纠正|更正|修正|改为|应该是|不是.{0,40}而是|correction|actually|instead of)/i
 const VERIFIED = /(?:tests?\s+(?:passed|pass)|\bpass\s+\d+|\b0\s+fail|测试.{0,12}通过|验证.{0,12}通过)/i
 
-export function createCandidateCollector({ memoryDir, queue }) {
+export function createCandidateCollector({ memoryDir, queue, promoteToSuggestions = false }) {
 	const pending = new SuggestionQueue(join(memoryDir, 'CANDIDATES.jsonl'))
 	const cursors = new SuggestionQueue(join(memoryDir, 'CANDIDATE-CURSORS.jsonl'))
 	function capture(agent, event, kind, content, index) {
@@ -19,7 +19,7 @@ export function createCandidateCollector({ memoryDir, queue }) {
 			seq: event.seq ?? index, contentHash: hash(event), excerpt: truncateToBudget(redactText(content).text, 1600) }
 		const id = hash([source.sessionId, source.seq, kind, source.contentHash])
 		pending.mutate(entries => {
-			if (!entries.some(entry => entry.id === id)) entries.push({ id, target: kind === 'user-correction' && !source.cwd ? 'memory' : source.cwd ? 'key' : 'memory', content: source.excerpt, source, status: 'pending' })
+			if (!entries.some(entry => entry.id === id)) entries.push({ id, target: 'observation', content: source.excerpt, source, status: 'pending' })
 		})
 	}
 	function collect(agent) {
@@ -72,7 +72,8 @@ export function createCandidateCollector({ memoryDir, queue }) {
 		queue.mutate(suggestions => {
 			for (const entry of byFact.values()) {
 				if (suggestions.some(row => row.candidateId === entry.id)) continue
-				suggestions.push({ target: entry.target, content: entry.content, time: new Date().toISOString(),
+				if (!promoteToSuggestions) continue // 机械事件默认只留在 CANDIDATES.jsonl 供人工查阅，不进确认队列
+				suggestions.push({ target: 'memory', content: entry.content, time: new Date().toISOString(),
 					cwd: entry.source.cwd, sessionId, candidateId: entry.id, source: entry.source, sources: entry.sources,
 					reason: entry.sources.map(source => source.kind).join(', '), hits: 1 })
 			}

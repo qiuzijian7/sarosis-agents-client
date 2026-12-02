@@ -31,6 +31,7 @@ import { createHash, randomUUID } from 'node:crypto'
  */
 
 import { normalizeForMatch, todayStamp } from './store.js'
+import { qualityVerdictForSuggestion, dedupeSuggestions, MAX_APPROVE_BATCH } from './quality.js'
 import { translate, getLocale, REVIEW_DICT, REVIEW_CMD_DICT, MISC_DICT } from './i18n.js'
 
 /** Translate through the REVIEW_DICT dictionary in the active locale. */
@@ -371,9 +372,7 @@ export function enqueueSuggestion(queue, target, content, reason, agent) {
     const existing = entries.find((entry) => entry.target === target
       && (!entry.action || entry.action === 'add')
       && (target !== 'key' || (entry.cwd ?? null) === cwd)
-      && (normalizeWhitespace(entry.content) === normalized
-        || normalizeWhitespace(entry.content).includes(normalized)
-        || normalized.includes(normalizeWhitespace(entry.content))))
+      && normalizeWhitespace(entry.content) === normalized)
     if (existing) {
       existing.hits = (existing.hits ?? 1) + 1
       existing.lastSeen = now
@@ -421,6 +420,9 @@ export function enqueueSuggestion(queue, target, content, reason, agent) {
  * @param {{isTodoEnabled?: () => boolean}} [options] - todo-capability switch:
  *   while off, todo-* suggestions are skipped (kept in queue) and memory
  *   suggestions still process normally.
+ * 记忆轨（memory/user/key）额外过 quality.js 的准入门禁：机械候选必须
+ * 先人工编辑成结论，原文块/超长文本被拒，单批有上限且批内去重；被拦的
+ * 条目原样留在队列（不丢数据），用户可编辑后重试或拒绝。
  * @returns {{lines: string[], remaining: number}} a report for callers.
  */
 /** Queue a concrete mutation against the version the model observed. */
@@ -447,74 +449,94 @@ export function enqueueMemoryMutation(queue, store, action, args, agent) {
 export function approveSuggestions(store, todoStore, queue, indices, agent, edits, targets, options = {}) {
   const isTodoEnabled = options.isTodoEnabled ?? (() => true)
   return queue.mutate((entries) => {
-    const kept = []
+    // 第一遍：为每个选中条目算「准入计划」。质量门禁只作用于会注入上下文的
+    // memory/user/key 轨；被拦的条目留在队列，用户可编辑后重试或拒绝。
+    // 计划与 mutations 用同一份 approved 数组，保证 batch.results 索引不错位。
+    const plan = entries.map((entry, index) => {
+      const number = index + 1
+      if (!indices.includes(number)) return { number, entry, selected: false }
+      const isTodo = entry.target.startsWith('todo-')
+      const edited = edits?.get(number)?.trim()
+      const override = targets?.get(number)
+      const target = isTodo ? entry.target : (override ?? entry.target)
+      const content = edited ? edited : entry.content
+      const writeAgent = entry.cwd
+        ? { session: { id: entry.sessionId, header: { cwd: entry.cwd } } }
+        : agent
+      const action = entry.action === 'archive' ? 'archiveEntry' : entry.action ?? 'add'
+      if (!isTodo && !['memory', 'user', 'key'].includes(target)) {
+        return { number, entry, selected: true, blocked: '无效的采纳目标：' + target }
+      }
+      if (!['add', 'replace', 'remove', 'archiveEntry'].includes(action)) {
+        return { number, entry, selected: true, blocked: '无效的写入动作：' + action }
+      }
+      if (isTodo && !isTodoEnabled()) {
+        return { number, entry, selected: true, blocked: 'TODO_DISABLED：待办功能未启用' }
+      }
+      // 机械候选必须人工编辑成结论；原文块、超长文本一律不许进注入轨。
+      const verdict = qualityVerdictForSuggestion(entry, {
+        target, content, edited: !!edited && edited !== entry.content,
+        isTodo,
+      })
+      if (verdict) return { number, entry, selected: true, blocked: verdict }
+      return {
+        number, entry, selected: true, target, content, action, writeAgent, edited: !!edited,
+        isTodo, operation: {
+          action, target, agent: writeAgent,
+          context: humanMemoryContext(writeAgent, { kind: 'approved-suggestion', evidence: entry.source }),
+          args: action === 'add' ? [content] : action === 'replace' ? [entry.match, content] : [entry.match],
+          entryId: entry.entryId, expectedRevision: entry.expectedRevision,
+        },
+      }
+    })
+    const approved = plan.filter(row => row.selected && !row.blocked)
+    let admitted = 0
+    const capped = dedupeSuggestions(approved).map((row) => {
+      if (row.blocked) return row
+      if (admitted >= MAX_APPROVE_BATCH) {
+        return { ...row, blocked: '单批最多采纳 ' + MAX_APPROVE_BATCH + ' 条，请分批确认' }
+      }
+      admitted += 1
+      return row
+    })
+    // decided 同时含「质量门禁拦下」与「封顶/去重后仍可写」的条目；
+    // 报告与事务必须遍历同一份 decided，否则被拦条目会绕过门禁直接写盘。
+    const gated = plan.filter(row => row.selected && row.blocked)
+    const decided = [...capped, ...gated].sort((a, b) => a.number - b.number)
+    const accepted = capped.filter(row => !row.blocked)
+    let batch
+    if (accepted.length && typeof store.transaction === 'function') {
+      const identity = JSON.stringify(accepted.map(row => [row.entry.candidateId ?? row.entry.operationId ?? row.entry.time, row.entry, edits?.get(row.number), targets?.get(row.number)]))
+      batch = store.transaction(accepted.map(row => row.operation), { operationId: 'suggestions:' + createHash('sha256').update(identity).digest('hex') })
+    }
+    const reportOf = (row) => {
+      if (row.blocked) return { ok: false, message: row.blocked, blocked: true }
+      if (row.isTodo) return todoStore.addTodo(row.target.slice(5), row.content, {}, row.entry.cwd ?? agent?.session?.header?.cwd)
+      try {
+        if (batch) return batch.ok ? batch.results[accepted.indexOf(row)] : batch
+        return store[row.operation.action](row.operation.target, ...row.operation.args, row.operation.agent, row.operation.context)
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) }
+      }
+    }
     const lines = []
-	const selected = entries.map((entry, index) => ({ entry, number: index + 1 })).filter(row => indices.includes(row.number) && !row.entry.target.startsWith('todo-'))
-	const mutations = selected.map(({ entry, number }) => {
-		const action = entry.action === 'archive' ? 'archiveEntry' : entry.action ?? 'add'
-		const target = action === 'add' ? targets?.get(number) ?? entry.target : entry.target
-		if (!['memory', 'user', 'key'].includes(target) || !['add', 'replace', 'remove', 'archiveEntry'].includes(action)) throw new Error('Invalid suggestion mutation')
-		const writeAgent = entry.cwd ? { session: { id: entry.sessionId, header: { cwd: entry.cwd } } } : agent
-		const content = edits?.get(number)?.trim() || entry.content
-		return { action, target, agent: writeAgent, context: humanMemoryContext(writeAgent, { kind: 'approved-suggestion', evidence: entry.source }),
-			args: action === 'add' ? [content] : action === 'replace' ? [entry.match, content] : [entry.match],
-			entryId: entry.entryId, expectedRevision: entry.expectedRevision }
-	})
-	let batch
-	if (mutations.length && typeof store.transaction === 'function') {
-		const identity = JSON.stringify(selected.map(({ entry, number }) => [entry.candidateId ?? entry.operationId ?? entry.time, entry, edits?.get(number), targets?.get(number)]))
-		batch = store.transaction(mutations, { operationId: `suggestions:${createHash('sha256').update(identity).digest('hex')}` })
-	}
+    const retained = new Set()
+    for (const row of decided) {
+      const outcome = reportOf(row)
+      const target = row.target ?? row.entry.target
+      if (outcome.duplicate === true || (!outcome.ok && (outcome.message.includes('已存在') || outcome.message.includes('already exists')))) {
+        lines.push(rct('reviewcmd.existsSkip', { n: row.number, target }))
+      } else if (outcome.ok) {
+        lines.push(rct(row.isTodo ? 'reviewcmd.writtenTodo' : 'reviewcmd.writtenMemory', { n: row.number, target }))
+      } else {
+        lines.push(rct('reviewcmd.failed', { n: row.number, target, detail: outcome.message }))
+        retained.add(row.number) // 失败/被拦都保留，绝不静默丢建议
+      }
+    }
+    const kept = []
     entries.forEach((entry, index) => {
       const number = index + 1
-      if (!indices.includes(number)) {
-        kept.push(entry)
-        return
-      }
-      // 待办建议只能留在待办轨（待办不能变成记忆）；记忆建议才可改分类
-      const target = entry.target.startsWith('todo-')
-        ? entry.target
-        : (targets?.get(number) ?? entry.target)
-      const writeAgent = entry.cwd
-        ? { session: { header: { cwd: entry.cwd } } }
-        : agent
-      // An edit that is empty (or whitespace) means "no edit": fall back to the
-      // suggested content instead of attempting to write an empty entry.
-      const edited = edits?.get(number)?.trim()
-      const content = edited ? edited : entry.content
-      const isTodo = target.startsWith('todo-')
-      if (isTodo && !isTodoEnabled()) {
-        lines.push(`✗ #${number} [${target}] TODO_DISABLED：待办功能未启用`)
-        kept.push(entry)
-        return
-      }
-      let outcome
-      if (isTodo) {
-        outcome = todoStore.addTodo(target.slice(5), content, {}, entry.cwd ?? agent?.session?.header?.cwd)
-      } else {
-        try {
-          // key 轨无 cwd 时 resolveTarget 会抛错——兜住并保留建议
-			if (batch) outcome = batch.ok ? batch.results[selected.findIndex(row => row.number === number)] : batch
-			else {
-				const operation = mutations[selected.findIndex(row => row.number === number)]
-				outcome = store[operation.action](operation.target, ...operation.args, operation.agent, operation.context)
-			}
-        } catch (error) {
-          outcome = { ok: false, message: error instanceof Error ? error.message : String(error) }
-        }
-      }
-      if (outcome.duplicate === true || (!outcome.ok && (outcome.message.includes('已存在') || outcome.message.includes('already exists')))) {
-        // Duplicate detection is locale-neutral: store.add returns
-        // ok:true + duplicate:true for a dup, so the duplicate check must
-        // come FIRST; the message-substring fallbacks cover older flows
-        // that only carry localized text.
-        lines.push(rct('reviewcmd.existsSkip', { n: number, target }))
-      } else if (outcome.ok) {
-        lines.push(rct(isTodo ? 'reviewcmd.writtenTodo' : 'reviewcmd.writtenMemory', { n: number, target }))
-      } else {
-        lines.push(rct('reviewcmd.failed', { n: number, target, detail: outcome.message }))
-        kept.push(entry)
-      }
+      if (!indices.includes(number) || retained.has(number)) kept.push(entry)
     })
     entries.length = 0
     entries.push(...kept)

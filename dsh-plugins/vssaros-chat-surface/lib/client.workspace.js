@@ -186,6 +186,32 @@ window.__ModuleLoader__.load({
 			try { return typeof anchor.contains === "function" && anchor.contains(target); } catch { return false; }
 		}
 
+		/**
+		 * ★★ 2026-12-02（用户裁决「彻底取消自动展开」）：**真实客户端一律默认收起**工作区下拉框，只有点上方那枚 chip 才打开。
+		 *   ⇐ 旧口径按「有页面桥就默认展开」，而切换会话会让 header 组件重挂载 ⇒ 每次切会话都重新初始化成展开、下拉框自动弹出（真机报障）✗。
+		 *   显式预览 flag 仍保留（仅用于评审态 / CDP 取证），不再是产品默认值 ✓。
+		 *   显式关掉：`window.__vssarosWsDefaultOpen = false`、`?vssaros-ws-open=0`、
+		 *   `sessionStorage['vssaros-ws-open']='0'`；显式开：`=1` / `true` / `'1'`。
+		 *   ⚠ 判据**只看显式开关**：不拿「页面桥对象是否存在」当默认值 ✓（假 react / jsdom 测试桩同样默认收起）。
+		 *   ⚠ 反向约束：readDefaultOpen 里不许再出现「有页面桥就展开」的判据（守卫负断言 + 反向突变钉住 ✗）。
+		 */
+		function readDefaultOpen() {
+			try {
+				if (typeof window !== "undefined") {
+					if (window.__vssarosWsDefaultOpen === false) { return false; }
+					const q = String((window.location && window.location.search) || "");
+					if (/[?&]vssaros-ws-open=0(?:&|$)/.test(q)) { return false; }
+					if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "0") { return false; }
+					if (window.__vssarosWsDefaultOpen === true) { return true; }
+					if (/[?&]vssaros-ws-open=1(?:&|$)/.test(q)) { return true; }
+					if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "1") { return true; }
+					// ★ 2026-12-02：真实客户端（有页面桥）一律默认收起 —— 切换会话会让 header 组件重挂载，若按"有页面桥就展开"初始化，每次切会话都会自动弹出下拉框 ✗（真机报障）；只有上面的显式预览开关能默认展开。
+					return false;
+				}
+			} catch { /* 测试桩 / 无 window ⇒ 默认收起 */ }
+			return false;
+		}
+
 		/** 解析 dataset 里的 worktree JSON；坏数据 ⇒ 空数组（不猜、不显示假条目）。 */
 		function parseWorktrees(raw) {
 			try {
@@ -1387,31 +1413,7 @@ window.__ModuleLoader__.load({
 			 * **判据、语义、命令一律照旧**（见文件头）⇒ 两条数据源各自"空则不显示假名字" ✓，
 			 * 但"两组长都空才整体不渲染" ✓（等价合并前两枚各自 `return null` 的效果 ✓）。
 			 */
-			/**
-			 * ★★ 2026-12-01（按 mockup 落地）：**真实客户端默认展开**工作区下拉框 —— 打开聊天即看到
-			 *   新版纯净列表（这正是 mockup 的默认态，也是此前"UI 没更新"被反复误判的根因之一：
-			 *   面板即使渲染了也被 header 的 overflow:clip 裁掉）。
-			 *   显式关掉：`window.__vssarosWsDefaultOpen = false`、`?vssaros-ws-open=0`、
-			 *   `sessionStorage['vssaros-ws-open']='0'`；显式开：`=1` / `true` / `'1'`。
-			 *   ⚠ 判据用「页面桥是否存在」区分真实客户端与假 react / jsdom 测试桩（桩没有
-			 *     `window.vssarosDsh` ⇒ 仍默认收起，既有用例不必改 ✓）。
-			 */
-			function readDefaultOpen() {
-				try {
-					if (typeof window !== "undefined") {
-						if (window.__vssarosWsDefaultOpen === false) { return false; }
-						const q = String((window.location && window.location.search) || "");
-						if (/[?&]vssaros-ws-open=0(?:&|$)/.test(q)) { return false; }
-						if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "0") { return false; }
-						if (window.__vssarosWsDefaultOpen === true) { return true; }
-						if (/[?&]vssaros-ws-open=1(?:&|$)/.test(q)) { return true; }
-						if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "1") { return true; }
-						// 真实客户端（有页面桥）= 默认展开；测试桩 = 默认收起。
-						return !!(window.vssarosDsh && typeof window.vssarosDsh.switchWorktree === "function");
-					}
-				} catch { /* 测试桩 / 无 window ⇒ 默认收起 */ }
-				return false;
-			}
+			// ★ 2026-12-02：初始开合读 factory 层的 readDefaultOpen（默认收起，只认显式预览 flag ✓）。
 
 			function ContextEntry(props) {
 				const sid = (props && props.sessionId) || state.sessionId;
@@ -1682,7 +1684,7 @@ window.__ModuleLoader__.load({
 			// 多根工作区（2026-10-16）：记录解析 + 事件名 —— `buildTree` 的回落契约是这一刀的主要判据 ✓
 			parseWorkspaces, readPushedWorkspaces, WORKSPACE_EVENT,
 			// 2026-10-17：hero 面板"只认 chip 发起的 open"的来源判定（守卫 ⑤ 钉住）✓
-			isOpenFromAnchor,
+			isOpenFromAnchor, readDefaultOpen,
 			// 2026-11-10 P0-A/B：当前会话根集作用域 / 受限清单（状态驱动，守卫 ⑤-l 直接断言）✓
 			workspaceScopeOf,
 			// 2026-11-10 P1-D：切换反馈统一文案（守卫 ⑤-m 直接断言）✓

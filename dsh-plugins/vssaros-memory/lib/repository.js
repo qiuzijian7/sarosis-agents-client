@@ -294,7 +294,7 @@ export function createMemoryRepository(raw, archive, { getRuntime = () => ({}), 
 				const context = args[count + 1]
 				let result
 				try { result = applyBatch([{ action: key, target: track, args: args.slice(0, count), agent, context, expectedRevision: context?.expectedRevision, entryId: context?.entryId }], { operationId: context?.operationId }) } catch (error) { return { ok: false, applied: 0, code: 'WRITE_FAILED', message: error.message } }
-				return result.ok ? { ...result.results[0], operationId: result.operationId, replayed: result.replayed, ...(result.cleanupPending ? { cleanupPending: true } : {}) } : result
+				return result.ok ? { ...result.results[0], operationId: result.operationId, ...(result.replayed ? { replayed: true } : {}), ...(result.cleanupPending ? { cleanupPending: true } : {}) } : result
 			}
 			if (READS.has(key)) return (...args) => withLock(root, () => { recover(); return target[key](...args) })
 			const value = target[key]

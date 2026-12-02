@@ -4854,12 +4854,7 @@ for (const o of ourEntries) {
 		["\"data-vssaros-context-pane\": \"list\"", "list 锚点必须保留（IDE 侧用例按它取行）"],
 		["\"data-vssaros-context-pane\": \"detail\"", "detail 锚点必须保留（IDE 侧用例按它取节点）"],
 		["\"↑↓ 选择 · ↵ 打开工作区 · Esc 关闭\"", "底部键位提示不许再教用户切根"],
-		["function readDefaultOpen()", "mockup 的「默认展开」评审态必须有可复现的真开关"],
-		["window.__vssarosWsDefaultOpen === true", "默认展开必须能被真机预览标志驱动（CDP 可取证 ✓）"],
-		["sessionStorage.getItem(\"vssaros-ws-open\")", "默认展开必须能跨页面自身 reload 存活（sessionStorage 预览开关 ✓）"],
-		["window.vssarosDsh && typeof window.vssarosDsh.switchWorktree === \"function\"", "真实客户端（有页面桥）必须默认展开，不许只在评审 flag 下展开"],
-		["window.__vssarosWsDefaultOpen === false", "必须保留显式关闭默认展开的出口 ✓"],
-		["react.useState(readDefaultOpen)", "入口初始开合状态必须读该开关，不许写死 false"],
+		["react.useState(readDefaultOpen)", "入口初始开合状态必须读该纯函数（默认收起，不许写死、也不许按页面桥猜）"],
 		["menuStyle.maxHeight || \"min(70vh, 620px)\"", "面板高度必须尊重 shell.fitMenu 的视口夹取"],
 		["bridge.chatOnly === false", "desktop 窗口必须由 chatOnly 判定（不许按 surface 猜）"],
 		["ctx.uiWorkspace.openSession", "desktop 点工作区行必须走官方 openSession 才会真 rebind"],
@@ -4868,6 +4863,50 @@ for (const o of ourEntries) {
 		["!r.blank && !r.archived", "desktop 目标会话必须排除空白/归档会话（打开空白会话会回 hero ⇒ 点了没反应 ✗）"],
 		["bridge.switchWorktree(path)", "IDE 内嵌聊天仍走宿主 switchWorktree ✓"],
 	]) { if (!body.includes(n)) { bad("缺「" + n + "」—— " + why); } }
+	// ★ 2026-12-02：readDefaultOpen 已提到 factory 层（不在上面 body 的 ContextPanel 窗口内）⇒
+	//   这几条逐字断言改对**整份源码** s 做；真正的开合行为由下面 __test 真装载覆盖 ✓。
+	for (const [n, why] of [
+		["function readDefaultOpen()", "默认开合必须收敛到一个可复现的纯函数（显式预览开关仍保留）"],
+		["window.__vssarosWsDefaultOpen === true", "显式预览标志必须仍能强制展开（CDP 可取证 ✓）"],
+		["sessionStorage.getItem(\"vssaros-ws-open\")", "显式预览开关必须能跨页面自身 reload 存活（sessionStorage ✓）"],
+		["return false;", "真实客户端一律默认收起（不许按页面桥存在与否初始化成展开）"],
+		["window.__vssarosWsDefaultOpen === false", "必须保留显式关闭默认展开的出口 ✓"],
+	]) { if (!s.includes(n)) { bad("缺「" + n + "」—— " + why); } }
+	// ★ 2026-12-02：默认开合**行为**断言 —— chunk 的 readDefaultOpen 闭包捕获的是 loadChunk 传入的
+	//   window **形参**（不是 globalThis.window）⇒ 每次用不同 window 桩**重新装载** chunk 才能真验证 ✓。
+	//   ① 有页面桥但无预览 flag ⇒ false；② 三种显式"开"仍 true；③ 显式"关"仍 false；
+	//   ④ 源码负断言 + 反向突变（把「有页面桥就展开」加回来 ⇒ 负断言必须判红，守卫不空跑）。
+	{
+		const mkWin = (o) => Object.assign(makeWindowStub(makeDocumentStub()), {
+			location: { search: "" },
+			sessionStorage: { getItem: () => null },
+			vssarosDsh: { switchWorktree: () => Promise.resolve(true) },
+		}, o || {});
+		const run = (win) => {
+			try {
+				const t = loadChunk('client.workspace.js', makeDocumentStub(), win).exports.__test;
+				return typeof t.readDefaultOpen === 'function' ? !!t.readDefaultOpen() : null;
+			} catch { return null; }
+		};
+		if (run(mkWin()) !== false) { bad("真实客户端（有页面桥、无预览 flag）必须默认收起 ✗"); }
+		if (run(mkWin({ __vssarosWsDefaultOpen: true })) !== true) { bad("显式预览 window.__vssarosWsDefaultOpen=true 仍必须强制展开 ✗"); }
+		if (run(mkWin({ location: { search: "?vssaros-ws-open=1" } })) !== true) { bad("显式预览 ?vssaros-ws-open=1 仍必须强制展开 ✗"); }
+		if (run(mkWin({ sessionStorage: { getItem: () => "1" } })) !== true) { bad("显式预览 sessionStorage=1 仍必须强制展开 ✗"); }
+		if (run(mkWin({ __vssarosWsDefaultOpen: false })) !== false) { bad("显式关闭 flag 必须仍生效 ✗"); }
+		const bannedAutoOpen = "window.vssarosDsh && typeof window.vssarosDsh.switchWorktree";
+		if (body.includes(bannedAutoOpen)) {
+			bad("readDefaultOpen 里不许再出现「有页面桥就展开」的判据（切换会话会重挂载 ⇒ 自动弹出 ✗）");
+		}
+		// 反向突变：把那句判据加回源码 ⇒ 局部负断言必须**真触发**（否则守卫是空跑）。
+		const autoOpenCheck = (src) => {
+			const errs = [];
+			if (src.includes(bannedAutoOpen)) { errs.push("有页面桥就展开"); }
+			return errs;
+		};
+		if (autoOpenCheck(body).length !== 0) { bad("默认开合负断言误报：当前源码是收起态却判红 ✗"); }
+		const revivedBody = body + "\n" + bannedAutoOpen + "\n";
+		if (autoOpenCheck(revivedBody).length === 0) { bad("反向突变失效：把「有页面桥就展开」加回来后负断言仍判绿 ✗"); }
+	}
 	// 负断言：A′ 的整块根级 UI 不许回来（编辑工作区/添加文件夹归左侧树 ⋯ 菜单）
 	const banned = [
 		["data-vssaros-wt-tip", "tip 已整块删除"],
