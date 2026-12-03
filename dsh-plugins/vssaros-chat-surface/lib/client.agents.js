@@ -141,9 +141,6 @@ const loadVisiblePresetIds = () => {
 		/** 分组与来源徽标：vssaros- 前缀 = 我们的 agent（本地目录 / 商城下载**同一目录**，故不独立分组，只打徽标）。 */
 		function sourceOf(preset) {
 			const id = String((preset && preset.id) || "");
-			// ★ 2026-11-21：旧实现两处三元都恒真（vssaros- 前缀不可能命中无前缀的
-			//   BUILTIN_PRESETS；非前缀的两个分支都返回 "builtin"）⇒ 直接按前缀判来源，
-			//   行为不变但去掉恒真表达式，也不再让 BUILTIN_PRESETS 假装参与了判定。
 			return id.startsWith(VSSAROS_PREFIX) ? "mine" : "builtin";
 		}
 		function rowLabel(preset) {
@@ -329,8 +326,6 @@ const loadVisiblePresetIds = () => {
 					state.agentsPersonaSwitches = (state.agentsPersonaSwitches || 0) + 1;
 					state.agentsPersona = presetId;
 					// ★ 写入成功后**立刻用本地已知信息点亮 chip**（名字从花名册取），不等任何"读"路径 ——
-					// 2026-10-11 实测：写入成功、但读（投影/GET）都拿不到 ⇒ 界面无反应且无报错 ✗；
-					// 读路径只用于**刷新页面后**恢复（投影 → 本地存档 → 路由，取不到就不显示 ✓ 不假装）。
 					setPersona(sid, { personaId: presetId, name: presetId });
 					Promise.resolve(loadRoster()).then((roster) => {
 						const row = (roster || []).find((p) => rowKey(p) === presetId);
@@ -1041,11 +1036,6 @@ const loadVisiblePresetIds = () => {
 					// 行名（不带斜杠）：与 host 命令重名会在候选合成时 **fail loud**（官方文档原话），
 					// 所以用带前缀的唯一名，菜单上显示的是 `label`。
 					name: ROW_NAME,
-					// 2026-10-11 与「Preset」行拆开后：本行 = **仅换人格**（当前会话继续）。
-					// ★ 2026-10-21（用户指令「把 agent 定位成一个 Bot（PersonaBot）」）：这一行**不再叫 Agent**
-					//   —— agent 在 dsh 内部仍以 preset 形式存在（技术必需），但**用户可见的身份是"Bot"**
-					//   （对标 DeepSeekBot 的 PersonaBot：bot 是"谁"，preset 是"怎么干"）⇒
-					//   模式入口（hero 那枚）**只列模式**，agent 一律不进（见 client.preset.js）✓。
 					label: () => "Bots",
 					description: () => "选择 Bot（PersonaBot）：只换人格，当前会话继续",
 

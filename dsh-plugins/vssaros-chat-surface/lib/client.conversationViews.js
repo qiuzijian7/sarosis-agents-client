@@ -810,7 +810,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					{ key: "perTurnProjectWrites", label: "每轮写项目进展", hint: "target=project · 按项目累积的进展记录" },
 					{ key: "perTurnDailyWrites", label: "每轮写今日日志", hint: "target=daily · 按日期滚动的工作日志" },
 					{ key: "perTurnKeyWrites", label: "按需写项目关键记忆", hint: "target=key · 本轮出现重要项目事实（约定/决策/架构/踩坑）时写一条；写入方式见下一项" },
-					// ★ 2026-11-05：key 轨 add 的去向（原 dsh-agents 的 workspace_memory 是直写，并入后默认仍直写）
 					{ key: "keyWriteMode", label: "项目关键记忆写入方式", hint: "子代理写入始终进待确认队列；队列在「记忆」页签里确认", type: "enum", options: [["direct", "主会话直接写入"], ["queue", "全部进待确认队列"]] },
 					{ key: "perTurnWriteGuard", label: "漏写提醒", hint: "连续 N 轮没写就在快照里提醒；只在开了上面两项时有意义" },
 					{ key: "writeGuardThreshold", dep: "perTurnWriteGuard", label: "漏写提醒阈值", unit: "轮", type: "int", min: 1 },
@@ -830,7 +829,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					{ key: "memoryInjectionTokenBudget", label: "记忆注入总预算", hint: "各层记忆共享的估算 token 上限；优先保留人工固定条目和相关记忆；0 = 不注入", unit: "token", type: "int", min: 0 },
 					{ key: "keyFullInjectThreshold", label: "全文注入条数上限", unit: "条", type: "int", min: 1 },
 					{ key: "keyFullInjectCharLimit", label: "全文注入字符上限", unit: "字符", type: "int", min: 1 },
-					// ★ 2026-11-05「记忆收敛成一套」：原 Bot 设置里的「注入到 system prompt」上限并到这里（全局，所有 Bot 共用）
 					{ key: "botMemoryCharLimit", label: "Bot 记忆注入上限", hint: "Bot 会话注入该 Bot 自己的记忆（target=bot），按整条截断；0 = 不注入", unit: "字符", type: "int", min: 0 },
 				]
 			},
@@ -1507,7 +1505,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			if ((draft.admin || null) !== (room.admin || null)) { out.admin = draft.admin; }
 			const ids = (room.members || []).map((m) => m.id);
 			if (ids.join("\n") !== (draft.members || []).join("\n")) { out.members = draft.members.slice(); }
-			// ★ 2026-11-10 群设置弹层复刻：四档唤醒策略 / 阈值 / 头像 / 加入需确认 / 成员上限
 			const wake = String(draft.wakeMode || "");
 			const oldWake = String(room.wakeMode || "");
 			if (wake && wake !== oldWake) { out.wakeMode = wake; }
@@ -1893,7 +1890,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				String(r.name || "?").slice(0, 1)),
 				react.createElement("div", { key: "b", style: { minWidth: 0, flex: "1 1 auto" } }, kids([
 					react.createElement("div", { key: "n", style: C.tiny }, String(r.name || "") + (typeof r.ms === "number" ? " · " + Math.max(1, Math.round(r.ms / 1000)) + "s" : "")),
-					// ★ 2026-11-06：成员回复按 Markdown 渲染（原来 pre-wrap 纯文本 ⇒ `**` / 反引号 / 列表符原样露出来）
 					react.createElement("div", { key: "t", "data-vssaros-md": "1", style: Object.assign({}, C.item, { wordBreak: "break-word", lineHeight: "20px" }) }, markdownNodes(String(r.text || ""))),
 				])),
 			]));
@@ -1954,7 +1950,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			const sessionId = String((props && props.sessionId) || "");
 			const mark = roomMarkOfSession(ctx, sessionId);
 			const roomId = String((mark && mark.roomId) || sessionId || "");
-			// ★ 2026-11-07：别的会话也要知道有卡在等 ⇒ 没有本群轮次时，优先显示有卡的那个群
 			const hasAsks = (item) => !!item && Array.isArray(item.asks) && item.asks.length > 0;
 			const ordered = [...active.filter(hasAsks), ...active.filter((item) => !hasAsks(item))];
 			const current = ordered.find((item) => roomId && item && item.roomId === roomId) || ordered[0];
@@ -2039,7 +2034,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				// 不看本轮是否结束：群不再等的成员（迟到）也可能在干活中途请求审批
 				waiting.length ? react.createElement("div", { key: "ap", style: { flex: "1 1 100%" } },
 					react.createElement(GroupApprovals, { approvals: waiting })) : null,
-				// ★ 2026-11-07 选择卡：群会话 / 成员会话里直接答；别的会话只提示，点了去群里（不在别人的输入框上方摊开一张表单）
 				asks.length && inThisRoom ? react.createElement("div", { key: "ask", style: { flex: "1 1 100%" } },
 					react.createElement(GroupAsks, { asks, hint: dockRole === "room" ? "也可以直接在下面打字回复，算作回答" : "" })) : null,
 				asks.length && !inThisRoom ? react.createElement("div", { key: "ask-n", "data-vssaros-group-ask-notice": String(current.roomId || ""),
@@ -2049,8 +2043,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					react.createElement("button", { key: "b", type: "button", style: C.btnPrimary, "data-act": "group-ask-open", onClick: () => {
 						try {
 							const id = String(current.roomId);
-							// ★ 2026-11-10：跨 chunk 旁路打开群也要更新「记住的群」，否则 Host 仍按旧群放宽转投。
-							//   优先走 client.workspaces.js 注册的桥；没装时回落写盘 + 广播（键/事件与该 chunk 同源）。
 							const win = typeof window !== "undefined" ? window : null;
 							if (win && typeof win.__vssarosSelectRoom === "function") { win.__vssarosSelectRoom(id); }
 							else {
@@ -2072,7 +2064,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			const ctx = props.__vssarosCtx;
 			const sessionId = props.sessionId || "";
 			const pick = useScopePicker(ctx, sessionId);
-			// ★ 2026-11-05 群会话：顶部是群设置卡，没有 Bot 分段（群会话不属于任何一个 bot）
 			const room = roomMarkOfSession(ctx, sessionId);
 			if (room && room.role === "room") {
 				return react.createElement("div", { style: C.root, "data-vssaros-view": "bot-settings", "data-vssaros-memory-scope": "room" },
@@ -2089,7 +2080,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					// 作用域分区：上半部分随「工作区 | Bot」切换，下半部分是全局设置 —— 不标出来就像分段在管整页
 					react.createElement(SectionLabel, { key: "sec-scope", text: "本会话" }),
 					pick.bar,
-					// ★ 2026-11-03：Bot 配置（名称/描述/角色/模型/人设/技能）→ 只有 Bot 段才有
 					pick.scope === "bot" && pick.agentId
 						? react.createElement(BotConfigCard, { key: "cfg", agentId: pick.agentId, say: props.__vssarosSay })
 						: null,
@@ -2098,7 +2088,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 						? react.createElement(BotMemoryHistoryCard, { key: "bot-hist", sessionId: sessionId, say: props.__vssarosSay })
 						: null,
 					react.createElement(SectionLabel, { key: "sec-global", text: "全局（所有会话与工作区共用）" }),
-					// ★ 2026-11-03：evolve 的「Vssaros Memory 设置」页签并入本页（全局卡，两段都显示）
 					react.createElement(MemoryModuleCard, { key: "mem-module", say: props.__vssarosSay }),
 				]));
 		}
@@ -2240,7 +2229,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			const [form, setForm] = react.useState({ platform: "", chatId: "", chatType: "group", direction: "both", allowFrom: "", groupPolicy: "", appId: "", newAppId: "", newAppSecret: "", newAppName: "" });
 			// ★ 方案 A：新建表单默认折叠（右栏 380px 里不再一上来就铺 8 个字段）
 			const [showNew, setShowNew] = react.useState(false);
-			// ★ 2026-11-10：已绑定 item 展开编辑；同一时刻只展开一条。
 			const [expandedId, setExpandedId] = react.useState("");
 			const [editDraft, setEditDraft] = react.useState(null);
 			const data = state.data || {};
@@ -2453,7 +2441,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 								}
 							},
 						}, bindIcon("trash", 14)),
-						// ★ 2026-11-10：明确的展开 / 收起控件（整行也可点）
 						react.createElement("button", {
 							key: "e", type: "button", style: B.iconBtn, disabled: !!busy,
 							"aria-label": expanded ? "收起编辑" : "展开编辑", title: expanded ? "收起编辑" : "展开编辑",
@@ -2662,7 +2649,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				};
 				postJson("/x/agents/api/agents", body).then(
 					(res) => {
-						// ★ 2026-11-09：host 回 registered:false 时不能假装保存成功 —— 列表会按 registered 隐藏这个 bot。
 						if (res && res.registered === false) {
 							setErr("已写入 .agent.md，但 preset 未注册（点了也开不了会话）：" + String(res.syncError || "同步 preset 失败") + "。请稍后重试，或到 Bots 页签 ＋ → 刷新名册");
 						} else {
@@ -2987,7 +2973,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			// ★ 2026-11-09：官方右栏「群设置」独立页签（用户要求）；失败只影响这一个 tab，
 			//   菜单侧有中栏自绘页签兜底。放在最前面 ⇒ 用户点菜单时 open/close API 一定已挂上。
 			try { installRightRoomSettings(ctx); } catch { /* 注册失败不拖垮会话视图 */ }
-			// ★ 2026-11-10：hero 下的「Bot 设置」右侧栏页签（root overlay，不依赖 session）
 			try { installRightBotSettings(ctx); } catch { /* 注册失败只影响这一个页签 */ }
 			// 2026-11-03（用户要求：两套页签合并）：「记忆 / 技能 / 待办」由内置
 			// @vssaros/dsh-memory 插件提供（分层记忆 KEY.md / 项目日志 / 技能库 / 结构化待办），
@@ -3017,7 +3002,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					say("页签「" + view.label + "」挂载失败（slot " + SLOT + "）：" + msg);
 				}
 			}
-			// ★ 2026-11-05 群会话里的 `group_relay` 调用 ⇒ 成员气泡（不注册就是一张看不懂的通用工具卡）
 			try {
 				ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({ name: "tool.call.toolview", key: ROOM_RELAY_TOOL }, GroupRelayView));
 				state.vssarosGroupRelayView = true;
@@ -3189,7 +3173,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				style: { padding: "14px", opacity: .7, fontSize: 13 },
 				"data-vssaros-right-room-settings-empty": "1",
 			}, "从左侧 Bots 页签的群菜单里点「群设置」");
-			// ★ 2026-11-10：右栏页签走 embedded 内联（同「编辑 Bot」），不再铺居中遮罩弹层
 			return target.roomId
 				? react.createElement(RoomSettingsPage, { key: target.roomId, roomId: target.roomId,
 					tabId: "right:" + target.roomId, embedded: true, onClose: close })
@@ -3397,22 +3380,17 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			SLOT, IDS, ORDERS, OFFICIAL,
 			isAgentPreset, agentIdOf, cwdOf, isUnder, rootOptionsFor, parseMemory, sizeLabel, explainLoadError, TODO_GROUPS,
 			MemoryModuleCard, MEM_GROUPS, SettingsView,
-			// ★ 2026-11-05 多 bot 群聊：群标记 / 工具结果解析 / 设置改动 / 两个组件
 			ROOM_SETTINGS_PAGE_COMP, RoomSettingsPage,
-			// ★ 2026-11-10 方案 A：Channel 绑定卡导出供真实渲染桩单测
 			BotChannelBindingsCard, BOTBIND_HELP,
-			// ★ 2026-11-09：Bot 配置独立页（中栏回落）
 			BOT_CONFIG_PAGE_COMP, BotConfigPage,
 			// ★ 2026-11-10：hero 下「编辑 Bot」的官方右栏设置页签（strip 自带 ✕，可关闭）
 			BOT_SETTINGS_RIGHT_KIND, BOT_SETTINGS_RIGHT_SLOT, BOT_SETTINGS_TARGET_EVENT,
 			RightBotSettingsPane, installRightBotSettings,
 			rightBotTargetOf: () => Object.assign({}, rightBotTarget),
 			ROOM_PROJECTION_KEY, ROOM_RELAY_TOOL, ROOMS_API, roomMarkOfSession, parseRelayResult, roomPatch, RoomSettingsCard, GroupRelayView,
-			// ★ 2026-11-05 第一批：状态节点 + 只读 MemberDock
 			GROUP_PROGRESS_EVENT, GROUP_DOCK_VISIBILITY_EVENT, MEMBER_DOCK_SLOT, MEMBER_DOCK_ID, MEMBER_DOCK_ORDER, statusNodeText, groupComposerFlowOf, GroupMemberDock,
 			askDraftResult, askRecommendedAnswers, GroupAsks,
 			GROUP_ROUND_LABELS, groupRoundStatus, RELAY_LOST_AFTER, groupComposerHintOf, isHostInterruptedResult,
-			// ★ 2026-11-06：群回复的 Markdown 渲染
 			markdownNodes,
 		};
 		return module.exports;

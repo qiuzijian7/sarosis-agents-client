@@ -6,8 +6,6 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 		const react = require("react");
 		const CREATE_PROJECT_EVENT = "vssaros:open-create-project";
-		// ★ 2026-12-01（用户拍板 B 稿）：左侧工作区 ⋯ 菜单首行「⚙️ 编辑工作区（管理文件夹）…」
-		//   派发这个事件 ⇒ 同一个弹窗以编辑模式打开（预填名称 + 已有源文件夹，名称只读）。
 		const EDIT_WORKSPACE_EVENT = "vssaros:open-edit-workspace";
 		const MAX_FOLDERS = 32;
 		const CREATE_API = "/x/chat-surface/api/create-project";

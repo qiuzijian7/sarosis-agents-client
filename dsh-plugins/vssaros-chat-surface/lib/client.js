@@ -1,187 +1,4 @@
-// 2026-12-02 终刷：置顶分组注释归属修正后入口 mtime 必须再次晚于 client.workspaces.js ⇒ 浏览器不吃旧 ?rev。
-// 2026-12-02：左侧栏「工作区」会话置顶改为 codex 式顶部独立「置顶」分组（client.workspaces.js 渲染层聚合）⇒ 动入口刷新 chunk rev。
-// 2026-11-16：输入框 worktree chip 改为当前会话 cwd 驱动的只读名称，移除开关入口与 slides 占位。
-// 2026-11-16 touch₆₆（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-16 touch₆₅（真机「卡在已请求」）：client.workspace.js 的切换状态机补上
-//   requested / timeout / failed 三态 —— 宿主未响应 10s 或桥 reject 时按钮复位成
-//   「未响应 · 重试」/「失败 · 重试」，不再永远卡住；面板卸载清定时器。⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₆₄（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₆₃（真机第五轮「点击切换后没有反应」）：反馈原先只写在面板末尾 note，
-//   hero 面板超出屏幕底部且无滚动 ⇒ 用户看不到。现把「已请求…」直接画在按钮自身
-//   （switchingPath 状态 + data-vssaros-wt-tip-state），并给面板加 maxHeight/overflowY:auto。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₆₂（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₆₁（真机第四轮「切换点不中 / 点了没反应」）：
-//   ① 按钮不再走 switchTo（它先关面板 + 清 note，叠加宿主单向桥/幂等早退 ⇒ 零反馈），
-//      改为直接调 bridge.switchWorktree + 面板内即时可见的「已请求…」反馈，成败都如实说；
-//   ② 根行 width 改 calc(100% - 14px)，按钮加大命中区，修右侧被顶出容器；
-//   ③ 桥缺失时按钮写「桥不支持」，不再显示假「切换」。⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₆₀（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₅₉（真机第三轮「切换按钮无法点击」）：tip 根行改成 div + **独立真 button**
-//   （旧实现「切换」只是 hint 文本，靠冒泡到外层 button ⇒ 任何 disabled/capture 打断都点不动）；
-//   hero 的 capture mousedown 显式放行该按钮，避免面板在 click 前被抑制。⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₅₈（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₅₇（真机「主根无法点击切换」）：tip 的「当前根」改为以真实 cwd 为准
-//   （旧实现被本地 chosenRoot 覆盖 ⇒ ✓ 挂关联根、主根却被判当前 cwd 禁用）；
-//   禁用只按桥能力；主动点「切换」跳过 isCurrentRow 幂等短路 ⇒ 主根也能开新会话。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₅₆（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₅₅（真机「工作区下拉 tip 里『切换』点不动」）：hero 的 rootRowPolicyOf.disabled
-//   把整行禁用、detailActionPolicyOf 又隐藏主命令 ⇒ 两步式断链、「切换」成假入口。
-//   现根行禁用只按桥/当前 cwd 判，点「切换」直接 switchTo（userInitiated 放行 hero 根行闸）。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₅₄（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₅₃（真机「hero 两枚重复 worktree checkbox」）：apply 因 cordis 上下文重建
-//   会重跑 loadParts ⇒ client.worktreeChip.js 的 install 被再调一次、闭包独立 ⇒ 又注入一枚。
-//   现加 window 全局单例：后续 install 只刷新 bridge/state 并重新注册槽，绝不重复注入 DOM/监听。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch₅₂（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch₅₁（用户确认「执行」A′ 下拉框）：client.workspace.js 改为
-//   顶部「搜索 + ＋ 添加工作区」、点工作区行内嵌展开多根 tip、tip 内选当前根、主命令才切会话；
-//   常驻当前会话栏 / 右栏 / 底部添加与长语义行全移除（scope 锚点收进 tip 的 ⓘ）。⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch㊿（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch㊾（真机「hero 输入框不显示 worktree chip」）：InfoChip 按官方 ModeSeat
-//   锚点判 hero 并用 MutationObserver 响应式隐藏；会话页才显示（hero 只保留上方那枚胶囊）。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch㊽（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch㊼（用户裁决 ①②③④）：client.workspace.js 工作区下拉精简 ——
-//   只清面板 worktree UI（数据层 / client.worktreeChip.js checkbox 保留）、说明收进 ⓘ 折叠、
-//   主命令「当前会话保持不变」进 tooltip、主从两栏收成单列（双 pane 锚点保留）。⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch㊻（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-14 touch㊺（真机「两处红框缺 worktree chip」）：ModeSeat 只在 hero 渲染 ⇒ 有会话页
-//   ensureHost 找不到锚点就整块不出 checkbox。现加 header 锚点 [data-vssaros-context-chip] 分支
-//   （插到工作区 chip 之后）；info chip 未启用时改为常驻可点弱化入口 ⇒ 两处都不再空白。
-//   ⇒ 动入口刷新 chunk rev。
-// 2026-11-14 touch㊹（用户确认「执行」worktree chip 稿面）：新增 client.worktreeChip.js ——
-//   hero checkbox 注入到 preset chip 锚点之前 / 输入框信息 chip 走 conversation.input.left /
-//   会话行右侧分支标志；跨 chunk 状态走 dataset + vssaros-wt-chip 事件。
-//   PART_CHUNKS 与 BLANK_SESSION_PARTS 已接线、files 白名单已补 ⇒ 动入口刷新 chunk rev。
-// 2026-11-13 touch㊸（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-13 touch㊷（用户选方案 C，修「任务卡离输入框间隔太大」）：client.todos.js 的 dock order
-//   5 → -1 ⇒ 「定位当前任务」排到官方 TodoPanel(0) 之前，任务卡成最后一个可见 dock 条目、贴输入框。
-//   同步 client.welcome.js / client.workflowRun.js 的槽位注释与守卫契约断言。⇒ 动入口刷新 chunk rev。
-// 2026-11-13 touch㊶（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-13 touch㊵（修「上下键 / Delete 不生效」）：行级 onKeyDown 改为 window capture 监听
-//   —— 官方 replaceMain 重渲染会把焦点抢回 body ⇒ 行再也收不到按键（jsdom 没这层所以守卫假绿）。
-//   现在只依赖 keyFocus，焦点在哪都能切；composer/输入框仍不抢键。⇒ 动入口刷新 chunk rev。
-// 2026-11-13 touch㊴（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-13 touch㊳（用户要求）：工作区行补右键菜单；会话 / Bot / 群行支持点击选中 + ↑↓ 高亮
-//   + Enter 打开 + Delete 删除；三个删除确认层 Enter = 确认删除 ⇒ 动入口刷新 chunk rev。
-// 2026-11-13 touch㊲：移除重复任务清单，仅留本会话历史定位按钮，进度由官方面板展示。
-// 2026-11-13 touch㊱：定时任务卡改识别独立工具，保留旧自建任务记录且不误跳官方任务库。
-// 2026-11-13 touch㉟（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-13 touch㉞（用户要求「移除 dsh 侧 bots 页签右侧的 + 按钮」）：
-//   client.workspaces.js 的 tabBar 不再 .concat 那枚常驻「+ 新建会话」；两个页签恢复等宽。
-//   ⇒ 动入口刷新 chunk rev（否则浏览器继续吃旧 chunk，看起来像没删）。
-// 2026-11-11 touch㉝（收口）：反向突变恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-11 touch㉜（修「tip UI 全黑」）：角标错把 --dsw-alias-brand-primary（调色板里的主前景色，
-//   浅色 = rgb(15,17,21) 近黑）当底色、--dsw-alias-label-primary 当数字色 ⇒ 黑底黑字；改用真品牌蓝
-//   brand-primary-new-colorprimary-new-color + state-warn-primary，固定 #ffffff 白字并加双层色值降级。
-//   ⇒ 动入口刷新 chunk rev（否则浏览器继续吃旧 chunk，看起来像没修）。
-// 2026-11-11 touch㉛（收口）：反向突变 / jsdom 探针恢复 chunk 后重刷入口 mtime ⇒ 浏览器不吃旧 ?rev。
-// 2026-11-11 touch㉚（用户选方案 B）：会话 / Bots 页签右上角悬浮角标（执行中 / 完成未查看）；
-//   client.workspaces.js 加计数纯函数 + 不受页签门控的全局进度监听 + 会话快照订阅 + 注入 CSS ⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉙（方案 A，反向突变后重刷入口 mtime）: hero 工作区下拉的 5 个「开会话 →」改只读（无待发 cwd 通道、会造空会话）；
-//   header 文案统一「新建会话」；成功反馈改「已请求」不谎报；宿主 not ready 早退改抛错以接通可见失败通知 ⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉘（用户裁决）: 工作区 item hover 不再弹 tip —— 移除 HoverCard 组件/state/timer/触发/渲染及 350ms 死配置；多根信息只由 chip 点击下拉承载 ⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉗（用户裁决）: 工作区 item 行上恢复可点「N 个根」chip，点击内联下拉列出各根（取代 <details> 常驻列表）⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉖（P2-F）: 动作边界说明 + hover 延迟配置真源（350/800 刻意不同）+ HoverCard 裸色值收敛 ⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉕（P1-E 反向突变后重刷入口 mtime）: client.workspaces.js 组展开后加常驻多根列表（details，不动官方行）+ client.workspace.js 切换反馈统一 ⇒ 动入口刷新 chunk rev。
-// 2026-11-10 touch㉓（P0-A/B）: client.workspace.js 加状态驱动的「当前会话」根集作用域条 + 默认折叠的受限清单；
-//   client.workspaces.js 的 hover 卡尾只给指引不复制第二份清单 ⇒ 动入口刷新 chunk rev。
-//   ⚠ 客户端拿不到沙箱档位 ⇒ 文案一律不宣称"可写：全部 N 个根"（会随档位变假 ✗）。
-// 2026-11-04 touch⑲: 设置 → 渠道的飞书展开区加「其他飞书应用」（增删、各自启停、绑定/最近会话显示所用应用）⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch⑱: 主题守卫落地 —— client.subagents.js 的弹层底 #1c1c1c 改 var(--dsw-alias-bg-layer-2)、
-//   空闲状态灯改 var(--dsw-alias-label-dimmed)（原来写死深色/半透明白 ⇒ 切浅色外观时不跟）⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch⑰（反向突变复核后重刷）: 点 bot 新建会话成功后重拉 Bots 名册
-// 2026-11-02 touch⑯: 点 bot 新建会话成功后重拉 Bots 名册（否则再点同一个 bot 又新建一条）⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch⑮: 点 bot 新建会话改传 workspaceId（官方 attachSession 登记进工作区账本；只传 cwd 不登记 ⇒ hero 判 chipTitle 空 ⇒ 输入框灰）+ 复用前须已登记 ⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch⑭（反向突变复核后重刷）: 点 bot 新建会话必带工作区 cwd（已被 touch⑮ 取代：方向错） + 复用会话时跳过无工作区的（修「bot 聊天框灰着、选择一个工作区开始」）⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch⑫: 中栏页签支持组件页签（comp + props，点群聊 ⇒ 直接挂 agents 插件的 React 群聊面板，iframe 只兜底）⇒ 动入口刷新 chunk rev。
-// 2026-10-29 touch⑥: workbenchNav 的「隐藏官方行」IIFE 兜住异常 + 失败摘幂等标记（主页行不再永久丢失）⇒ 动入口刷新 chunk rev。
-// 2026-10-29 touch⑤: 移除聊天框 header 的「＋ 新建会话」（与顶部＋重复、易点错）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑪: 对齐官方空会话口径（subagent 永不列 / current=mainView retain）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑩: 会话列表分页（默认 20 条 + 展开其余）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑨: 删除改为「先归档（列表立刻消失）→ 再删盘」⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑧: 图钉移到行尾 ⇒ 会话标题与分组标题齐平（38 vs 37）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑦: 同一批改动复核（守卫 ⑤-i + 反向突变 2/2：归档来源 / host 白名单）⇒ 再动一次入口。
-// 2026-10-30 touch⑥: 修「归档点了没反应」（归档集合改读 workspaces 快照）+ 菜单加「删除会话…」
-//   （真删走 host 半边 lib/index.js 的新路由）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch⑤: 会话行左缩进 30→16（与分组标题左对齐）+ 状态灯 ⇒ 动入口刷新 chunk rev。
-// 2026-10-29 touch④: 会话行操作落地后复核（守卫 ⑤-h + 反向突变 + dragover 去抖）⇒ 再动一次入口。
-// 2026-10-29 touch②: 工作区会话 item 加右键菜单（置顶/重命名/复制 id/归档）+ 组内拖拽排序
-//   （client.workspaces.js）⇒ 动入口刷新 chunk rev。
-// 2026-10-29 touch: 品牌名统一为 VsSaros（client.brand.js 的 TITLE 与两处「回到 … 窗口」）⇒ 动入口刷新 chunk rev。
-// 2026-10-30 touch: 左下角更新行改为两行 —— 第一行摘要，第二行直接列"更新内容"（具体项 + 版本），
-//   ROW_H 30→52（client.upgrade.js 的 upcomingItems / .vu-sub）⇒ 动入口刷新 chunk rev。
-// 2026-11-03 touch②: Bot 身份统一判据（vssaros:bot-identity v1 副本进 capsule/botSettingsBtn/welcome/conversationViews/agents/botEntry；vssaros-full 不再被当成 bot；空白 botId 不采信）
-// 2026-11-04 touch㉒: 反向突变复核后重刷入口（守卫要求入口 mtime 必须晚于改过的 chunk）。
-// CLIENT_BUILD_STAMP 2026-11-21 三行仍显示真机复盘：改用 [data-slot="sidebar"] + 结构性隐藏 + 首帧自愈（再刷入口） @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 左侧栏隐藏对测试桩 DOM 优雅降级（chunk 再改 ⇒ 三刷入口） @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 左侧栏三行多重兜底隐藏（aria-label + 文本节点 + 几何 + CSS）⇒ 再刷入口 @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 左侧栏「更多」文案变体补藏（chunk 二次改动 ⇒ 再刷入口） @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 左侧栏隐藏「更多」+ 开始页锚点固定到左侧栏（改了 client.workbenchNav.js ⇒ 最后重刷入口） @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 模式下拉框接入随包第三方 deep-ptc（client.preset.js ⇒ 白名单 5 项 + 独立分组）⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 模式清单改为运行时下发（client.preset.js 零 preset id / Host 汇总 vssarosModePresets）⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 0.2.461：Host 新增 /api/modes-list + 包内声明，终刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 模式目录加固：包名白名单 / 缺省语义 / 降级不编造菜单 + 只读错误 chip ⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 终刷：退役 chip 标注 / group 兜底 / sourceOf 去恒真 / 残差文案 ⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 清单收敛：8 份身份副本改由 preset-sync --write-registry 生成、幽灵 id 全清、retired 概念移除 ⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-21 终刷（反向突变恢复后重排 mtime）：0.2.465 ⇒ 重刷入口 mtime / chunk rev @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-27 Bots 名册独立超时与后台注册
-// CLIENT_BUILD_STAMP 2026-11-30 CodeBuddy AUTH 打开 DSH 模型设置、定位账户并引导浏览器重新登录（0.2.473，恢复分支验收）
-// CLIENT_BUILD_STAMP 2026-11-30 0.2.475：更新暂停时保留模型切换保护，主干合并保留更新诊断，重启按钮即时反馈并显示可重试的操作错误。
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.479：B 稿 ⋯ 菜单首行「⚙️ 编辑工作区（管理文件夹）…」+ 创建项目弹窗编辑模式（同名 .code-workspace 覆盖更新源文件夹）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.479 终刷：编辑模式草稿归一 / 同名文件覆盖 / 旧关联根同步移除 ⇒ 入口 mtime 必须晚于全部 chunk
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.480：按 mockup 落地工作区下拉框纯净列表（删 tip / 选根 / 切换 / 主命令 / cwd 栏，点行直切、N 个文件夹只读徽标）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.481：真机 CDP 取证发现 header titleCluster 的 overflow:clip 裁掉下拉面板 ⇒ 皮肤层在面板展开时解除裁切 ⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.482：面板 maxHeight 尊重 shell.fitMenu 的视口夹取（旧值盖掉了宿主实算高度）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.483：按 mockup 补「默认展开」可复现评审态（?vssaros-ws-open=1 / window.__vssarosWsDefaultOpen）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.484：默认展开评审态补 sessionStorage 开关（跨真机 reload 存活，不破坏 Host 鉴权）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.485：按 mockup 改为真实客户端（有页面桥）默认展开，不再需要评审 flag；保留显式关闭出口 ⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.486：desktop 窗口（chatOnly=false）点工作区行改走官方 uiWorkspace.openSession（原来单向桥只 resolve 不 rebind ⇒ 点了没反应）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.487：desktop 切换补 __vssarosUserNavAt 用户主动导航信号（与侧栏同款，避免工作台守卫把会话停靠成空白中栏）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.488：desktop 目标会话改挑有标题非空白的最近会话（原来取 sessionIds[0] 常是空会话 ⇒ 回 hero）⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.489：陈旧工作台归属（active=null / available=false）不再劫持整行点击 ⇒ 回落官方会话切换，chip 与 ✓ 恢复同步 ⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-01 0.2.489 终刷：owner 只管列表归组/新增归属，切换单列 ownerCanSwitch 判据 ⇒ 多根「N 个文件夹」徽标不被拆掉
-// CLIENT_BUILD_STAMP 2026-12-02 0.2.490：工作区下拉框彻底取消自动展开（有页面桥不再默认展开 ⇒ 切换会话重挂载时不自动弹出），只认显式预览 flag ⇒ 重刷入口 mtime / chunk rev
-// CLIENT_BUILD_STAMP 2026-12-02 0.2.490 终刷：readDefaultOpen 提到 factory 层供 __test 断言（默认收起 / 三种预览 flag / 反向突变）⇒ 入口 mtime 必须晚于全部 chunk
-// CLIENT_BUILD_STAMP 2026-12-02 0.2.490 收尾：切换会话重挂载用例改用新 loadChunk 实例（真重挂载）⇒ 入口 mtime 晚于 workspace chunk ✓
-// CLIENT_BUILD_STAMP 2026-12-02 0.2.490 验收终刷：反向突变恢复后入口 mtime 必须再次晚于全部 chunk ✓
-// 2026-11-04 touch㉑: 上面三个 chunk 全部改完后重刷入口（守卫要求入口 mtime 必须晚于改过的 chunk）。
-// 2026-11-04 touch⑳: 看板 / 流程 / 生图三个工作台暂时下线（DEFAULT_ITEMS 打 hidden+offline、固定行与残留页签过滤）⇒ 动入口刷新 chunk rev。
-// CLIENT_BUILD_STAMP 2026-11-21 依赖组件：Office安装可见反馈 + 官方媒体/HuggingFace Whisper/随包Office @ 2026-11-21
-// CLIENT_BUILD_STAMP 2026-11-19 知识库去重生成投影终刷（入口 mtime 必须晚于 nav/market chunk） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 单一目录知识库去重（vssaros/kb/default hidden 行，刷新全部生成投影） @ 2026-11-19
 // CLIENT_BUILD_STAMP 2026-11-19 单一目录生成投影 + P4 @image 文本 chip（client.imageTokens.js） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 生成投影二次刷新（nav/market/app/skills/catalog 全量重刷后动入口） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 模式下拉框 UI 位置修复（无壳 fitMenu 只给尺寸 / 位置由 box 拍板 + 首帧不闪） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 阶段3 统一目录策略消费方 + 阶段4 legacy 桥软退役（nav/market 读 __vssarosWorkbenchPolicy） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 P3 默认开启：中间栏顶部不再有工作台页签，左侧主页行 / main 面板退役，右侧 v6 开始页接管 @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-19 P3 侧栏布局开关（中栏旧 TabStrip / 左主页行 / main 面板按 config 退役，右栏目录接管） @ 2026-11-19
-// CLIENT_BUILD_STAMP 2026-11-17 官方 SessionNodeItem 适配（多根列表 / 本地操作 / 官方状态与菜单 / 焦点兜底） @ 2026-11-17
-// CLIENT_BUILD_STAMP 2026-11-14 Bots 群聊新建入口 + 活动群停止本轮（client.workspaces.js） @ 2026-11-14
-// CLIENT_BUILD_STAMP 2026-11-14 补 openWorkspaceSession 第三参数（client.workspaces.js） @ 2026-11-14
-// 2026-11-09 本地 Agent 设置页入口卡 + 会话头 / Bot 详情引擎徽标 @ 2026-11-09（最后改入口，保 mtime ≥ 所有 chunk）
-// 2026-11-09 再次 touch 入口：并发会话改了 client.workspaces.js ⇒ 入口 mtime 必须晚于全部 chunk，否则 rev 不变、浏览器吃旧 chunk。
-// 2026-11-11 touch③: LightAI 登录改用独立浏览器窗口（不占右栏）⇒ 卡片文案同步 + 动入口刷新 chunk rev。
-// 2026-11-11 touch⑤: 会话操作右栏浏览器且右栏收起 ⇒ 自动展开（client.rightbarBrowser.js）⇒ 反向突变复核后重刷入口。
-// 2026-11-11 touch⑥: 创作模型下拉的颜色统一走主题令牌（client.creative.js，修浅色主题白底白字）⇒ 动入口刷新 chunk rev。
-// 2026-11-11 touch③: 侧栏「主页」行补显式点击激活（client.workbenchNav.js，修中栏面板已在屏时点了没反应）⇒ 动入口刷新 chunk rev。
-// 2026-11-11 touch④: 主页工作台补「记忆」item（DEFAULT_ITEMS 加 comp 组件页签条目）⇒ 动入口刷新 chunk rev。
-// 2026-11-02 touch: 新增 client.conversationViews.js（会话区「记忆 / 技能 / 待办 / 记忆设置」
-//   四个 conversation.view 页签，order 20/30/40/50 落在官方轨迹 10 的右侧）⇒ 动入口刷新 chunk rev。
-// CHUNK_BUILD_STAMP 2026-10-27T18:22：渠道页可编辑凭据（写 dsh 侧 agent-im-accounts.json）
-// @vssaros/dsh-chat-surface — client half (hand-written dsh client module).
-// Binds the chat surface to the session VsSaros created for this chat tab:
-// the VsSaros preload exposes window.vssarosDsh { surface, sessionId }（页面桥 v1 +
-// --vssaros-dsh-session= 启动参数）；会话绑定只对 surface=chat 的页面生效。
-//
-// dsh web 没有会话深链（无 /session/<id> 路由）：切会话只能调 ctx.uiWorkspace.openSession(target)。
-// "已打开+2026-10-31/独立格子(dsh-desk-split-)不装更新入口(用户截图)+2026-10-31/移除并行工作台条目+2026-10-30/移除顶部「布局▾」菜单"用 DOM 事实判定：会话打开后右栏会话面板带 [data-sidebar-right-session="<id>"]
-// （该元素被 VsSaros 的裁剪样式隐藏，但仍在 DOM 里）。
-// ★ touch 2026-11-02 03:11:24：chunk 改过之后必须动入口 ⇒ ?rev 才会变（守卫查 mtime）。
-// ★ touch 2026-11-02 03:21:57：chunk 改过之后必须动入口 ⇒ ?rev 才会变（守卫查 mtime）。
 window.__ModuleLoader__.load({
 	id: "@vssaros/dsh-chat-surface",
 	factory: require => {
@@ -189,31 +6,7 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 		const name = "vssaros-chat-surface-client";
-		// ★ 2026-11-03 touch#12：欢迎页认**会话内人格**（client.welcome.js 新增 effectiveAgentOf）——
-		//   修「切人格后是空 hero」；加上 touch#11 的「Bots 页签只显示已注册」与 touch#10 的自动重拉。
-		// ★ 2026-11-03 touch#9（用户要求「移除群聊与 Bots 工作台 + bot 配置进会话设置页签」）：
-		//   chunk 改过（client.workspaces.js 去群聊 UI、client.conversationViews.js 新增「设置」页签与 Bot 配置卡）
-		//   ⇒ 必须动入口，否则 ?rev 不变、浏览器一直吃旧 chunk。
-		// ⚠⚠ **入口指纹**（2026-10-21 真机事故后立的规矩，改 chunk 时**必须**动这里）：
-		//   客户端 chunk 的 `?rev=` 只跟**入口本文件**的 mtime/ctime/size 走
-		//   （官方 `artifactRevision()` = framedHash("plugin-artifact", [mtime, ctime, size, …])）
-		//   ⇒ **只改 `client.*.js` 而不改入口 ⇒ rev 不变 ⇒ 浏览器继续吃缓存里的旧 chunk** ✗✗
-		//   （今天就因此丢了侧栏「主页」那一行：18:15 改了 client.workbenchNav.js，没动入口 ⇒
-		//    rev 没变 ⇒ 用户窗口里侧栏仍是旧版；22:17 补改入口后才恢复。）
-		// ⇒ 规矩：**改任何 `client.*.js` 之后，把下面这个 stamp 改掉**（守卫会查 ⇒ 漏了必红）✓
-		// ★ 2026-11-10 收口：默认应用改名后的注释清理，重建入口 mtime（chunk ?rev 跟着变）。
-		// ★ 2026-11-10 收口：飞书应用选择并入 Channel 绑定卡、独立「飞书配置」卡移除（并发改动后重建入口 mtime）。
-		// ★ 2026-11-10 收口：群设置 Channel 绑定 + 并发 chunk 改动后重建入口 mtime（chunk ?rev 跟着变）。
-		// ★ 2026-11-10：知识库根选择工具卡改完 chunk 后重建入口 mtime（chunk ?rev 跟着变）。
-		// ★ 2026-11-10：选根工具卡 keyed 槽补唯一 id 后再重建一次入口 mtime。
-		// CLIENT_BUILD_STAMP 2026-12-01 左下角账号/更新 chunk 改为逐个装载（修打包 EXE 整批 install 被一个坏 chunk 带走）⇒ 重刷入口 mtime / chunk rev
-		// ★ 2026-12-01：创建项目弹窗底部按钮改用官方按钮令牌 + 作用域 CSS 兜底（修白底白字主按钮 / 取消被全局 button 规则撑成大白块）⇒ 重刷入口 mtime / chunk rev
 		const CLIENT_BUILD_STAMP = "2026-12-02/工作区下拉彻底取消自动展开/130+2026-12-01/创建项目弹窗按钮样式修复/129+2026-12-01/左下角账号与更新chunk逐个装载修打包EXE按钮丢失/128+2026-12-01/添加工作区创建项目弹窗合入main/127+2026-11-30/记忆预算设置与config导航回退合入main/126+2026-11-29/记忆预算设置与未注入config导航回退/125+2026-11-28/official-stop-fetch-and-feedback/125.1+2026-11-28/official-submission-and-compaction/124+2026-11-27/promptTransport桥变量改名避免页面桥守卫误判/123+2026-11-27/停止独立传输与撤销发送恢复编辑/122+2026-11-27/旧式问答面板缺失恢复/121+2026-11-27/提交独立传输与接收确认/120+2026-11-27/Bots请求独立超时与取消/119+0.2.464/2026-11-21/幂等前独立隐藏器/118+0.2.463/2026-11-21/幂等标记前重跑隐藏器/117+0.2.462/2026-11-21/左侧栏真实根+结构性隐藏+anchor桥/116+2026-11-21/Office安装可见反馈+无自有服务器收口/115+2026-11-21/依赖组件无自有服务器收口/114+2026-11-21/官方媒体+HuggingFace Whisper+随包Office/113+2026-11-21/依赖组件Host重启提示+静态清单回退/112+2026-11-21/依赖组件静态清单回退+源不可用重新检测/111+2026-11-21/依赖组件源不可用重新检测/110+2026-11-21/左侧栏设置依赖组件分区/109+2026-11-19/移除工作区下已隐藏空会话提示/107+2026-11-19/独立CSS命名空间修复工作区展开会话重叠/106+2026-11-19/分屏改图标并与底部面板及右栏入口同行/105+2026-11-19/Hero与活跃会话统一常驻Flex页头分屏入口/104+2026-11-18/全部工作台宿主AI助手及SSR承载/103+2026-11-18/SuperAgent执行会话及工作区可见性/102+2026-11-18/工作台作用域过滤与助手定向切区/101.1+2026-11-18/工作区locale惰性获取(修未声明服务导致侧栏不装)/100+2026-11-17/工作区行槽独立声明与官方动作镜像(修桌面注册冲突)/99+2026-11-17/工作区工具栏(内容搜索+视图八项+添加导航重试)/98+2026-11-17/Forge输入框只读工作树信息(官方快照+创建控件让位)/97+2026-11-17/官方SessionNodeItem适配(保留多根与本地操作)/97+2026-11-14/角标与列表共用可见会话集合(visibleSessionIdsOf+tabBadgeCounts第4参)/95+2026-11-14/Bots群聊新建入口与停止本轮(P0)/94+2026-11-14/工作区+新建会话补openWorkspaceSession第三参数(修agentPreset读undefined)/93+2026-11-13/删除会话后本地摘行(账本残留不影响显示)/92+2026-11-12/Dreaming 设置分组(5 个运行时键/最小增量 patch)/90+2026-11-11/移除废弃内置飞书应用(下拉统一显示默认应用)/89+2026-11-11/方案B页签角标(执行中+完成未查看/全局进度监听+快照订阅)/88+2026-11-10/移除主页工具工作台入口(offline+hidden四处同步)/87+2026-11-10/知识库根选择工具卡(模型+UI两条触发共用一张卡)/86+2026-11-10/群设置增加Channel绑定(group目标+入站进群)/85+2026-11-10/方案A hero根行只读+宿主可见失败+成功文案不谎报/84+2026-11-10/Bots行有IM连接显示气泡icon(绑定级真源)/83+2026-11-10/工作区item hover不弹tip(详情卡链路移除)/82+2026-11-10/工作区item chip展示多根+点击下拉/81+2026-11-10/P2-F 动作边界说明+hover延迟真源+裸色值收敛/80+2026-11-10/P1-E 术语统一(N 个根 + 三层隔离)/79+2026-11-10/hero首屏装载会话视图chunk(修编辑Bot右栏不弹+中栏当前不可用+入口收尾)/78+2026-11-10/P1-C 常驻多根列表+P1-D 统一切换反馈/77+2026-11-10/P0-A,B 状态驱动根集作用域条+多根受限清单(不谎报可写范围)/76+2026-11-10/创建绑定在新增应用时自动先保存(修静默无反应)/75+2026-11-10/hero下群设置改右栏内联页签(同编辑Bot)/74+2026-11-10/已绑定Channel项可展开编辑(回填+局部update)/73+2026-11-10/Bots页签bot与群行选中态(亮底+品牌竖条+互斥选中记忆)/72+2026-11-10/Channel绑定卡方案A(说明进tip+双行item+表单折叠)/71+2026-11-10/群设置与Bot设置统一走官方右栏页签(带关闭按钮)/70+2026-11-10/默认飞书应用统一命名/69+2026-11-10/hero下编辑Bot改右侧栏设置页签(可关闭)/68+2026-11-10/群会话retain判据+可见失败+rebind自愈+旁路统一+分工日志/67+2026-11-10/群设置UI复刻DSBot弹层(四档唤醒+头像+审批+清空解散+入口收尾)/66+2026-11-10/Channel绑定内选飞书应用+移除飞书配置卡/65+2026-11-10/群聊选中态上报+建群自动绑定+转投可见错误/64+2026-11-10/新建飞书绑定补groupPolicy(枚举来自channelDefs)/63+2026-11-09/选群跨工作区保持(显式选中态+rebind恢复群会话)/62+2026-11-09/移除渠道页签+Bot设置页飞书配置(全局应用池下拉)/61+2026-11-09/Bot设置页补Channel绑定(新建/启停/删除+人操作+fail-closed提示)/60+2026-11-09/hero下编辑Bot改中栏独立页(含GETdraft双层修复)/59+2026-11-09/移除设为主Bot(菜单+flags自愈+反向验证)/58+2026-11-09/Bot右键菜单事件时序修正/57+2026-11-09/渠道凭据保存就地反馈与掩码回显/56+2026-11-09/Bots页签Bot右键菜单复刻DSBot(10项+flags+编辑直达+守卫反向验证+入口收尾)/55+2026-11-09/渠道绑定去Bots配置改事件交接(修404白屏+守卫收紧)/54+2026-11-09/胶囊主页交接修复+IDE创建加固/52+2026-11-09/创建Bot链路修复(权威校验+registered+欢迎卡交接)/51+2026-11-09/群设置落官方右栏(独立页签+关闭)/50+2026-11-09/建群即时推送与401可见/49+2026-11-09/群设置改独立页(页签+页内关闭)/48+2026-11-09/本地Agent设置页入口与引擎徽标/47+2026-11-07/后台干活状态/46+2026-11-07/群聊选择卡/45+2026-11-07/群行实时状态/44+2026-11-07/入口交接提示与接管/43+2026-11-07/右栏开始页浏览器入口/42+2026-11-07/右栏浏览器交接卡与时限授权/41+2026-11-06/群工具卡成员回复按Markdown渲染/40+2026-11-06/忙的bot点行打开它在群里的会话/39+2026-11-06/群成员工具审批允许拒绝/38+2026-11-06/SuperAgent工作台前台不显示群tip/37+2026-11-06/工具卡认DSH收尾结果归档补全+事件带契约版本/36+2026-11-06/composer提示改群语义去掉错误按键/35+2026-11-06/群执行统一状态机+广播契约去重单例轮询+工具卡丢失收口/34+2026-11-06/群执行过程落盘重启恢复cut/33+2026-11-06/右栏已发到tip打开群成员会话时让位/32+2026-11-05/群成员会话composer活动行+回退对话乐观发送queueSteer/31+2026-11-05/Bots行DSBot状态动画(头像姿态+shimmer+彩点)/30+2026-11-05/第一批(@群intake跳过+状态节点错误兜底+只读MemberDock)/29+2026-11-05/P0P1(建群同步快路径幂等+Bots事件级即时刷新)/28+2026-11-05/@群执行UI(引用会话转投+全局进度浮层+Bots自动刷新+群卡完成态)/27+2026-11-05/右侧栏内嵌浏览器(client.rightbarBrowser.js)/26+2026-11-03/工作区记忆P3(记忆页内联历史:看某一版+回滚二次确认+差异行去列表符)/05+2026-11-03/工作区记忆P3(记忆页内联历史:看某一版+回滚二次确认)/04+2026-11-03/工作区记忆P2(完整页入口+历史徽标+认领旧记忆+自动提交开关可写)/03+2026-11-02/记忆页签加工作区维度(工作区|Bot分段+多根切换+新建/编辑)/02+2026-11-02/会话视图四页签(记忆/技能/待办/记忆设置)/01+2026-10-22/模式chip当前名称不冒充(P0-1)/03+第三方工作台固定到侧栏+空白会话预选Bot(P0-2)/04+固定行启动兜底也同步(重启后固定图标不丢)+2026-10-22/工作流页改左右两档(左列表右画布)+2026-10-22/工作台导航登记商城(主页不显示商城的修复)+2026-10-22/DEFAULT_ITEMS登记并行工作台+2026-10-22/模型下拉框加创作模型三行(S2)/07+2026-10-22/品牌改名Saroasis-harness(品牌位+页面title)+2026-10-23/中栏工作台面板不被救援抢回会话+2026-10-23/desktop窗口加更新入口(随包插件+一键升级应用)/02+2026-10-23/更新面板加五类资产升级检查(skill/mcp/agent/工作流/工作台)+2026-10-23/工作台导航登记萨罗斯平台(studio)+2026-10-23/页签支持拖拽排序/02+2026-10-23/更新行不透明且不压状态行+2026-10-23/LLM模型下拉移除创作模型三行(SHOW_IN_LLM_MENU=false)+2026-10-23/模型chip按方案B恢复创作模型分组(文字vs图片视频音频+二级面板搜索+首开聚焦)+2026-10-23/创作模型行直接绑click(文档级委托没命中的兜底)+2026-10-23/模型菜单选择器加结构匹配兜底(window.__vssarosCreative.probe)+2026-10-23/scan走findMenu(不再只认中文aria-label)+2026-10-23/更新行不透明不压状态行+无可升级内容时不显示更新UI+2026-10-24/账号行在所有surface接管(插件页不再露官方DeepSeek登录)+2026-10-24/侧栏隐藏官方插件行+2026-10-24/自动化任务收进工作台(侧栏那行隐藏)/02+2026-10-26/更新入口只算升级(未安装不计)+2026-10-26/侧栏工作区+按钮改走uiWorkspace.pickDirectory(修窗口模式点了没反应:旧读未声明的ctx.remote.directoryPicker+读res.value.path)+侧栏隐藏空会话(官方blank位)+页脚口径跟着剔空会话/03+2026-10-26/侧栏+变菜单:加单目录+从.code-workspace导入多根(走宿主桥importCodeWorkspace)+2026-10-28/侧栏会话item高亮跟随当前会话(官方selection优先+乐观高亮+失败撤回)/02+2026-10-28/启动不再自动展开右栏(删掉自动点expand:官方右栏默认收起,「开始」页是空栏被展开时播种的,且展开态会被持久化⇒每次启动都自动展开)+2026-10-28/「当前工作区」统一按会话cwd判(侧栏hover卡片根标记/chip名称/chip下拉三者同口径;dsh快照sessionIds只是分组记录,会话换过目录后可能挂在旧条目上)/02+2026-10-28/弹层夹视口(capsule菜单原right:0越左缘被裁+preset菜单原left:0越右缘⇒统一fitMenuBox)/02+2026-10-28/弹层改position:fixed(absolute的zIndex只在祖先层叠上下文内比较⇒被页签条压住=层级错误)/03+2026-10-29/升级面板与工作区选择器微调/04+2026-10-29/消息底部加导入到知识库按钮(client.msgImport)+endInfo)+2026-10-29/会话动作组加「新窗格」按钮(桥23 splitChatPane/同窗口左右分屏)+2026-10-29/hero空会话屏补「新窗格」入口(品牌行/只在blank时显示)+2026-10-29/会话动作组加「⋯」栏菜单(桥24 paneAction/移到最左最右最上最下+关闭这一栏)+2026-10-29/再加「⇔」拖动把手(页内拖拽移到方向)+菜单加比例项(左1/3|各半|左2/3)+2026-10-29/分屏右栏(chat-only)也装⇔与⋯(viewId前缀dsh-desk-split-识别/否则右栏无法移动关闭)+2026-10-30/按效果图:右侧格子操作移到宿主标题栏;页面去掉⇔与右栏⋯;主栏⋯改为「布局▾」(新窗格/主栏宽度/自动排列/平均分配/关闭全部)+2026-10-30/桌面独立格子(dsh-desk-split-)不显示会话页签条+2026-10-30/hero右上角新增窗口入口(判据data-content-phase=hero/贴官方打开侧边栏左侧不遮挡/几何自证)+移除顶部「布局▾」菜单(用户要求)+2026-10-29/导入落点改为库/raw+2026-10-29/导入落点库raw+修复body行+2026-10-29/导入落点库raw+修复body行+2026-10-30/侧栏工作区会话item加状态灯(运行中绿脉动/等你回答黄/空闲灰/读不到不画)+2026-10-30/desktop走dsh原生·IDE走IDE分流(shell.ide 唯一判据:tools/fileCards/cardActions/openInApp/subagents 五处早退+changes-review放行官方右栏)+2026-10-31/hero「新增窗口」改事件驱动(切工作台页同帧隐藏:workbenchPanelActive快速否+TAB_CHANGE_EVENT订阅,轮询400ms兜底)+2026-11-02/会话行UI对齐dsh-desktop(圆点状态灯+未读点+双击就地改名+时间戳绝对时间)+未读(本地集合/打开即已读/右键可切)+删除改用detachSession摘账本(不再污染归档)+菜单补分叉+2026-11-02/复刻官方会话行itemUI(行32px/leading16×20格/标题14px/时间10px悬停隐藏/图钉改SVG+悬停隐藏/悬停才出行尾⋯并接同一菜单/idle不画状态点/分组行34px)+2026-11-02/补官方会话行hover卡片(800ms延迟/标题+相对时间+绝对时间+根名+状态行+复制标题;菜单开或拖拽中禁用)+2026-11-02/会话行标题回落改官方口径「未命名」(不再显示session-uuid)+行原生title去掉(避免与hover卡片双浮层,id移进卡片)+工作区行改官方projectRow(folder图标hover换三角箭头,去掉「N个根」徽标)+2026-11-02/会话行标题回落改官方口径「未命名」(不再显示session-uuid)+行原生title去掉(避免与hover卡片双浮层,id移进卡片)+工作区行改官方projectRow(folder图标hover换三角箭头,去掉「N个根」徽标)+2026-11-02/会话行标题回落改官方口径「未命名」(不再显示session-uuid)+行原生title去掉(避免与hover卡片双浮层,id移进卡片)+工作区行改官方projectRow(folder图标hover换三角箭头,去掉「N个根」徽标)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)+2026-11-02/会话/工作区行补齐官方细节(标题溢出两端12px淡出data-scrolled/clipped+悬停横向滚动+官方data-row-key锚点)++2026-11-12/右栏浏览器浮钮改为无交接不渲染(方案A)/91";
-		// ★ 2026-11-02：侧栏「工作区」区改成 **会话 / Bots** 两个页签（`client.workspaces.js`：
-		//   Bots 页签列 bot 名册，点 bot ⇒ 中栏打开它最近一条会话）。
-		// ★ 2026-11-03（用户要求）：群聊功能与 Bots 工作台整体下线；bot 配置改为会话视图「设置」页签
-		//   （`client.conversationViews.js`），右上角「Bot ⚙」与右栏 Bot 设置面板一并删除。
-		// 挂到 window 上 ⇒ 真机取证能一眼看出"这个窗口跑的是哪一版"（`window.__vssarosChatSurfaceBuild`）✓
 		try { window.__vssarosChatSurfaceBuild = CLIENT_BUILD_STAMP; } catch { /* 极端环境 */ }
 		// 注意：**不**把 `workspaces` 加进 inject —— 本仓库实测结论是 Cordis 4 的 inject 数组是
 		// 硬依赖（object 形式没有 optional 语义），未就绪会让整个插件不 apply（比缺这个功能更糟）。
@@ -262,14 +55,11 @@ window.__ModuleLoader__.load({
 			// 工作流执行进度条（dock，2026-10-20）：消费 Host 的 `/x/workflow/api/run/status`。
 			// 没有 running 时组件自己 return null ⇒ dock 不占位 ✓。
 			"./client.workflowRun.js", "./client.msgImport.js",
-			// ★ 2026-11-10：初始状态未配置知识库文件夹根目录时，聊天框弹出的「选根」工具卡
-			//   （模型调 kb_setup_root / 点底栏「导入到知识库」两条触发共用同一张卡）。
 			"./client.kbRootPicker.js",
 			// ★ 2026-11-02（用户要求「在轨迹右侧加 记忆 / 技能 / 待办 / 记忆设置 四个页签」）：
 			//   槽 `conversation.view`（list/session）—— 官方 chat=0、trajectory=10，
 			//   我们取 20/30/40/50，稳定排在轨迹右侧 ✓（明细见该 chunk 头注释）。
 			"./client.conversationViews.js",
-			// ★ 2026-11-05（用户要求：右侧栏里显示浏览器内容）：页签体 + 占位矩形 + 宿主内嵌 WebContentsView。
 			"./client.rightbarBrowser.js"];
 
 		/** 菜单最小宽度（px）——见 fitMenuSize 里 minWidth 的说明。 */
@@ -409,11 +199,8 @@ window.__ModuleLoader__.load({
 				sessionId: bridge && bridge.sessionId ? bridge.sessionId : null,
 				opened: false,
 				attempts: 0,
-				// ★ 2026-10-22：Host 回过 401（token/cookie 失效 ⇒ Host 已重启）—— 见下方 fetch 观察器
 				authFailed: false,
 				// `error` = **当前**是否坏着（成功打开会话时清空 ✓）；历史留 `lastError` / `lastOpenError`。
-				// 2026-10-12 实测教训：从前成功后不清 ⇒ 白屏诊断里报的是**陈旧错误**，
-				// 把"其实已经恢复"也读成"还坏着" ✗。
 				error: null,
 				lastError: null,
 				lastOpenError: null,
@@ -591,13 +378,6 @@ window.__ModuleLoader__.load({
 				}
 			});
 
-			// ★ 2026-10-24（工作台样板：小红书笔记，doc/xhs-workbench-fix-plan.md 硬伤 3）：
-			//   **composer 预填**通道 —— 工作台把草稿变成一段指令，由这里落笔到输入框（**不自动发送**）。
-			//   为什么要走事件：注册式工作台拿到的 `conversation` 只是**停靠节点**（宿主 portal 进来的），
-			//   拿不到 `inputActions`；而 chat-surface 在 `adapter.current` 上就能取到（与 `vssaros-dsh-insert` 同一套）。
-			//   三个保险：① 只写「当前会话的输入器」② 输入机不是 plain（有 @引用 / 斜杠命令）就不覆盖
-			//   ③ 结果写回 `detail.result`，调用方据此提示用户（applied / busy / phase / no-input）。
-			// 预填通道（工作台 → composer）：改动本入口是为了让 mtime 新于 chunk（守卫会查）。
 			const PREFILL_EVENT = "vssaros-composer-prefill";
 			document.addEventListener(PREFILL_EVENT, (e) => {
 				const detail = e && e.detail;
@@ -750,8 +530,6 @@ window.__ModuleLoader__.load({
 						require.async("./client.footer.js"),
 						// 同上：品牌行（logo + 标题）也要在 full 形态生效
 						require.async("./client.brand.js"),
-						// ★ 2026-10-21：设置页「工作台商城」那一行 —— 同样**只**在 full 形态装得到
-						//   （PART_CHUNKS 那段只给 chat 装 ⇒ full 窗口里它压根没被 require ⇒ 设置页没有这行 ✗）。
 						require.async("./client.market.js"),
 						// ★ 2026-10-21：侧栏底部「账号」行（IDE 账号 + dsh 账号）—— 窗口（full 形态）里才有那一行
 						//   ⇒ 与 market/footer 一样必须进这条 full 形态的 require 列表（只进 PART_CHUNKS 就不装 ✗）。
@@ -785,12 +563,6 @@ window.__ModuleLoader__.load({
 			//   新增/漏接都能被抓到 ✓（清单写成常量是为了让守卫能逐字比对，不靠正则猜 ✗）。
 			// ⚠ `client.botEntry.js`（Bots 入口）**只在没有宿主桥时**注册（它自己 gate）——
 			//   有桥时那行由 `client.agents.js` 提供（同名命令会 fail loud ⇒ 绝不能同时注册 ✗）。
-			// ★ 2026-10-21：新增 `client.botEntry.js`（无桥环境的 Bot 入口）。
-			//   ⚠ **改这里（入口）会让客户端 chunk 的 rev 变化**（rev 只跟入口 client.js 的 mtime/ctime/size 走）
-			//   ⇒ 浏览器才会重新取各个 chunk —— **只改 `client.*.js` 而不改入口，浏览器会一直吃旧文件** ✗✗。
-			// ★ 2026-10-21（模式菜单）：弹层**位置**修正（无壳兜底不再返回视口坐标 ⇒ 不再飞到右下角 ✗）
-			//   + 菜单**分组**（按"差异到底在哪"分：VsSaros 模式 / dsh 原生）⇒ 改的是 `client.preset.js`
-			//   ⇒ 这里必须跟着动一下（**rev 只跟入口走** ⇒ 不动入口浏览器就一直吃旧 chunk ✗✗）。
 			// ★ 2026-10-22：新增 `client.modelAccounts.js`（设置 → 模型：CodeBuddy 账号条 + 账号服务入口）——
 			//   设置对话框在任何 surface 都能打开、且无桥环境（dsh desktop）正是主要使用场景 ⇒ 必须走这条独立装载路径 ✓。
 			// ★ 2026-10-24（用户：「左下角的 tof 登录按钮为什么会触发官方的登录」）：`client.account.js`
@@ -801,28 +573,9 @@ window.__ModuleLoader__.load({
 			// ★ 2026-11-03：`client.openInAppMenu.js` 必须无条件装载 —— 它往官方「更多打开方式」
 		//   下拉注入 VsSaros 项。放 PART_CHUNKS 会在 desktop 主栏（surface=full）完全不装 ✗
 		//   （真机探针：有 `.OMoRSG_chevron` 的页面 performance 里查不到 openInApp chunk）。
-		// ★ 2026-11-11 touch（用户要求「dsh 侧聊天框 UI 右上角移除 VsSaros 按钮」）：
-		//   `client.hideBridgePing.js` 从 PART_CHUNKS 移进 ALWAYS_CHUNKS —— 它遮蔽旧版 bridge
-		//   插件的 P0 自检按钮；PART 只在 surface=chat 装，desktop 主栏（full）会露出那颗按钮 ✗。
-		//   按钮真源已在 vssaros-bridge/lib/client.js 删除，这层只兜旧版本/浏览器缓存。
-		//   ⚠ 改入口同时让客户端 chunk 的 rev 变化（否则浏览器继续吃旧 chunk）。
-		// ★ 2026-11-11（用户：一个 Bot 对应多个会话 ⇒ Bot 聊天框右上角要「聊天历史」）：
-		//   `client.botHistory.js` 必须无条件装载 —— 旧「🕘 历史会话」在 PART_CHUNKS，
-		//   full 形态一枚 PART 都不装 ⇒ desktop 主栏根本没有历史入口 ✗。
-		//   新 chunk 只在 Bot 会话渲染，且 `client.sessions.js` 在 Bot 会话让位 ⇒ 永远只有一枚。
-		// ⚠ 2026-11-11 touch②：改了 chunk（client.botHistory.js / client.sessions.js）就必须再动入口，
-		//   rev 只跟入口的 mtime/ctime/size 走 ⇒ 否则浏览器一直吃旧 chunk，看起来像"功能没做"。
-		// ★ 2026-11-19（用户报障「模式下拉框 UI 位置错误」）：`client.preset.js` 的无壳 `fitMenu`
-		//   兜底仍返回旧 absolute 口径 `left: 0` ⇒ 覆盖 `position: fixed` 菜单的视口坐标 ⇒ 菜单
-		//   被钉在视口最左缘（跑到 chip 左边、盖住会话列表）✗。改了 chunk 就必须再 touch 本入口 ✓。
-		// ★ 2026-11-28（桌面首帧实测：115 个客户端资源 ÷ 6 并发 ⇒ 首帧多等 7–10s）：
-		//   ALWAYS_CHUNKS 保持完整 16 项（供 chunk 接线守卫静态对账），装载时将「设置/更新/渠道/历史」类
-		//   7 个非首帧模块放进 DEFERRED_ALWAYS_SET，等首帧空闲后再挂（仍在所有 surface 无条件加载）。
 		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.creative.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js"];
 		const DEFERRED_ALWAYS_SET = new Set(["./client.modelAccounts.js", "./client.creative.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.botHistory.js"]);
 		const DEFERRED_CHUNKS = ALWAYS_CHUNKS.filter(p => DEFERRED_ALWAYS_SET.has(p));
-			// ★ 2026-11-03（用户要求）：右上角「Bot ⚙」（client.botSettingsBtn.js）已删 —— bot 配置统一进
-			//   会话视图的「设置」页签（client.conversationViews.js，order 60，与记忆设置合并）。
 			Promise.resolve().then(() => require.async("./client.promptTransport.js"))
 				.then(async part => {
 					await part.install(ctx, { bridge, state });
@@ -844,13 +597,6 @@ window.__ModuleLoader__.load({
 					state.partErrors = Object.assign({}, state.partErrors, { "client.submissionControls.js": String(error?.message || error) });
 					console.error("[vssaros] submission controls failed to load", error);
 				});
-			// ★ 2026-12-01（打包 EXE 报障「左下角按钮丢失」）：两批 ALWAYS chunk 原来都先
-			//   `Promise.all(list.map(require.async))`、再一次性 `install` ⇒ **一损俱损**：
-			//   包里只要有一个 chunk 404 / 卡住 / 抛错，整批的 `install` 全被跳过 ✗。
-			//   左下角账号 chip（client.account.js，设置/依赖入口）与「↑ 更新」（client.upgrade.js）
-			//   同在 DEFERRED 批 ⇒ 一起消失；而页脚状态行走 BLANK_SESSION_PARTS 先装好了 ⇒
-			//   屏幕上只剩「VsSaros · N 个工作区 · M 条会话」（正是真机截图的形状）。
-			//   现在每个 chunk 各自 load + install + 报错：坏一个不带走其它 16 个，且报错点名文件 ✓。
 			const loadAlwaysChunk = (file) => Promise.resolve()
 				.then(() => require.async(file))
 				.then((part) => {
@@ -878,7 +624,6 @@ window.__ModuleLoader__.load({
 					try { console.error("[vssaros] chunk 装载失败（always-parts）：" + msg); } catch { /* 无 console */ }
 				});
 
-			// ★ 2026-11-28（方案 B）：非首帧必需的那 7 个模块等首帧画完再挂（仍在所有 surface 无条件加载）。
 			// ★ 2026-12-01：延迟批改成**独立链**（不再挂第一批的 Promise.all，第一批卡住也带不走它）；
 			//   idle 等待另加硬兜底定时器 —— 后台/隐藏的 WebContentsView 里 requestIdleCallback 可能永不回调。
 			Promise.resolve()
@@ -926,9 +671,6 @@ window.__ModuleLoader__.load({
 				installWorkbenchSurface(ctx, bridge, state);
 				return;
 			}
-			// ★ 2026-12-01：无桥（dsh 原生 desktop）也要能装「创建项目」弹窗。
-			//   PART_CHUNKS 仍只在 chat/full 装；ALWAYS_CHUNKS 里的弹窗只挂一个默认不显示的
-			//   shell.overlay 组件，不依赖会话绑定 ⇒ 让它先过这道 surface 闸门。
 			const surfaceAllowsUiParts = !bridge || bridge.surface === "chat" || bridge.surface === "full";
 			if (!surfaceAllowsUiParts) {
 				return;
@@ -938,16 +680,8 @@ window.__ModuleLoader__.load({
 			//   · `client.workspace.js` —— hero 上官方那条扁平根列表必须被我们的主从两栏面板顶掉
 			//   · `client.hero.js` / `client.welcome.js` —— 首屏换皮
 			// 其余部件要会话事实（roster / 人格 / 待办…），等首次重绑拿到真会话 id 再补装一次。
-			// ★ 2026-10-21 补 `client.footer.js`：桌面窗口的侧栏页脚**就是「回到 IDE」的入口**
-			//   （页面桥 `focusIde`）。不放进这里的后果：桌面窗口若没拿到会话 id（例如启动时没开文件夹 ⇒
-			//   `_ensurePopoutSessionId` 返回 undefined），PART_CHUNKS 一条都不装 ⇒ 那行页脚不存在
-			//   ⇒ **窗口里没有任何回 IDE 的路** ✗（正是本次要修的那件事）。
-			//   它自己按 `chatOnly === false` 门控 ⇒ IDE 聊天框里装进来也是空转 ✓。
 			// ★ 2026-10-21 再补 `client.brand.js`：品牌行（logo + 标题）在**空白会话屏也在渲染**，
 			//   不装它的话"桌面窗口没拿到会话 id"时左上角又回到官方的鱼形标 + deepseek ✗。
-			// ★ 2026-10-21 补 `client.workbenchNav.js`：页签条（常驻 overlay 槽）**不依赖会话** ——
-			//   它只读 DOM 几何 + 自己的 localStorage ⇒ 首屏还没绑到会话时也该有 ⇒
-			//   否则窗口模式首屏（没 sessionId ⇒ 只装 BLANK_SESSION_PARTS）里**整条页签条不存在** ✗。
 			// ★ 2026-10-27 补 `client.workspaces.js`（用户截图：窗口模式下侧栏工作区是**官方平铺列表**、
 			//   没有多根单条目）：它注册 `sidebar.workspaces`（priority -10）遮蔽官方 WorkspaceBrowser，
 			//   只读 workspaces/sessions 快照、**完全不依赖会话**。漏了它的后果正是本次报障 ——
@@ -959,10 +693,6 @@ window.__ModuleLoader__.load({
 			//   install() 里注册官方右栏「群设置 / Bot 设置」页签类型并挂 window.__vssarosOpenRightXxx。
 			//   hero（bridge.sessionId 为空）只走 BLANK_SESSION_PARTS ⇒ 漏了它 ⇒ 两个承载面同时缺席。
 			//   放进这里后 rebind() 的 PART_CHUNKS.filter(…BLANK_SESSION_PARTS…) 自动去重，不会重复 install ✓。
-			// ★ 2026-11-29 补 `client.skin.js`（真机日志定位：B 方案 `dshDesktop.ts` 创建视图时不传 sessionId，
-			//   之后 `WaitViewSelector` 等待 `[data-vssaros-wb-tabstrip],[data-vssaros-guide-root],style[data-vssaros-skin]`；
-			//   前两个在聊天视图上不出现，而 `style[data-vssaros-skin]` 由 `client.skin.js` 注入 —— 漏在 `BLANK_SESSION_PARTS`
-			//   之外导致 B 方案永远不加载 `client.skin.js`，每次启动 100% 白等满 5s `selector timeout` 且首屏缺皮肤 ✗✗）。
 			const BLANK_SESSION_PARTS = ["./client.skin.js", "./client.workspace.js", "./client.hero.js", "./client.welcome.js", "./client.footer.js", "./client.brand.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.conversationViews.js", "./client.worktreeChip.js"];
 			let restPartsInstalled = !!(bridge && bridge.sessionId);
 
@@ -1056,11 +786,6 @@ window.__ModuleLoader__.load({
 			let registered = false;
 			/** 实际发出过几次 create（诊断；**不再设上限**，见下方策略说明）。 */
 			let registerTries = 0;
-			// ★ 2026-10-18 重试策略（真机日志定案：冷启动窗口里 2 次额度全部耗尽 ⇒ 之后链路恢复也无人重试）：
-			//   · 同一时刻**只有一个 create 在途**（并发重发会互相覆盖/冲突）；
-			//   · 在途超过 `REGISTER_REISSUE_MS` 仍无返回 ⇒ 允许再发一次（旧的若迟到成功，roster 里有了就行）；
-			//   · 失败（含"返回了但 roster 里仍没有"）⇒ 按退避序列再试，**不设总次数上限**（只要用户还停在 hero，
-			//     就一直有下一次）；成功即停。
 			let registerPending = false;
 			let registerStartedAt = 0;
 			let registerNextAt = 0;
@@ -1233,9 +958,6 @@ window.__ModuleLoader__.load({
 				// 事件在本插件装好之前就派发过了 ⇒ 补读主进程留下的标记
 				if (window.__vssarosMuxReady) { onMuxReady(window.__vssarosMuxReady); }
 			} catch { /* 连接加速失败 ⇒ 退回官方退避 */ }
-			// ★ 2026-10-19：把**登记失败的真实原因**暴露到 DOM（诊断/取证用）。
-			//   状态条只放截断版（一行），完整原文在这里 —— 之前"登记会话失败"没有下文，
-			//   用户和排查者都只能猜（本次就是猜不出 conflict / 归属 / 无效 workspaceId 哪一种 ✗）。
 			const exposeRegisterError = () => {
 				try {
 					if (!document.body) { return; }
@@ -1388,10 +1110,6 @@ window.__ModuleLoader__.load({
 			// 超过 60 秒再露出「重试」按钮（立即重置所有退避，马上重来一轮）。会话一打开就移除。
 			// 纯 DOM、不依赖 dsh 的槽位（hero 在官方 inert 区域里，插槽不一定渲染）✓。
 			// 阈值可被 `window.__vssarosConnectTuning` 覆盖——仅供 e2e 缩短等待，生产不设。
-			// ★ 2026-10-22（真机：Host 重启换 token ⇒ 页面拿旧 token/cookie 重连 ⇒ Host 回 **401**
-			//   ⇒ 旧实现完全无感知（client.js 里连 401 这个词都没有）⇒ 永远「正在重新连接 Host…」✗✗）。
-			//   实测 Host 的校验：当前 token ⇒ 303 + `dsh-auth-*` cookie；旧 token / 无 token ⇒ **401**。
-			//   这里只**观察**（不改语义）：看到 401 就记一笔 ⇒ 状态条改文案、重试改成"真的重载" ✓。
 			const markAuthFailed = () => {
 				if (state.authFailed) { return; }
 				state.authFailed = true;
@@ -1438,17 +1156,12 @@ window.__ModuleLoader__.load({
 				// ★ 401 必须**先于** "重新连接" 说：这不是"慢"，是"token 换了，重连永远好不了" ✗
 				if (state.authFailed) { return "Host 已重启（登录已失效）—— 请从 IDE 重新打开，或点「重试」重载"; }
 				if (!rpcReadyEarly()) {
-					// ★ 2026-10-19（真机日志）：Host 冷启实测 **24s**（24 个插件）+ 客户端连接阶梯 **17.7s / 6 次抖动**
-					//   ⇒ 前 10~20 秒一定会看到这条。原文案只写"正在连接 Host…"，用户无法判断是"慢"还是"死" ✗
-					//   ⇒ 给出**预期时长**；曾经连上过的话说"重新连接"（语义不同，别混）。
 					return state.everReady
 						? "正在重新连接 Host…"
 						: "Host 正在启动（首次约 20–30 秒）";
 				}
 				// 熔断：连续超时 ⇒ 已停止再发请求（再发只会继续占满连接）。必须写明原因与出路。
 				if (longCallsBroken()) { return "与 Host 的连接无响应，已暂停重试——请点「重试」，或执行命令「DSH: 重启 Host」"; }
-				// ★ 2026-10-19：`openWorkspace` 超时过 ⇒ 明确说出来（从前只会停在"正在打开会话…"，
-				//   用户与排查者都不知道卡在连接工作区这一层 ✗）。
 				if (state.alignTimeouts) { return "工作区连接超时，正在重试"; }
 				if (state.registerWaitingOwner) { return "等待工作区就绪…"; }
 				if (registerPending) { return "正在登记会话…"; }
@@ -1465,7 +1178,6 @@ window.__ModuleLoader__.load({
 			const renderStatus = () => {
 				if (!document.body) { return; }
 				exposeRegisterError();   // 每帧把真实原因同步到 dataset（清空时也删掉）
-				// ★ 2026-10-19：记住"曾经连上过" —— 用于区分「Host 正在启动」与「重新连接」（文案不同，见 statusText）
 				if (rpcReadyEarly()) { state.everReady = true; markTiming("rpc"); }
 				const waited = Math.round((Date.now() - bindStartedAt) / 1000);
 				const showAfter = typeof tune().showAfterMs === "number" ? tune().showAfterMs : 3000;
@@ -1502,8 +1214,6 @@ window.__ModuleLoader__.load({
 				if (!sid) {
 					return;
 				}
-				// ★ 2026-10-17：roster 规模在**每 tick 最开始**就记一次 —— 从前写在"未打开"分支里，
-				//   会话一开成功就提前 return ⇒ 自证恒 `rosterSize:null`（e2e 因此误红 ✗）。
 				try {
 					const l = ctx.sessions && ctx.sessions.list ? ctx.sessions.list.getSnapshot() : null;
 					state.rosterSize = l && l.byId ? Object.keys(l.byId).length : 0;
@@ -1528,12 +1238,6 @@ window.__ModuleLoader__.load({
 				if (document.querySelector('[data-composer-card]')) { markTiming("composer"); }
 				const opened = !!document.querySelector('[data-sidebar-right-session="' + sid + '"]');
 				if (opened) {
-					// ★★ 2026-10-20（用户：「好像是聊天框加载了一个已经被删除的会话」）：
-					//   DOM 里有该会话节点 ≠ 会话真的在 dsh 花名册里。实测自证：
-					//     opened=true / composer=true 但 lastOpenError = sessions.retain: unknown session …
-					//   ⇒ 页面把**残留/恢复的 DOM** 当成了"已打开"，显示的是上一次的内容 ✗。
-					//   这里把"DOM 有、roster 无"如实标出来（`staleOpen`），并**清掉**已过期的
-					//   `lastOpenError`（成功之后还挂着旧错误，会让人以为一直是坏的 ✗）。
 					try {
 						const snap = ctx.sessions && ctx.sessions.list ? ctx.sessions.list.getSnapshot() : null;
 						const inRoster = !!(snap && snap.byId && snap.byId[sid]);
@@ -1568,12 +1272,6 @@ window.__ModuleLoader__.load({
 				idleTicks += 1;
 				// 降频线（默认 240 tick = 120s；e2e 可经 `__vssarosConnectTuning.degradeAfterTicks` 缩短，生产不设）
 				const degradeAt = typeof tune().degradeAfterTicks === "number" ? tune().degradeAfterTicks : 240;
-				// ★ 2026-10-18 **不再放弃**。此处曾是"连续 120 秒开不出来就 `clearInterval` 永久停止"，
-				//   真机日志（`giveUps:1`，Host 冷启动期间页面链路不稳）证明这是错的：冷启动窗口一过，
-				//   链路早就恢复了，可轮询已经死了 ⇒ 页面从此永远停在 hero，6 分钟后仍如此。
-				//   ⇒ 超过 `degradeAt`（默认 240 tick = 120s）改为**降频**（每 60 tick = 30s 做一轮），一直试到成功；
-				//   `openGiveUps` 改记"进入降频的次数"（名字沿用以免动自证口径）。
-				//   用户点状态条上的「重试」或换绑会把 `idleTicks` 清零回到全速。
 				if (idleTicks === degradeAt + 1) {
 					state.openGiveUps = (state.openGiveUps || 0) + 1;
 					state.degraded = true;
@@ -1670,16 +1368,6 @@ window.__ModuleLoader__.load({
 							});
 						}
 					}
-					// ★★ 2026-10-20（真机：每打开一次会话就多出空会话，今天 60 个新会话目录里 52 个是 Host 铸的）：
-					//   Host 的 `session.create({sessionId})`（dsh-api-session-controller `claim()`）语义是：
-					//     · Host **没有**这条会话 ⇒ 按请求的 id 新建 ✓
-					//     · 有、且是空的 ⇒ 复用 ✓
-					//     · 有、但**已经开始过回合** ⇒ **另铸一条新会话**，返回新 id ✗
-					//   从前这里一连上就 create ⇒ 打开任何有历史的会话都会多造一条空会话，
-					//   而且返回的是新 id ⇒ `rosterHas(sid)` 仍为 false ⇒ 还白等一轮退避（实测 openRetries:4、3.5s 才在屏）。
-					//   ⇒ **先拉一次列表**（`rosterListed`），列表里有就直接打开，不再 create；
-					//     只有列表**确认没有**这条会话时才允许 create（此时 Host 必定按请求的 id 建，不会铸新）。
-					//     列表拉取失败时也放开 create（退回旧行为：宁可多一条空会话，也不能打不开）。
 					if (rpcReadyEarly() && !rosterHas(sid) && (rosterListed || rosterListFailed) && !longCallsBroken() && !longCallPending
 						&& nowT >= registerNextAt
 						&& (!registerPending || nowT - registerStartedAt > REGISTER_REISSUE_MS)) {
@@ -1764,11 +1452,6 @@ window.__ModuleLoader__.load({
 					//   （e2e 里表现为第二次 refresh 发不出去；生产里表现为"永远 8s 一发"）。
 					//   正确的“拉到了”= **本会话**已在 roster。
 					if (rosterHas(sid) && rosterAttempts > 0) { rosterAttempts = 0; rosterBackoffMs = ROSTER_BACKOFF_MS[0]; }
-					// ★★ 2026-10-18（真机：`rosterRefreshing` 恒 true、页面最终卡死）：
-					//   ① **连接就绪前不发**：`workspaces` 快照为空 = 客户端 RPC 还没通，
-					//      这时发 `sessions.refresh()` 只会进入"发了→超时→再发"的互相取消循环
-					//      （738 条列表本身就慢，5s 一发的重试会把上一次不断作废 ✗）。
-					//   ② **指数退避**：8s → 20s → 45s → 90s，给单次拉取留够时间。
 					const rpcReady = (() => {
 						try {
 							const w = typeof ctx.get === "function" ? ctx.get("workspaces") : undefined;
@@ -1781,8 +1464,6 @@ window.__ModuleLoader__.load({
 						lastRosterRefreshAt = Date.now();
 						try {
 							// ⚠ 服务面上的方法名是 **refresh()**（内部才调 manager.refreshList()）——
-							//   2026-10-17 实测：写 `refreshList()` 时 `typeof` 判空直接跳过，
-							//   错误字段恒空、roster 恒 0，白查一轮 ✗。两个名字都试，记录用的哪个 ✓。
 							const svc = ctx.sessions;
 							const fn = svc && (typeof svc.refresh === "function" ? svc.refresh
 								: typeof svc.refreshList === "function" ? svc.refreshList : null);
@@ -1799,10 +1480,6 @@ window.__ModuleLoader__.load({
 								rosterAttempts += 1;
 								rosterBackoffMs = ROSTER_BACKOFF_MS[Math.min(rosterAttempts, ROSTER_BACKOFF_MS.length - 1)];
 								state.rosterAttempts = rosterAttempts;
-								// ★★ 2026-10-18 两层实测叠加：
-								//   ① 健康时 `sessions.refresh()` 在 757 条会话上单次 ~22s（不是挂死）；
-								//   ② 连接池被占满时它**永不返回**。所以超时设 45s（>22s 留余量），到期**记账并熔断**，
-								//      而不是再发——真请求无法取消，再发只会继续占 socket（见 longCall* 声明处）。
 								const settle = () => {
 									rosterRefreshPending = false;
 									state.rosterRefreshing = false;
@@ -1834,8 +1511,6 @@ window.__ModuleLoader__.load({
 								}).then(() => {
 									clearTimeout(timer);
 									settle();
-									// ★ 2026-10-20：拉到就**立刻**打开，不等下一个 500ms 节拍（列表里有它 ⇒ openSession 直接成功）。
-									//   若列表里仍没有，下一拍的登记闸门会放行 create（此时 Host 必定按请求 id 建，不会铸新）。
 									try {
 										if (rosterHas(sid) && currentSessionId === sid) {
 											connectFor(sid);
@@ -1954,25 +1629,12 @@ window.__ModuleLoader__.load({
 			 */
 			const navigate = (sid) => {
 				if (navState.connecting) { return; }
-				// ★★ 2026-10-18 真机日志定位：`openSession` 返回 **Promise**，不接住就是
-				//   "未处理的拒绝" —— 界面零反应、`openRetries` 也不涨（日志
-				//   `attempts=68 / openRetries=0 / lastOpenError=null` 正是这个形态 ✗✗）。
-				//   这里补接：`unknown session` 计重试（预期内瞬时态），其它错误记 `lastOpenError`。
 				const onRejected = (e) => {
 					const msg = String((e && e.message) || e || "");
 					if (!msg) { return; }
-					// ★★ 2026-10-19（真机日志：`Sidebar Session opening failed: Session reference
-					//   "vssaros-chat-…" is released`）：
-					//   被 release 的会话直接 `openSession` 必定失败，而从前这里只记 `lastOpenError`
-					//   ⇒ **没人重新拿引用、也不重试** ⇒ 界面永久停在「正在打开会话…（已等待 N 秒）」✗
-					//   ⇒ 补一次 `sessions.retain(sid)`（拿回引用），下一轮 tick 的 navigate 就能成功。
-					//   节流 2s：navigate 每 500ms 一轮，不节流会变成 retain 风暴。
 					if (/unknown session/i.test(msg) || /is released/i.test(msg)) {
 						state.openRetries = (state.openRetries || 0) + 1;
 						state.lastOpenError = msg;
-						// ★★ 2026-10-19（`sessions.retain: unknown session` = 会话不在 roster）：
-						//   从前这里只记一次数 ⇒ 下一轮仍走 60~120s 的长退避 ⇒ 会话刚被 Host 建好也白等 ✗
-						//   ⇒ 立刻把"重拉 roster / 重新自登记"的闸门打开，下一 tick 就重试。
 						if (/unknown session/i.test(msg)) {
 							rosterBackoffMs = ROSTER_BACKOFF_MS[0];
 							rosterAttempts = 0;
@@ -2000,10 +1662,6 @@ window.__ModuleLoader__.load({
 					const r = ctx.uiWorkspace.openSession(sid);
 					if (r && typeof r.then === "function") { r.then(undefined, onRejected); }
 				} catch (e) { onRejected(e); }
-				// ★ 2026-10-20（实测：retry #1 在 nav+1716ms，而 session.start 在 nav+677ms 就完成了
-				//   ⇒ 重试跟"会话还没建好"无关）：这里只**记账**，不做闸门 —— 串行化只会让页面白等 696ms ✗。
-				// navigate 每 500 ms 跑一轮（直到会话在屏）⇒ 只记前 3 次，别把 40 条的账本挤满、
-				// 把更要紧的连接状态（state / mux-ready / kick）挤出去。
 				state.openCalls = (state.openCalls || 0) + 1;
 				if (state.openCalls <= 3) { pushConnLog("open", { at: Date.now(), sid: sid.slice(-10) }); }
 			};
@@ -2021,8 +1679,6 @@ window.__ModuleLoader__.load({
 				// 换绑 = 全新的一次等待：登记状态/退避/计时全部归零，并让在途的旧 create 作废（token 递增）
 				registerToken += 1; registerPending = false; registerNextAt = 0; registerErrors = 0;
 				registered = false; state.registered = false; state.registerError = null; state.registerWaitingOwner = false;
-				// ★ 2026-10-20：换绑后要**重新拉一次列表**才允许 create —— 旧列表可能早于新会话，
-				//   拿它判"Host 没有这条"会误放行 create（而目标若是已有历史的会话，create 会另铸一条）。
 				rosterListed = false; rosterListFailed = false; lastRosterRefreshAt = 0;
 				fastListPending = false; fastListDone = false;
 				bindStartedAt = Date.now();
@@ -2129,13 +1785,5 @@ window.__ModuleLoader__.load({
 		return module.exports;
 	}
 });
-// 2026-10-24 touch: 修「首次点击页签却切中主页」后刷新入口 mtime ⇒ 客户端 chunk 的 ?rev 变化，浏览器不再吃旧缓存。
-// 2026-10-28 touch: 页签面板高度兜底（client.workbenchNav.js）⇒ 同样必须动入口，否则浏览器吃旧 chunk。
-// ⚠ 编辑顺序：**先改 chunk，最后再动入口**（入口 mtime 必须最新，守卫会红）。
-// 2026-10-28 touch#2: 侧栏点会话失败要重试 + 就地可见（client.workspaces.js）⇒ 同步刷新入口 mtime。
-// ⚠ 跑过反向突变脚本之后必须**再动一次这里**：脚本重写 chunk 会刷新它的 mtime，入口就又"变旧"了。
-// 2026-10-30 touch: desktop/IDE 交互分流（新增 `isIdeChatView` + `shell.ide`；tools / fileCards / cardActions /
-//   openInApp / subagents 五处按它早退；fileCards 同时放行 `changes-review` 给官方右栏）
-//   ⇒ 同步刷新入口 mtime，否则浏览器继续吃旧 chunk（这些 chunk 全靠入口 rev 变更才会重新拉取）。
 
 

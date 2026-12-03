@@ -558,7 +558,6 @@ window.__ModuleLoader__.load({
 				.catch((e) => {
 					const status = Number(e && e.status) || (/\b401\b/.test(String(e && e.message)) ? 401 : 0);
 					const error = String((e && e.message) || e);
-					// ★ 2026-11-09：401 不能静默。除了返回给轮询方，也给全局一条事件（account chip / 状态条可订阅）。
 					try {
 						const win = typeof window !== "undefined" ? window : null;
 						const Ctor = win && (win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null));
@@ -625,11 +624,8 @@ window.__ModuleLoader__.load({
 			return (Array.isArray(list) ? list : []).map((item) => [item.callId, item.roomId, item.status, item.roomName,
 				(item.replies || []).length, (item.events || []).length, (item.speaking || []).join(","),
 				(item.failed || []).length, (item.passed || []).length, item.finishedAt || 0,
-				// ★ 2026-11-06：待审批变化（新请求 / 被批 / 超时撤回）也要广播，成员栏的「允许 / 拒绝」才跟得上
 				(Array.isArray(item.approvals) ? item.approvals : []).map((a) => a && a.id).join(","),
-				// ★ 2026-11-07：选择卡出现 / 被答掉也要广播，输入框上方的卡才跟得上
 				(Array.isArray(item.asks) ? item.asks : []).map((a) => a && a.id).join(","),
-				// ★ 2026-11-07：后台成员干完（离开 busy）也要广播，群行 / 成员行才会从「后台干活」变回去
 				(Array.isArray(item.busy) ? item.busy : []).join(","),
 				item.status === "sent" || item.status === "replying" ? bucket : ""].join(":")).join("|");
 		}
@@ -670,11 +666,8 @@ window.__ModuleLoader__.load({
 				if (!round || typeof round !== "object") { continue; }
 				const room = roomOf(round);
 				const member = room && Array.isArray(room.members) ? room.members.find((m) => m && String(m.id) === id) : null;
-				// ★ 2026-11-07：它提了问、在等用户选（比这一轮别的状态都新）
 				const myAsk = (Array.isArray(round.asks) ? round.asks : []).find((a) => a && String(a.botId) === id);
 				if (myAsk) { return result(round, "waiting", "等你选择 · " + ((myAsk.questions || []).length || 1) + " 个问题", "ask"); }
-				// ★ 2026-11-07：服务端实时给出谁还在后台干活（`busy`）。在里面 ⇒ 干活中；有这个字段却不在里面 ⇒ 它已经干完了，
-				//   不能再按这一轮那条「这一轮先不等它」事件显示成在干活
 				const busy = Array.isArray(round.busy) ? round.busy : null;
 				if (busy && busy.some((who) => isAgent(round, "", who))) { return result(round, "working", "在后台干活…", "background"); }
 				const failed = Array.isArray(round.failed) ? round.failed : [];
@@ -960,7 +953,6 @@ window.__ModuleLoader__.load({
 				const raw = storage && storage.getItem ? storage.getItem(BOT_FLAGS_KEY) : null;
 				const parsed = raw ? JSON.parse(raw) : {};
 				const out = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-				// ★ 2026-11-09：「设为主 Bot」已移除 ⇒ 旧数据里的 main 键就地清掉（下次 save 自愈）
 				for (const v of Object.values(out)) { if (v && typeof v === "object") { delete v.main; } }
 				return out;
 			} catch { return {}; }
@@ -1449,7 +1441,7 @@ window.__ModuleLoader__.load({
 				add: "添加工作区", addDirectory: "创建项目（多个源文件夹）", import: "从 .code-workspace 导入（多根）", adding: "正在添加工作区…",
 				pickerUnavailable: "宿主没有可用的目录选择器", workspaceUnavailable: "workspaces 服务不可用", canceled: "已取消选择目录（未添加工作区）",
 				addError: "添加工作区失败：{message}", opening: "工作区已添加，正在打开会话…", openError: "工作区已添加，会话打开失败：{message}", retryOpen: "重试打开会话", added: "已添加工作区：{path}",
-				pinnedSection: "置顶", pinnedHint: "置顶会话跨工作区聚合，恒在列表顶部；取消置顶后回到原工作区。", pinnedToast: "已置顶（显示在顶部置顶区）",
+				pinnedSection: "置顶", pinnedToast: "已置顶（显示在顶部置顶区）",
 			},
 			en: {
 				statistics: "All Nonblank Sessions; Unaffected by Search or View Filters",
@@ -1461,7 +1453,7 @@ window.__ModuleLoader__.load({
 				add: "Add Workspace", addDirectory: "Create Project (Multiple Folders)", import: "Import .code-workspace (Multiple Roots)", adding: "Adding Workspace…",
 				pickerUnavailable: "No Directory Picker Available", workspaceUnavailable: "Workspaces Service Is Unavailable", canceled: "Directory Selection Canceled (No Workspace Added)",
 				addError: "Add Workspace Failed: {message}", opening: "Workspace Added; Opening Session…", openError: "Workspace Added, but Opening Session Failed: {message}", retryOpen: "Retry Opening Session", added: "Workspace Added: {path}",
-				pinnedSection: "Pinned", pinnedHint: "Pinned sessions are grouped across workspaces at the top; unpin to return to the original workspace.", pinnedToast: "Pinned (shown in the top Pinned section)",
+				pinnedSection: "Pinned", pinnedToast: "Pinned (shown in the top Pinned section)",
 			},
 		};
 
@@ -1724,9 +1716,7 @@ window.__ModuleLoader__.load({
 			const byId = (options && options.sessionsById) || {};
 			const archived = (options && options.archivedIds) || [];
 			const currentId = (options && options.currentSessionId) || null;
-			// ★★ 2026-11-13：已删除会话本地隐藏（快照账本里 sid 还在 ⇒ 不主动过滤行就不消失）。
 			const deleted = toIdSet(options && options.deletedIds);
-			// ★ 2026-10-29：置顶（Host 状态）与手动顺序（本地）
 			const pins = toIdSet(options && options.pinnedIds);
 			const viewOptions = options && options.viewOptions;
 			const orderMap = viewOptions && viewOptions.orderBy === "updated" ? {} : ((options && options.orderMap) || {});
@@ -1760,7 +1750,6 @@ window.__ModuleLoader__.load({
 					//   `if (session.origin === "subagent") return false;` —— **永不列出**，
 					//   也不计入"已隐藏空会话"（它不是空会话，是另一种东西）。
 					isSubagent: s.origin === "subagent",
-					// ★ 2026-11-05：群会话与成员影子会话只属于群（Bots 页签的群行）⇒ 不进「会话」页签
 					isRoom: !!roomMarkOf(s),
 				};
 			};
@@ -1768,7 +1757,6 @@ window.__ModuleLoader__.load({
 				? list.sort((s1, s2) => (s2.at - s1.at) || (s1.id < s2.id ? -1 : 1))
 				: list;
 			for (const rec of records) {
-				// ★ 2026-10-29：组键用**记录 id**（多根工作区可能摊平出多个 dsh 条目 ⇒ 不能用 workspaceId 当键）
 				const groupKey = "rec:" + rec.id;
 				const members = items.filter((it) => it && it.workspaceId && !claimed[it.workspaceId]
 					&& rec.roots.some((r) => samePath(r.path, it.path)));
@@ -1786,7 +1774,6 @@ window.__ModuleLoader__.load({
 						const s = mkSess(sid, root && !root.isPrimary ? root.name : null, root ? root.isPrimary : true, groupKey);
 						// ★ 子代理会话永不列出（官方 `sessionVisible` 第一条）；**不算**进"已隐藏空会话"
 						if (s.isSubagent) { continue; }
-						// ★ 2026-11-05 群会话 / 成员影子会话只在 Bots 页签的群行里，同样不算"已隐藏"
 						if (s.isRoom) { continue; }
 						if (!archiveVisible(s)) { continue; }
 						// ★ 空会话不显示（2026-10-26 用户报「工作区下有大量空会话」）：
@@ -1798,7 +1785,6 @@ window.__ModuleLoader__.load({
 					}
 				}
 				if (owner && sessions.length === 0 && hiddenBlanks === 0) { continue; }
-				// ★ 2026-10-29：顺序 = 置顶前置 ⊕ 手动序（orderGroupSessions），基础序仍是时间倒序 ✓
 				rows.push({
 					kind: "group",
 					key: groupKey,
@@ -2032,7 +2018,6 @@ window.__ModuleLoader__.load({
 						reportOpenError(sid, finalMsg);
 						say(finalMsg, "error");
 						notify("warn", finalMsg);
-						// ★ 2026-10-28：真的打不开 ⇒ 撤回乐观高亮（否则会一直亮着一条**没打开**的会话 ✗）
 						try { if (typeof setCurrent === "function") { setCurrent(null); } } catch { /* 忽略 */ }
 					};
 					try {
@@ -2266,10 +2251,6 @@ window.__ModuleLoader__.load({
 								return;
 							}
 							void archiveFallback().then((archived) => {
-								// ★★ 2026-11-13：宿主 detachSession 常不可用（它只在 Host 侧实体上），
-								//   archiveSession 也可能失败。旧文案「但这条仍留在列表里」正是用户看到的
-								//   「删了没反应」。现在删盘成功后由 `done` 回调做本地摘行 ⇒ 行必消失，
-								//   文案如实说明用的哪条路径，不再报成 error ✗。
 								finish(true,
 									(found ? "已删除磁盘数据" : "磁盘上没有这条的数据")
 									+ (archived
@@ -2360,8 +2341,6 @@ window.__ModuleLoader__.load({
 				// ★ 2026-11-10：群与 bot 互斥 ⇒ 任何「选中群 / 离开群」都清掉 bot 选中态。
 				//   ⚠ 必须放在早退之前；点 bot 会先走这里再 setSelectedBot(id) 写回，顺序不能反。
 				if (readSelectedBot()) { setSelectedBot(""); }
-				// ★ 2026-11-10：闭包与 localStorage 都一致才早退；否则补写盘 + 广播，
-				//   避免「记住的群」停在旧群导致 @群 转投投错（真机 A→B→A 切不回）。
 				if (next === selectedRoomId && readSelectedRoom() === next) { return; }
 				selectedRoomId = next;
 				writeSelectedRoom(next);
@@ -2434,9 +2413,6 @@ window.__ModuleLoader__.load({
 			let workspaceAddBusy = false;
 			const addWorkspace = async (setMsg, setAddState, retryId) => {
 				if (workspaceAddBusy) { return; }
-				// ★ 2026-12-01（用户要求「点击添加工作区按钮后弹出创建项目 UI」）：区头「+」的
-				//   新入口直接开弹窗；弹窗自己多选源文件夹、填项目名并请宿主生成 .code-workspace。
-				//   不带宿主桥的 dsh desktop 也直接开弹窗（弹窗会走 dsh Host 路由落盘）。
 				if (!retryId) {
 					try {
 						if (typeof window.CustomEvent === "function") {
@@ -2544,7 +2520,6 @@ window.__ModuleLoader__.load({
 				react.useEffect(() => {
 					try {
 						// ⚠ 服务面方法名是 `refresh()`（不是 refreshList —— 后者只在 manager 上，
-						//   2026-10-17 实测写错名字时被 typeof 判空静默跳过 ✓）。
 						const svc = ctx.sessions;
 						const fn = svc && (typeof svc.refresh === "function" ? svc.refresh
 							: typeof svc.refreshList === "function" ? svc.refreshList : null);
@@ -2571,11 +2546,9 @@ window.__ModuleLoader__.load({
 				headT: { flex: "1 1 auto", fontSize: 12.5 },
 				iconBtn: { background: "none", border: "none", color: "inherit", cursor: "pointer", padding: "2px 4px", borderRadius: 4, fontSize: 12, lineHeight: 1 },
 				list: { flex: "1 1 auto", minHeight: 0, overflowY: "auto" },
-				// ★ 2026-12-02 codex 式「置顶」分组：顶部常驻、虚线框把它们与普通工作区分开
 				pinnedZone: { margin: "4px 4px 6px", padding: "2px 2px 4px", borderRadius: 10, border: "1px dashed var(--dsw-alias-border-l2, #383838)", background: "var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.04))" },
 				pinnedSec: { display: "flex", alignItems: "center", gap: 6, padding: "7px 8px 3px", fontSize: 11, fontWeight: 600, color: "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)" },
 				pinnedSecCt: { fontWeight: 500, color: "var(--dsw-alias-label-tertiary, #737373)" },
-				pinnedHint: { margin: "0 8px 2px", padding: "6px 9px", borderRadius: 8, border: "1px solid var(--dsw-alias-border-l1, #3a3a3a)", fontSize: 10.5, lineHeight: 1.5, color: "var(--dsw-alias-label-tertiary, #737373)" },
 				pinnedWsTag: { flex: "0 0 auto", fontSize: 9.5, lineHeight: "15px", padding: "0 6px", borderRadius: 4, border: "1px solid var(--dsw-alias-border-l2, #383838)", color: "var(--dsw-alias-label-tertiary, #737373)", maxWidth: 96, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
 				// ★ 2026-11-02（对齐官方 `Rows.module.css` 的 `.projectRow`）：
 				//   分组行 **34px**、`gap:6`、`padding:0 8px` —— 官方 projectRow 34 / sessionRow 32，
@@ -2597,8 +2570,6 @@ window.__ModuleLoader__.load({
 					padding: "6px 8px", borderRadius: 6,
 				},
 				// ── 会话行（2026-10-29）：置顶图钉 / 就地重命名 / 操作反馈 ──
-				// ★ 2026-10-30：图钉已挪到**行尾**（时间左边）且**只在意置顶时渲染** ——
-				//   不再需要固定 12px 占位（那个占位正是把标题推右 19px 的元凶）。
 				pin: {
 					flex: "0 0 auto", fontSize: 10, lineHeight: "16px",
 					color: "var(--dsw-alias-brand-primary, #5b8cff)", opacity: .95,
@@ -2610,10 +2581,6 @@ window.__ModuleLoader__.load({
 					border: "1px solid var(--dsw-alias-brand-primary, #5b8cff)",
 					borderRadius: 4, padding: "0 4px", outline: "none",
 				},
-				// ★★ 2026-11-02（用户报「工作区文本下方会显示日志文本，不合理」）：
-				//   原来这是一行**行内**文本，插在列表上方 ⇒ ①把列表往下挤；②长文案一直留在那儿像日志。
-				//   改成**浮层 toast**：`position:fixed` 贴底居中、不参与布局、指针穿透（不挡点击），
-				//   配合 `say()` 的 6s 自动消失 ⇒ 只在需要时瞥一眼，不会常驻。
 				sessMsg: {
 					position: "fixed", zIndex: 96, left: "50%", bottom: 18, transform: "translateX(-50%)",
 					maxWidth: "min(420px, calc(100vw - 32px))",
@@ -3095,7 +3062,6 @@ window.__ModuleLoader__.load({
 										const seq = (Number(win.__vssarosGroupProgressSeq) || 0) + 1;
 										win.__vssarosGroupProgressSeq = seq;
 										win.__vssarosGroupProgress = list;
-										// ★ 2026-11-07：有选择卡等人答 ⇒ 群行亮未读（这里是唯一一直在跑的轮询）
 										win.__vssarosGroupAskSeen = win.__vssarosGroupAskSeen || new Set();
 										for (const roomId of askUnreadTargets(list, win.__vssarosGroupAskSeen, win.__vssarosGroupComposerDocks)) { setSessionUnread(roomId, true); }
 										const Ctor = win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null);
@@ -3130,7 +3096,6 @@ window.__ModuleLoader__.load({
 				if (!shown.length || tipOff) { return null; }
 				const open = (id) => {
 					if (!id) { return; }
-					// ★ 2026-11-10：旁路打开群也要更新记住的群，否则 Host 仍按旧群放宽转投。
 					setSelectedRoom(String(id));
 					try {
 						const uw = ctx.uiWorkspace;
@@ -3311,7 +3276,6 @@ window.__ModuleLoader__.load({
 					window.addEventListener(UNREAD_EVENT, onUnread);
 					return () => window.removeEventListener(UNREAD_EVENT, onUnread);
 				}, []);
-				// ★ 2026-11-09（跨工作区群聊）：显式选中态变化 / 宿主 rebind 都要让群行重画。
 				const [, forceRoomSel] = react.useState(0);
 				react.useEffect(() => {
 					if (typeof document === "undefined") { return undefined; }
@@ -3331,8 +3295,6 @@ window.__ModuleLoader__.load({
 						const sid = e && e.detail && typeof e.detail.sessionId === "string" ? e.detail.sessionId : "";
 						const roomId = readSelectedRoom();
 						if (!roomId || sid === roomId) { return; }
-						// ★ 2026-11-10：宿主 rebind 到了**另一个群** ⇒ 用户主动切群，跟着更新记住的群，
-						//   绝不把会话抢回旧群（真机 A→B 后切不回 A 的回归）。
 						if (sid && knownRoomIds.has(sid) && sid !== roomId) {
 							setSelectedRoom(sid);
 							setBotsMsg(null);
@@ -3355,7 +3317,6 @@ window.__ModuleLoader__.load({
 						} catch { setBotsMsg(null); /* 无 setTimeout ⇒ 放弃这次恢复 */ }
 					};
 					window.addEventListener(SELECTED_ROOM_EVENT, onSelected);
-					// ★ 2026-11-10：bot 选中态变化也走同一个纯重画（onSelected 只是 forceRoomSel bump）
 					window.addEventListener(SELECTED_BOT_EVENT, onSelected);
 					window.addEventListener("vssaros-open-session-error", onOpenError);
 					document.addEventListener(REBIND_EVENT, onRebind);
@@ -3451,7 +3412,6 @@ window.__ModuleLoader__.load({
 				const [botsSearchOn, setBotsSearchOn] = react.useState(false);
 				const [botsQuery, setBotsQuery] = react.useState("");
 				const [botsMenu, setBotsMenu] = react.useState(null); // {x, y}
-				// ★ 2026-11-05 群行：右键菜单 `{id, x, y, unread}` / 就地改名 `{id, draft}` / 删除确认 `{id, name}`（同样在 railOnly 之前声明）
 				const [roomMenu, setRoomMenu] = react.useState(null);
 				const [roomRename, setRoomRename] = react.useState(null);
 				const [roomDel, setRoomDel] = react.useState(null);
@@ -3482,8 +3442,6 @@ window.__ModuleLoader__.load({
 				const [wsRemoved, setWsRemoved] = react.useState(() => readRemovedWs());
 				// 任何变化都落盘（幂等；React 双调也不会写坏）
 				react.useEffect(() => { saveRemovedWs(wsRemoved); }, [wsRemoved]);
-				// ★★ 2026-11-13：已删除会话本地隐藏。初始化即从 localStorage 读（账本里 sid 还在 ⇒
-				//   每次启动都得靠这层过滤，否则"复活"）。`markSessionDeleted` 内部已落盘。
 				const [deletedIds, setDeletedIds] = react.useState(() => readDeletedSessions());
 				// 同 origin 的多窗口：别的窗口删了会话 ⇒ storage 事件同步隐藏（不落盘，只读）。
 				react.useEffect(() => {
@@ -3586,14 +3544,12 @@ window.__ModuleLoader__.load({
 				}, [keyFocus, officialMenuOpen, viewMenu, menu, sessMenu, confirmDel, wsMenu, botsMenu, roomMenu, roomDel,
 					botMenu, botDel, botRename, roomRename]);
 				// 点外面 ⇒ 关菜单（与官方菜单同口径；不关就会"菜单糊在侧栏上"✗）
-				// ★ 2026-10-29：工作区 ＋ 菜单与会话右键菜单**共用**这套关闭逻辑（两套并存会互相残留）。
 				react.useEffect(() => {
 					if (!menu && !sessMenu && !confirmDel && !wsMenu && !botsMenu && !roomMenu && !roomDel
 						&& !botMenu && !botDel && !botRename) { return undefined; }
 					const closeAll = () => {
 						setMenu(null); setSessMenu(null); setWsMenu(null); setBotsMenu(null);
 						setConfirmDel(null); setRoomMenu(null); setRoomDel(null);
-						// ★ 2026-11-09：Bot 行右键菜单 / 删除确认 / 就地改名同走这套关闭逻辑
 						setBotMenu(null); setBotDel(null); setBotRename(null);
 					};
 					const onDown = (ev) => {
@@ -3602,13 +3558,10 @@ window.__ModuleLoader__.load({
 							if (t && t.closest && (
 								t.closest("[data-vssaros-ws-menu]")
 								|| t.closest("[data-vssaros-ws-row-menu]")
-								// ★ 2026-11-02：Bots 页签的 ＋ 菜单（与会话页签共用这套"点外面/Esc 关闭"）
 								|| t.closest("[data-vssaros-bots-menu]")
 								|| t.closest("[data-vssaros-sess-menu]")
-								// ★ 2026-11-05：群行右键菜单与删群确认层
 								|| t.closest("[data-vssaros-room-menu]")
 								|| t.closest("[data-vssaros-room-confirm]")
-								// ★ 2026-11-09：Bot 行右键菜单 / 删除确认 / 就地改名输入框
 								|| t.closest("[data-vssaros-bot-menu]")
 								|| t.closest("[data-vssaros-bot-confirm]")
 								|| t.closest("[data-vssaros-bot-rename]")
@@ -3686,11 +3639,8 @@ window.__ModuleLoader__.load({
 					//   从前只读 sessions 快照 ⇒ 恒空 ⇒ 归档后行仍在列表 ⇒ 看起来"点了没反应" ✗。
 					archivedIds: (wsSnap && wsSnap.archivedSessionIds) || (sessSnap && sessSnap.archivedSessionIds) || [],
 					currentSessionId: currentId,
-					// ★ 2026-10-29：置顶（Host 快照）+ 手动顺序（本地）
 					pinnedIds: (wsSnap && wsSnap.pinnedSessionIds) || [],
 					orderMap, viewOptions,
-					// ★★ 2026-11-13：已删除会话在建行时就过滤掉（两条分支都过），
-					//   不依赖宿主的 detachSession / archiveSession 是否可用 ✓
 					deletedIds,
 					});
 					// ★ 本地隐藏刚移除过的工作区行（IDE 记录还在，dsh 登记已摘 ⇒ 否则行会留着但变成 0 会话）
@@ -3725,7 +3675,6 @@ window.__ModuleLoader__.load({
 				}) } : searchSource;
 				const searchResults = deriveWorkspaceSearch(rows, q, currentSearch);
 				const layoutShown = layoutRows.filter((row) => !row.ancestors || row.ancestors.every((key) => collapsed[key] !== true));
-				// ★ 2026-12-02 codex 式置顶：搜索态不抽离（命中按相关度展示）；普通态把 pinned 抽到顶部独立区
 				const pinnedSplit = q ? { pinned: [], rows: [] } : partitionPinnedRows(layoutShown);
 				const shown = q ? [{ kind: "list", key: "search", sessions: searchResults.items }] : pinnedSplit.rows;
 				const pickViewOption = (field, value) => {
@@ -3755,8 +3704,6 @@ window.__ModuleLoader__.load({
 				//   ⇒ 现在这里只落一个标记，真正的提前 return 放在**所有 hooks 之后**（见末尾 `railOnly` 分支）。
 				const railOnly = !wide;
 
-				// ★ 2026-11-10（用户裁决）：工作区 `openHover` / `closeHover` 已删除 ——
-				//   行上不再有任何 hover 触发，鼠标悬停只保留 CSS 的悬停高亮（不弹卡片/tip）。
 				/**
 				 * 工作区行尾 ⋯（官方 `.rowActions`）：定位并打开工作区级菜单。
 				 * ⚠ 必须 `stopPropagation`：工作区行的 onClick 是**折叠/展开**，不拦就会顺手把组折起来 ✗。
@@ -3820,9 +3767,6 @@ window.__ModuleLoader__.load({
 						say("当前宿主不支持移除工作区（workspaces.delete 不可用）", "error");
 						return;
 					}
-					// ★★ 2026-11-02 二次（用户报「点了没有立即清除，延迟一段时间才刷新 UI」）：
-					//   原来是**等 `svc.delete()` 返回后**才隐藏 ⇒ 延迟 = 一次宿主往返 ✗。
-					//   改成**乐观隐藏**：点下去立刻从列表消失，删除失败再回滚（并报错）。
 					const rid = (row.kind === "group" && row.record && row.record.id) ? row.record.id : "";
 					if (rid) {
 						setWsRemoved((prev) => (prev.indexOf(rid) >= 0 ? prev : prev.concat([rid])));
@@ -4172,14 +4116,6 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					void p.then((res) => {
-						// ★★ 2026-11-02 修（用户报「宿主没返回 sessionId」）：`sessions.create` 有**两层实现**，
-						//   返回形态不同 ——
-						//     · `ClientSessions.create`（`dsh-api-session-controller/lib/client.js:3321`）
-						//       返回 `{ ok, value: { sessionId } }`；
-						//     · `SessionsManager.create`（同文件 `:3972`）
-						//       **直接返回 sessionId 字符串**（失败则抛错）。
-						//   `ctx.get("sessions")` 在不同宿主版本/装配下可能给到任一个 ⇒ 只认对象就会把
-						//   "字符串 sessionId" 当成"没返回"（真机就是这么失败的 ✗）。这里两种都接。
 						const got = (() => {
 							if (typeof res === "string") { return res; }
 							if (!res || typeof res !== "object") { return undefined; }
@@ -4332,7 +4268,6 @@ window.__ModuleLoader__.load({
 					let x = e.clientX || 0;
 					let y = e.clientY || 0;
 					if (w > 0) { x = Math.max(8, Math.min(x, w - 232)); }
-					// 2026-11-02：多了「标为未读」「分叉」两项 ⇒ 视口裁剪的预留高度跟着放大
 					if (h > 0) { y = Math.max(8, Math.min(y, h - 268)); }
 					setSessMenu({ sid: s.id, pinned: s.pinned === true, unread: unreadIds.indexOf(s.id) >= 0, x, y });
 				};
@@ -4349,7 +4284,6 @@ window.__ModuleLoader__.load({
 					if (act === "pin") { setPinned(cur.sid, !cur.pinned, say); return; }
 					if (act === "rename") { if (s) { startRename(s); } else { setRenaming({ sid: cur.sid, draft: cur.sid }); } return; }
 					if (act === "copy") { copySessionId(cur.sid, say); return; }
-					// ★ 2026-11-02（用户要求「补未读」）：纯本地标记，切换后立刻重画（事件驱动）。
 					if (act === "unread") {
 						setSessionUnread(cur.sid, !cur.unread);
 						say(!cur.unread ? "已标为未读（下次打开这条会话自动清除）" : "已标为已读", "note");
@@ -4687,9 +4621,7 @@ window.__ModuleLoader__.load({
 							setBots({
 								status: "ready", agents: d.agents, home: d.home, groups: d.groups, error: "",
 								imBadges: d.imBadges || {},
-								// ★ 2026-11-05 群聊（读不到群只影响群行，名册照常；原因放在 roomsError 里如实说）
 								rooms: d.rooms || [], roomsError: d.roomsError || "",
-								// ★ 2026-11-03：preset 还在分批注册 ⇒ 这份快照的「未注册」会虚高（下面自动重拉）
 								presetsPending: d.presetsPending === true,
 								fetchedAt: Date.now(),
 							});
@@ -4752,13 +4684,11 @@ window.__ModuleLoader__.load({
 					let alive = true;
 					const applyRooms = (rooms) => {
 						if (!alive) { return; }
-						// ★ 2026-11-10：rebind 判断「宿主是不是切到了另一个群」要用这份最新群名册。
 						rememberRooms(rooms);
 						setBots((b) => (b.status === "ready" ? Object.assign({}, b, { rooms: Array.isArray(rooms) ? rooms : [], roomsError: "" }) : b));
 					};
 					const applyRoomsError = (d) => {
 						if (!alive) { return; }
-						// ★ 2026-11-09：取数失败（尤其 401）要留在 Bots 页签里，别让空列表看起来像「没有群」。
 						setBots((b) => (b.status === "ready" ? Object.assign({}, b, {
 							rooms: [], roomsError: (d && d.error) || "未知错误", roomsErrorStatus: (d && d.status) || 0,
 						}) : b));
@@ -4790,8 +4720,6 @@ window.__ModuleLoader__.load({
 									for (let at = buffer.indexOf("\n\n"); at >= 0; at = buffer.indexOf("\n\n")) {
 										const frame = buffer.slice(0, at);
 										buffer = buffer.slice(at + 2);
-										// ★ 2026-11-10：解析 data（Host 帧本来就带 kind / room.id / error），
-										//   原来只看 event 名、把 data 整个丢掉 ⇒ 建群后无法自动绑定群会话。
 										let data = null;
 										try {
 											const line = (frame.split("\n").find((l) => /^data:\s*/.test(l)) || "").replace(/^data:\s*/, "");
@@ -4891,7 +4819,6 @@ window.__ModuleLoader__.load({
 					setSelectedRoom("");
 					setSelectedBot(id);
 					setBotsMsg(null);
-					// ★ 2026-11-06：正在群里干活的 bot ⇒ 打开它在那个群里的会话（没有就打开群会话），见 botOpenTargetOf。
 					const busySid = botOpenTargetOf(botStateOf(groupActivity, a, bots.rooms || []), a, bots.rooms || []);
 					if (busySid) { markSessionRead(busySid); openSession(busySid, setBotsMsg); return; }
 					/* ★ 2026-11-02（用户第二次报「bot 聊天框无法输入」，截图：工作区选择器里 cwd 有、但输入框仍灰）：
@@ -4902,11 +4829,9 @@ window.__ModuleLoader__.load({
 					     ② 新建时传 **workspaceId**（不是 cwd；官方建完会 attachSession 登记）。 */
 					const usable = (s0) => isRegisteredSession(s0, wsSnap) || freshBotSessions.get(id) === s0;
 					const freshSid = freshBotSessions.get(id) || "";
-					// ★ 2026-11-12 P2：forceNew 只来自右键菜单的显式「新建会话」；默认点击永远优先复用。
 					const forceNew = !!(opts && opts.forceNew);
 					const sid = forceNew ? "" : (freshSid || latestSessionIdOf(bots.home, id, usable));
 					if (sid) { markSessionRead(sid); openSession(sid, setBotsMsg); return; }
-					// ★ 2026-11-12：create 在途时同一 bot 的并发点击合并到同一个 Promise（只建一次）
 					const inflight = pendingBotOpens.get(id);
 					if (inflight) {
 						void inflight.then((s) => { if (s) { markSessionRead(s); openSession(s, setBotsMsg); } });
@@ -5067,7 +4992,6 @@ window.__ModuleLoader__.load({
 				/** 群设置用的独立页签 id（同一个群重复点只激活、不开第二份）。 */
 				const ROOM_SETTINGS_TAB_PREFIX = "room-settings:";
 				const ROOM_SETTINGS_PAGE_COMP = "vssaros-room-settings";
-				// ★ 2026-11-09：Bot 配置独立页（与 conversationViews 侧同源；hero 下右栏设置页签不挂载）
 				const BOT_CONFIG_PAGE_COMP = "vssaros-bot-config";
 				/**
 				 * ★ 2026-11-09（用户要求）：群设置改为**独立页**，不再复用会话内的「设置」子页签。
@@ -5095,7 +5019,6 @@ window.__ModuleLoader__.load({
 					} catch { /* 打开独立页失败 ⇒ 回落旧行为 */ }
 					try { presetConversationView(typeof localStorage !== "undefined" ? localStorage : null, sid, SETTINGS_VIEW_ID); } catch { /* 选不中就停在对话页 */ }
 					markSessionRead(sid);
-					// ★ 2026-11-10：群设置第三级回落真的会把中栏切到群会话 ⇒ 同步记住的群。
 					setSelectedRoom(String(sid));
 					openSession(String(sid), setBotsMsg);
 					try {
@@ -5166,8 +5089,6 @@ window.__ModuleLoader__.load({
 						// 复用成员行的姿态 / shimmer / 彩点样式（选择器只看这几个属性）
 						"data-vssaros-bot-state": rs.state, "data-vssaros-room-round-status": rs.status,
 						"aria-label": name + (roomActive ? " · " + rs.label : ""),
-						// ★ 2026-11-10：选中态交给注入 CSS（亮底 + 2px 左竖条 + 亮边 + 600 字重）。
-						//   旧的 bg-layer-2 浅底在本主题只差十几个灰阶，真机几乎看不出 ⇒ 移除。
 						"aria-selected": isCur ? "true" : "false",
 						className: "vssaros-ws-bots-row", "data-selected": isCur ? "1" : "0",
 						style: S.botRow, title: tip,
@@ -5182,13 +5103,11 @@ window.__ModuleLoader__.load({
 							if (h > 0) { y = Math.max(8, Math.min(y, h - 300)); }
 							setRoomMenu({ id, x, y, unread });
 						},
-						// ★ 2026-11-13：群聊行与会话行同款键盘按键（scope 共用 "bots" ⇒ ↑↓ 可跨群/Bot）。
 						...keyRowProps("bots", id,
 							() => { if (!renamingThis) { openRoom(room); } },
 							() => setRoomDel({ id, name: name || id })),
 					},
 						react.createElement("span", { "data-vssaros-bot-avatar": rs.state, style: Object.assign({}, S.botAv, { background: "var(--dsw-alias-brand-primary, #4d7cfe)", fontSize: 10, overflow: "hidden" }) },
-							// ★ 2026-11-10：群设置弹层上传的方形头像优先；没有才回落成员名首字
 							room && room.avatar
 								? react.createElement("img", { src: String(room.avatar), alt: "", "data-vssaros-room-avatar-img": id,
 									style: { width: "100%", height: "100%", objectFit: "cover", display: "block" } })
@@ -5316,8 +5235,6 @@ window.__ModuleLoader__.load({
 					setFlag: (id, key, on) => setBotFlags((f) => toggleBotFlag(f, id, key, on)),
 					setUnread: (id, on) => setBotFlags((f) => toggleBotFlag(f, id, "unread", on)),
 					sessionIdOf: botSessionId,
-					// ★ 2026-11-12 P2：显式「新建会话」(New part)。切换 bot 永远零创建，
-					//   只有这个用户动作才会让 openBot 跳过复用、走建会话分支。
 					newSession: (bot) => { openBot(bot, { forceNew: true }); return undefined; },
 				};
 				const runBotAct = (act) => {
@@ -5393,7 +5310,6 @@ window.__ModuleLoader__.load({
 						"data-vssaros-bot-state": bs.state,
 						"data-vssaros-bot-room": bs.roomId, "data-vssaros-bot-event": bs.eventKind,
 						"data-vssaros-bot-label": bs.label,
-						// ★ 2026-11-09：右键菜单的 flags 也暴露成 data-* ⇒ jsdom/守卫能读状态
 						"data-vssaros-bot-pinned": flags.pinned ? "1" : "0",
 						"data-vssaros-bot-hidden": flags.hidden ? "1" : "0",
 						"data-vssaros-bot-unread": flags.unread ? "1" : "0",
@@ -5418,7 +5334,6 @@ window.__ModuleLoader__.load({
 							setRoomMenu(null); setBotsMenu(null);
 							setBotMenu({ id, x, y });
 						},
-						// ★ 2026-11-13：Bot 行与会话行同款键盘按键（scope 共用 "bots"）。
 						...keyRowProps("bots", id,
 							() => {
 								if (renamingThis) { return; }
@@ -5465,17 +5380,11 @@ window.__ModuleLoader__.load({
 					const hiddenUnregistered = list.filter((a) => a && a.registered === false).length;
 					const loading = bots.status === "loading";
 					const ready = bots.status === "ready";
-					// ★ 2026-11-02（用户要求「Bots 页签下增加搜索按钮和 + 按钮，通会话页签的 UI」）：
-					//   搜索口径与会话页签一致 —— 名称 / id / role / 描述。
-					// ★ 2026-11-03：群聊下线 ⇒ 名册只剩 bot。
 					const q = botsQuery.trim().toLowerCase();
 					const hit = (v) => !q || String(v || "").toLowerCase().indexOf(q) >= 0;
-					// ★ 2026-11-09：侧栏隐藏的 bot 不显示；但**搜索时仍可找到**（否则没有入口取消隐藏）。
-					//   置顶由 botFlags 排序（纯函数 sortBotsWithFlags，稳定排序不改其余顺序）。
 					const reg = sortBotsWithFlags(regAll.filter((a) =>
 						(hit(a && a.name) || hit(a && a.id) || hit(a && a.role) || hit(a && a.description))
 						&& (q.length > 0 || !(botFlags[String(a && a.id)] || {}).hidden)), botFlags);
-					// ★ 2026-11-05 群聊：置顶在前、隐藏的不显示（当前打开的除外）；搜索按群名与成员名
 					const roomsShown = visibleRooms(bots.rooms, currentId, botsQuery, selectedRoomId);
 					const searching = q.length > 0;
 					const shownCount = reg.length + roomsShown.length;
@@ -5548,7 +5457,6 @@ window.__ModuleLoader__.load({
 						bots.status === "idle" || (loading && !list.length) ? react.createElement("div", { style: S.botsHint }, "正在读取名册…") : null,
 						ready && !list.length && bots.presetsPending !== true ? react.createElement("div", { style: S.botsHint },
 							"还没有 bot（每个子目录需要一个带 name 的 .agent.md）。") : null,
-						// ★ 2026-11-03：preset 分批注册期间说明一下（此时"少几个 bot"是正常中间态，不是名册丢了）
 						bots.presetsPending === true ? react.createElement("div", {
 							"data-vssaros-bots-pending": "1",
 							style: S.botsHint,
@@ -5556,8 +5464,6 @@ window.__ModuleLoader__.load({
 						// 搜索无结果时说清楚（否则看起来像"名册空了"✗）
 						searching && shownCount === 0 ? react.createElement("div", { style: S.botsHint },
 							"没有匹配「" + botsQuery.trim() + "」的 Bot 或群聊。") : null,
-						// ★ 2026-11-03（用户要求「只显示已注册的 bots」）：未注册的整段不再渲染，
-						//   只留一句计数（可点 ⟳ 重试；preset 注册成功后它们会自己出现在上面）。
 						!searching && hiddenUnregistered > 0 && bots.presetsPending !== true ? react.createElement("div", {
 							"data-vssaros-bots-hidden": String(hiddenUnregistered),
 							style: S.botsHint,
@@ -5603,7 +5509,6 @@ window.__ModuleLoader__.load({
 									type: "button", "data-act": "room-delete-confirm", onClick: deleteRoom,
 									style: Object.assign({}, S.menuItem, { color: "#f48771", fontWeight: 600 }),
 								}, "删除"))) : null,
-						// ★ 2026-11-09 Bot 行右键菜单（复刻 DS Bot：线性图标 + 3 条分组分隔线 + 删除红色）
 						botMenu ? react.createElement("div", {
 							"data-vssaros-bot-menu": botMenu.id,
 							role: "menu",
@@ -5679,7 +5584,6 @@ window.__ModuleLoader__.load({
 									try { window.setTimeout(() => openBotsNew("group"), 0); } catch { openBotsNew("group"); }
 								},
 							}, "新建群聊…")) : null,
-						// ★ 2026-11-02：「新建 Bot / 新建群聊」表单（＋ 的主语义）
 						botsNew ? (() => {
 							const f = botsNew;
 							const isBot = f.kind === "bot";
@@ -5829,8 +5733,6 @@ window.__ModuleLoader__.load({
 				 * 每次 render 直接算（快照 / unreadIds / badgeActivity 都是闭包事实），零值不渲染；
 				 * 点角标切到该页签（与点页签同义），stopPropagation 避免和按钮 onClick 重复触发。
 				 */
-				// ★ 2026-11-14：角标与下方列表共用同一份可见会话集合（rows 来自 buildSidebar）
-			//   ⇒ 不再出现「角标说 1 个正在执行、列表里找不到那一行」
 			const badgeCounts = tabBadgeCounts(readSessSnapshot(), unreadIds, badgeActivity, visibleSessionIdsOf(rows));
 				const tabBadge = (k, kind, n) => {
 					if (!(n > 0)) { return null; }
@@ -5860,8 +5762,6 @@ window.__ModuleLoader__.load({
 					["sessions", "bots"].map((k) => react.createElement("button", {
 						key: k, type: "button", role: "tab", "data-vssaros-sidebar-tab": k,
 						"aria-selected": view === k ? "true" : "false",
-						// ★ 2026-11-02 二次：选中态交给 CSS（`[data-on="1"]`）—— 需要 :hover 参与，
-						//   内联 style 表达不了；这里只保留尺寸。
 						className: "vssaros-ws-tab",
 						"data-on": view === k ? "1" : "0",
 						style: S.tabBtn,
@@ -5878,8 +5778,6 @@ window.__ModuleLoader__.load({
 					const cur = confirmDel;
 					if (!cur) { return; }
 					setConfirmDel(null);
-					// ★★ 2026-11-13（真机「删掉列表里另一条会话，行没消失」）：删盘成功后
-					//   无条件把 sid 记进本地隐藏集合 ⇒ buildSidebar 立刻摘行、重载不复活 ✓。
 					deleteSessionForever(cur.sid, say, (ok) => {
 						if (!ok || !cur) { return; }
 						setDeletedIds((prev) => markSessionDeleted(prev, cur.sid));
@@ -5889,8 +5787,6 @@ window.__ModuleLoader__.load({
 					react.createElement("div", { style: S.head },
 						// 2026-10-18：与官方中文 UI 对齐（此前写死英文 `Workspaces`，弹窗里和
 				// 「新会话 / 插件 / 自动化任务」并排显得割裂 ✓）
-				// ★ 2026-11-02：标题 hover 显示当前界面版本尾段 —— 排查"看不到新功能"时，
-				//   第一件事就是确认这个窗口跑的是不是旧 chunk（本次 bug 就是这么定位的）。
 				react.createElement("span", {
 					style: S.headT,
 					title: (function () {
@@ -5912,7 +5808,6 @@ window.__ModuleLoader__.load({
 						}, workspaceActionIcon("view")),
 						// ★ 用 ASCII "+"：原来的全角「＋」(U+FF0B) 在某些渲染环境**没有字形**
 						//   ⇒ 界面上是一个豆腐块（用户截图里那个方框就是它）⇒ 点了像"没反应" ✓
-						// ★ 2026-10-26：它现在是一个**菜单**（两个动作：加单目录 / 从 .code-workspace 导入多根）。
 						react.createElement("button", {
 							style: Object.assign({}, S.iconBtn, { fontSize: 14, fontWeight: 600, minWidth: 18, textAlign: "center" }),
 							type: "button", className: "vssaros-ws-icon", title: vt("add"), "aria-label": vt("add"), "aria-haspopup": "menu", "aria-expanded": !!menu,
@@ -5970,7 +5865,6 @@ window.__ModuleLoader__.load({
 							onClick: () => { setMenu(null); importCodeWorkspace(setWsMsg); },
 						}, vt("import")),
 					) : null,
-					// ★ 2026-10-26：＋ 的成败**就地可见**（窗口模式没有宿主桥 ⇒ notify 是空转）
 					wsMsg ? react.createElement("div", {
 						style: {
 							fontSize: 11, lineHeight: "1.5", padding: "2px 8px 4px", whiteSpace: "normal",
@@ -5981,7 +5875,6 @@ window.__ModuleLoader__.load({
 						type: "button", style: S.menuItem, "data-vssaros-retry-workspace": "1",
 						onClick: () => { void addWorkspace(setWsMsg, setAddState, addState.id); },
 					}, vt("retryOpen")) : null,
-					// ★ 2026-10-29：会话行操作的**就地反馈**（窗口模式没有宿主桥 ⇒ 唯一可见通道）
 					sessMsg ? react.createElement("div", {
 						style: Object.assign({}, S.sessMsg, {
 							color: sessMsg.kind === "error" ? "#f48771" : "var(--dsw-alias-label-tertiary, #737373)",
@@ -6015,8 +5908,7 @@ window.__ModuleLoader__.load({
 						pinnedSplit.pinned.length > 0 ? react.createElement("div", { key: "pinned", "data-vssaros-pinned-zone": "1", style: S.pinnedZone },
 							react.createElement("div", { style: S.pinnedSec }, "📌 " + vt("pinnedSection"),
 								react.createElement("span", { style: S.pinnedSecCt }, String(pinnedSplit.pinned.length))),
-							pinnedSplit.pinned.map((s) => react.createElement("div", { key: s.id }, renderSessions({ kind: "list", key: "pinned", sessions: [s] }))),
-							react.createElement("div", { style: S.pinnedHint }, vt("pinnedHint"))) : null,
+							pinnedSplit.pinned.map((s) => react.createElement("div", { key: s.id }, renderSessions({ kind: "list", key: "pinned", sessions: [s] })))) : null,
 						shown.length === 0 && pinnedSplit.pinned.length === 0 ? react.createElement("div", { style: { padding: "10px 8px", fontSize: 12, color: "var(--dsw-alias-label-tertiary, #737373)" } }, activeWorkbench ? '尚无本工作台会话，可在 AI 助手中选择工作区开始。' : "暂无工作区") : null,
 						shown.map((row) => {
 							if (row.kind === "list") { return react.createElement("div", { key: row.key }, renderSessions(row)); }
@@ -6040,17 +5932,10 @@ window.__ModuleLoader__.load({
 										// 官方锚点（`data-row-key="workspace:<key>"`）
 										"data-row-key": "workspace:" + key,
 										onClick: () => setCollapsed(nextCollapsed(collapsed, key)), onContextMenu: (e) => openWsMenu(key, e, (row.record && row.record.name) || row.label || key),
-										// ★ 2026-11-10（用户裁决）：**不挂 onMouseEnter/onMouseLeave** ⇒
-										//   悬停工作区 item 只保留 CSS 高亮，不弹任何 tip / 详情卡 ✓。
 									},
 										react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-folder", "aria-hidden": "true" }, folderIcon()),
 										react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-chevron", "aria-hidden": "true" }, chevronIcon(isOpen)),
 										react.createElement("span", { className: "vssaros-ws-projtitle" }, row.record.name),
-										// ★ 2026-11-10（用户裁决）：工作区 item 用 **chip** 展示多根，点击内联下拉看各根。
-										//   · `flex:none` + 标题 `min-width:0` ⇒ 窄侧栏先截标题、chip 完整可见 ✓；
-										//   · `stopPropagation` 必需：行本身的 onClick 是折叠/展开，不拦会顺手把组折起来 ✗；
-										//   · 原生 <button> ⇒ Tab 可达、Enter/Space 可开（键盘等价 ✓）；
-										//   · 术语走 P1-E 的 rootCountLabel()（「N 个根」，不写死 ✗）。
 										rootsView.multi ? react.createElement("button", {
 											type: "button",
 											"data-vssaros-ws-roots-chip": key,
@@ -6071,7 +5956,6 @@ window.__ModuleLoader__.load({
 										}, rootCountLabel(rootsView.count) + (rootsDropped ? " ▴" : " ▾")) : null,
 										// 官方 `.rowActions`：默认隐藏，hover 才出现（CSS 控制）
 										react.createElement("span", { className: "vssaros-ws-actions" },
-											// ★ 2026-11-02（用户要求）：hover 时在 ⋯ 左边给一个 **+** —— 在此工作区新建会话
 											react.createElement("button", {
 												type: "button", className: "vssaros-ws-icon", title: "在此工作区新建会话",
 												"aria-label": "在此工作区新建会话（" + row.record.name + "）",
@@ -6158,8 +6042,6 @@ window.__ModuleLoader__.load({
 						react.createElement("div", {
 							style: { padding: "3px 9px 5px", fontSize: 10.5, color: "var(--dsw-alias-label-tertiary, #737373)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 220 },
 					}, wsMenu.label || wsMenu.key),
-					// ★ 2026-12-01（用户拍板 B 稿）：⋯ 菜单**首行**就是「编辑工作区（管理文件夹）」。
-					//   打开 client.createProject.js 的编辑模式弹窗 ⇒ 给已有工作区添加/移除源文件夹。
 					react.createElement("button", {
 						type: "button", role: "menuitem", "data-act": "edit-ws", style: S.menuItem,
 						title: "编辑这个工作区的源文件夹（可添加或移除文件夹）",
@@ -6233,7 +6115,6 @@ window.__ModuleLoader__.load({
 							onClick: () => { setWsMenu(null); try { window.location.reload(); } catch { /* 无 window */ } },
 						}, "重载界面"),
 					) : null,
-					// ★ 2026-10-29：会话右键菜单（fixed + 已夹进视口；与 ＋ 菜单共用"点外面 / Esc 关闭"）
 					sessMenu ? react.createElement("div", {
 						"data-vssaros-sess-menu": "1",
 						style: Object.assign({}, S.sessMenu, { left: sessMenu.x, top: sessMenu.y }),
@@ -6269,15 +6150,12 @@ window.__ModuleLoader__.load({
 							type: "button", role: "menuitem", "data-act": "archive", style: S.menuItem,
 							onClick: () => menuAction("archive"),
 						}, "归档"),
-						// ★ 2026-10-30（用户要求「menu 中增加删除按钮」）：归档 ≠ 删除 ——
-						//   归档只是从列表移除（数据仍在、可找回），删除是真删磁盘（不可恢复）⇒ 两者并列。
 						react.createElement("div", { style: { height: 1, margin: "4px 6px", background: "var(--dsw-alias-border-l1, #3a3a3a)" } }),
 						react.createElement("button", {
 							type: "button", role: "menuitem", "data-act": "delete", style: Object.assign({}, S.menuItem, { color: "#f48771" }),
 							onClick: () => menuAction("delete"),
 						}, "删除会话…"),
 					) : null,
-					// ★ 2026-10-30：删除的**二次确认**层（真删不可恢复；归档那条不弹）
 					confirmDel ? react.createElement("div", {
 						"data-vssaros-sess-confirm": "1",
 						...confirmKeyProps(confirmSessionDelete),
@@ -6312,7 +6190,6 @@ window.__ModuleLoader__.load({
 								}, "删除"),
 						),
 					) : null,
-					// ★ 2026-11-10（用户裁决）：工作区 HoverCard 的渲染已删除 ⇒ 悬停不再弹 tip。
 					// ★ 2026-11-02（补上官方 `SessionNodeItem` 的最后一块交互）：**会话行 hover 卡片**。
 					//   官方内容 = 完整标题（14/20 可换行）+ 相对时间（12/16）+ 每条状态（12/20 + 点），
 					//   并支持"复制标题"（`copyText/copyLabel/copiedLabel`）。这里额外给了根名与绝对时间。
@@ -6574,7 +6451,6 @@ window.__ModuleLoader__.load({
 				state.workspacesReplaced = true;
 				wsLog("inject-done", { note: "inject 回调未触发说明槽定义没被声明/或 inject 被略过" });
 				scheduleSlotSelfCheck();
-				// ★ 2026-11-05：群执行浮层挂 root overlay（order 104，避开页签条 100 / hero 101 / 更新 102 / 右栏浏览器 103）
 				try {
 					ctx.slots.inject("shell.overlay", () => ctx.slots.register(
 						{ name: "shell.overlay", id: "vssaros-group-activity", order: 104 }, GroupActivityDock));
@@ -6592,48 +6468,33 @@ window.__ModuleLoader__.load({
 		// 仅测试用：分组收敛 / 路径比较 / 时间文案的纯逻辑（插件装载只读 install）。
 		exports.__test = {
 			samePath, baseName, parseRecords, timeLabel, buildSidebar, rootOfSession, nextCollapsed, pickCurrentSessionId,
-			// ★ 2026-12-02 codex 式置顶分组：渲染层抽离（守卫可直接断言）
 			partitionPinnedRows,
 			WORKSPACE_VIEW_KEY, normalizeWorkspaceView, projectWorkspaceRows, deriveWorkspaceSearch, sanitizeSearchQuery, adoptWorkspace, SEARCH_DELAY_MS, SEARCH_QUERY_LIMIT, SEARCH_RESULT_LIMIT,
 			SESSION_ROW_SLOTS, mirrorSessionRowSlots,
-			// 2026-11-10 P1-C：组展开后常驻的多根列表（与 hover 卡同源，守卫 ⑤-m 直接断言）✓
 			workspaceRootListOf,
 			// 2026-11-10 P1-E：与 client.workspace.js 逐字同形的术语真源（守卫 ⑤-n 对账）✓
 			rootCountLabel,
 			// 2026-11-10 P2-F：hover 延迟配置真源 / 主题色常量（守卫 ⑤-o 直接断言）✓
 			hoverDelayOf, HOVER_DELAYS, CUR_ROOT_STYLE,
-			// 2026-11-10：工作区 item chip 下拉状态机（守卫 ⑤-m 行为断言）✓
 			nextRootsOpenKey,
 			// ★ 2026-10-30 对齐官方空会话口径：当前会话 = mainView retain 的那条（守卫 ⑤-k 直接断言）
 			mainViewSessionId,
 			// ★ 2026-10-30 会话行状态灯：四态判据 / 待回答条数（守卫真机断言，两处口径不许漂）
 			sessionStatusOf, pendingQuestionsOf, RING_LABEL,
-			// ★ 2026-11-13 键盘行导航（守卫行为断言）
 			nextKeyIndex,
-			// ★ 2026-11-14 worktree chip：会话行标志读跨 chunk 状态（守卫行为断言）
 			readWtChipBadge,
-			// ★ 2026-11-11 方案 B：页签角标计数（守卫行为断言）
-			// ★ 2026-11-14：角标与列表共用同一份可见会话集合（守卫钉一致性）
 			badgeNumOf, tabBadgeCounts, visibleSessionIdsOf,
-			// ★ 2026-10-29 会话行操作：置顶 / 手动顺序 / 拖放判定（守卫 check-chat-surface-chunks ⑤-f 直接断言）
 			SESSION_ORDER_KEY, toIdSet, normalizeOrderMap, sortBySavedOrder, orderGroupSessions, moveWithin, canDrop,
-			// ★ 2026-10-30 分页：默认条数 + 配额取条（守卫 ⑤-j 直接断言）
 			SESSION_PAGE_SIZE, visibleSessions,
-			// ★ 2026-11-02 未读：集合增删 / 绝对时间文案（守卫直接断言）
 			toggleUnread, absTimeLabel, UNREAD_KEY,
-			// ★★ 2026-11-13 删除会话后本地摘行（守卫直接断言纯逻辑 + 落盘）
 			SESSION_DELETED_KEY, DELETED_SID_RE, readDeletedSessions, saveDeletedSessions, markSessionDeleted,
-			// ★ 2026-11-02 新建 Bot / 群聊：校验与预设（守卫直接断言）
 			validateBotDraft, validateGroupDraft, BOT_ICON_PRESETS, GROUP_MODE_OPTIONS,
-			// ★ 2026-11-02 侧栏「会话 / Bots」页签：默认页签 / 最近会话选取 / 取数（守卫直接断言）
 			SIDEBAR_VIEW_KEY, readSidebarView, latestSessionIdOf, fetchBotsData, pickBotWorkspaceId, isRegisteredSession,
 			// ★ 2026-11-10：Bots 行 IM 连接图标的判据（纯函数，守卫直接断言）
 			AGENTS_API_BINDINGS, imBadgeOf,
-			// ★ 2026-11-09：跨工作区群聊选中态（守卫真跑 rebind 事件后断言）
 			SELECTED_ROOM_KEY, SELECTED_ROOM_EVENT, REBIND_EVENT, readSelectedRoom, writeSelectedRoom, isRoomSelected,
 			// ★ 2026-11-10：Bots 页签 bot 行选中态（与群互斥）
 			SELECTED_BOT_KEY, SELECTED_BOT_EVENT, readSelectedBot, writeSelectedBot, isBotSelected,
-			// ★ 2026-11-05 多 bot 群聊：群行识别 / 可见与排序 / 右键菜单 7 项 / 菜单动作调度 / 「群设置」直达设置页签
 				AGENTS_API_ROOMS, ROOM_PROJECTION_KEY, SETTINGS_VIEW_ID, roomMarkOf, visibleRooms, roomMenuItems, roomMenuAction, roomInitials, presetConversationView,
 				// 独立页签的组件键 / 前缀与 conversationViews 侧同源（守卫按 DOM + 菜单行为断言，不导出安装期函数）
 			ROOM_SETTINGS_TAB_PREFIX: "room-settings:", ROOM_SETTINGS_PAGE_COMP: "vssaros-room-settings",
@@ -6641,12 +6502,10 @@ window.__ModuleLoader__.load({
 			// ⚠ 与 ROOM_SETTINGS_PAGE_COMP 同款：常量声明在 botsPane 闭包内，
 			//   __test 在 factory 顶层 ⇒ 这里只能写字面量（跨 chunk 按字符串比对）。
 			BOT_CONFIG_PAGE_COMP: "vssaros-bot-config",
-			// ★ 2026-11-05：@群执行后的实时反馈（全局浮层 + Bots 页签自动刷新）
 			AGENTS_API_ROOMS_ACTIVE, AGENTS_API_ROOMS_EVENTS, ROOMS_ERROR_EVENT, ROOMS_CHANGED_EVENT, GROUP_PROGRESS_EVENT, GROUP_DOCK_VISIBILITY_EVENT, roomsSignature, botStateOf, roomStateOf, askUnreadTargets, botOpenTargetOf, fetchRoomsOnly, fetchRoomActivity,
 			GROUP_ACTIVITY_SCHEMA, GROUP_ROUND_LABELS, groupRoundStatus, normalizeGroupActivity, activitySignature,
 			// ★ 2026-11-06 前台页面声明不要「已发到…」tip（SuperAgent 工作台）
 			GROUP_TIP_OFF_ATTR, groupTipSuppressed,
-			// ★ 2026-11-09 Bot 行右键菜单：flags 持久化 / 排序 / 菜单 10 项 / 动作调度（守卫直接断言）
 			BOT_FLAGS_KEY, readBotFlags, saveBotFlags, toggleBotFlag, sortBotsWithFlags, botMenuItems, botMenuAction,
 		};
 		return module.exports;

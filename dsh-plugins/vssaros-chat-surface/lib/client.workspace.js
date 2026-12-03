@@ -205,7 +205,6 @@ window.__ModuleLoader__.load({
 					if (window.__vssarosWsDefaultOpen === true) { return true; }
 					if (/[?&]vssaros-ws-open=1(?:&|$)/.test(q)) { return true; }
 					if (window.sessionStorage && window.sessionStorage.getItem("vssaros-ws-open") === "1") { return true; }
-					// ★ 2026-12-02：真实客户端（有页面桥）一律默认收起 —— 切换会话会让 header 组件重挂载，若按"有页面桥就展开"初始化，每次切会话都会自动弹出下拉框 ✗（真机报障）；只有上面的显式预览开关能默认展开。
 					return false;
 				}
 			} catch { /* 测试桩 / 无 window ⇒ 默认收起 */ }
@@ -888,8 +887,6 @@ window.__ModuleLoader__.load({
 				: !!(bridge && typeof bridge.switchWorktree === "function");
 				const tree = buildTree({ workspaces: items, records: records, worktrees: worktrees, query: query });
 				const shownGroups = tree.groups.filter((r) => r.matched);
-				// ★ 2026-11-14：面板已不渲染 worktree 行 ⇒ 不再派生 shownWorktrees；
-				//   数据层 data.worktrees / buildTree({worktrees}) 全保留（**只清 UI** ✓）。
 				/**
 				 * "当前工作区"**只允许一个组**（★ 2026-10-17 真机截图抓到的回归）：
 				 * 同一个主根常被**多条记录**认领（4 根那条 + `workspace.json` 那条 + 单根那条 ⇒ 主根都是同一目录），
@@ -936,9 +933,6 @@ window.__ModuleLoader__.load({
 				// 搜索框只在条目偏多时出现（少时它是噪声 ✗；mockup ③ 的口径 = >6 ✓）。
 				// ⚠ 多根之后**一行工作区会带出若干根行** ⇒ 计数必须把根算进去，
 				//   否则会出现"看着 8 行却没有搜索框"✗（阈值是给人看的，不是给组数看的 ✓）。
-				// ★ 2026-11-14：面板已不渲染 worktree 行 ⇒ 阈值不再把它们算进去（否则条目数虚高 ✗）。
-				// ★ 2026-12-01（按 mockup）：顶部搜索框常驻（旧 A′ 按「含根行数 > 6」才出，
-				//   纯净列表里一行 = 一个工作区 ⇒ 阈值会让大多数工作区列表没有搜索 ✗）。
 				const withSearch = true;
 				/**
 				 * 切到某个目录。两类条目共用：宿主侧就是 `session.start({cwd})` 拿/建该目录的专属会话
@@ -1181,8 +1175,6 @@ window.__ModuleLoader__.load({
 				 */
 				const addWorkspace = () => {
 					if (busy) { return; }
-					// ★ 2026-12-01：与侧栏「+」同口径 —— 所有形态统一打开「创建项目」弹窗
-					//   （项目名 + 多源文件夹 → 生成 .code-workspace）。
 					try {
 						if (typeof window.CustomEvent === "function") {
 							window.dispatchEvent(new window.CustomEvent("vssaros:open-create-project"));
@@ -1258,7 +1250,6 @@ window.__ModuleLoader__.load({
 				const BADGE = { marginLeft: 6, fontSize: 10, color: "var(--dsw-alias-label-secondary, currentColor)" };
 				const EMPTY = { fontSize: 11, color: "var(--dsw-alias-label-secondary, currentColor)", padding: "4px 8px 6px" };
 				const pane = [];
-				// ★ 2026-12-01：顶部工具行仍置顶（搜索 + ＋添加工作区），措辞随新框架改为「文件夹」。
 				const topKids = [];
 				if (withSearch) {
 					topKids.push(react.createElement("input", {
@@ -1329,11 +1320,6 @@ window.__ModuleLoader__.load({
 					spec.hint ? react.createElement("span", {
 						style: { fontSize: 10.5, color: "var(--dsw-alias-label-secondary, currentColor)", whiteSpace: "nowrap", paddingLeft: 6 },
 					}, spec.hint) : null);
-								// ★★ 2026-12-01（按 mockup 落地）：单列纯净列表，只回答「去哪个工作区」。
-				//   · 顶部：搜索 + 「＋ 添加工作区」（上面已 push）
-				//   · 工作区（N）标题 + 每行「✓ 当前 + 名称 + N 个文件夹只读徽标 + 路径摘要 + 行尾动词」
-				//   · 不放「＋ 文件夹」按钮、不展开 tip、不显示 cwd / 主根 / 关联根 / 切根说明
-				//   · 点整行直接 switchTo(组)（2026-10-17「点了真的切过去」口径）
 				const sections = [
 					{ kind: "workspace", title: "工作区", total: tree.groups.length },
 				];
@@ -1413,7 +1399,6 @@ window.__ModuleLoader__.load({
 			 * **判据、语义、命令一律照旧**（见文件头）⇒ 两条数据源各自"空则不显示假名字" ✓，
 			 * 但"两组长都空才整体不渲染" ✓（等价合并前两枚各自 `return null` 的效果 ✓）。
 			 */
-			// ★ 2026-12-02：初始开合读 factory 层的 readDefaultOpen（默认收起，只认显式预览 flag ✓）。
 
 			function ContextEntry(props) {
 				const sid = (props && props.sessionId) || state.sessionId;
@@ -1499,8 +1484,6 @@ window.__ModuleLoader__.load({
 						// 锚点方向：本簇在 header **左侧** ⇒ 菜单必须**向右**展开（写 `right: 0` 会让菜单
 						// 越过视图左边缘、被左侧栏盖住一半 —— 2026-10-11 实测截图为证 ✗）。
 						menuStyle: Object.assign({
-							// ★ 2026-10-19：**fixed 而不是 absolute**（见 headerMenuBox 注释）——
-							//   absolute + zIndex 只在祖先层叠上下文内比较，会被页面浮层压住 ✗。
 							position: "fixed", zIndex: 1000,
 							...headerMenuBox(rootRef),
 							padding: 5, borderRadius: 10,
@@ -1683,17 +1666,12 @@ window.__ModuleLoader__.load({
 			readPushedWorktrees, searchText, buildTree, WORKTREE_EVENT, HERO_MARK_ATTR,
 			// 多根工作区（2026-10-16）：记录解析 + 事件名 —— `buildTree` 的回落契约是这一刀的主要判据 ✓
 			parseWorkspaces, readPushedWorkspaces, WORKSPACE_EVENT,
-			// 2026-10-17：hero 面板"只认 chip 发起的 open"的来源判定（守卫 ⑤ 钉住）✓
 			isOpenFromAnchor, readDefaultOpen,
-			// 2026-11-10 P0-A/B：当前会话根集作用域 / 受限清单（状态驱动，守卫 ⑤-l 直接断言）✓
 			workspaceScopeOf,
-			// 2026-11-10 P1-D：切换反馈统一文案（守卫 ⑤-m 直接断言）✓
 			switchFeedbackOf,
 			// 2026-11-10 P1-E：用户可见「N 个根」术语真源（守卫 ⑤-n 逐字对账）✓
 			rootCountLabel,
-			// 2026-11-10 P2-F：动作边界说明（守卫 ⑤-o 直接断言）✓
 			workspaceActionNotes,
-			// 2026-11-10 方案 A：hero/header 分屏策略（守卫 ⑤-p 直接断言）✓
 			rootRowPolicyOf, detailActionPolicyOf,
 		};
 		return module.exports;

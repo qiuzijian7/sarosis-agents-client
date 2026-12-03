@@ -260,7 +260,6 @@ window.__ModuleLoader__.load({
 		 */
 		function runMenuAction(action) {
 			if (action === "dshSettings") { openDshSettings(); return; }
-			// ★ 2026-10-22：登录 / 登出优先走 dsh 侧 HTTP 面（不经 IDE）；老桥插件才退回页面桥
 			if ((action === "signInIde" || action === "signOutIde") && tofHttpAction(action)) { return; }
 			const api = bridgeApi();
 			const missing = {

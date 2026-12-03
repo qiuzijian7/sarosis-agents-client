@@ -127,8 +127,6 @@ const DEFAULT_ITEMS = [
 		try {
 			const raw = window.localStorage && window.localStorage.getItem(LS_KEY);
 			const saved = raw ? JSON.parse(raw) : null;
-			// ★ 2026-11-03：`hidden` 条目（如 scheduler，已改由插件清单注册）**不进可排序列**
-			//   ⇒ 启动器/排序层都不会再出现第二个同名入口。
 			if (!Array.isArray(saved)) { return DEFAULT_ITEMS.filter((i) => !i.hidden); }
 			const byId = new Map(DEFAULT_ITEMS.map((i) => [i.id, i]));
 			const out = saved.map((id) => byId.get(id)).filter(Boolean);
@@ -712,9 +710,6 @@ const DEFAULT_ITEMS = [
 				let gaveUp = false;
 				/** `sessions.create` 兜底已试次数（上限 2：别把会话列表刷出一堆空会话 ✗） */
 				let createAttempts = 0;
-				// ★ 2026-10-17：连接闸门**必与主包共享**（`client.js` 的 connectFor/navigate 用同一个
-				//   `window.__vssarosNav`）。各自维护 pending ⇒ 两边交替 openWorkspace 互相 abort，
-				//   roster 永远空、openSession 永远 "unknown session"（真机 `roster:0 / giveUps:1` ✗）。
 				const navState = (window.__vssarosNav = window.__vssarosNav || { connecting: null, aligned: null });
 				const timer = window.setInterval(() => {
 					// ★ 停止条件是"**任意**会话在屏"（救援开的是另一条；见 anySessionOnScreen 的注释 ✓）
@@ -733,9 +728,6 @@ const DEFAULT_ITEMS = [
 					const waited = Date.now() - startedAt;
 					if (sid && waited < WAIT_FOR_BOUND_MS) { return; }
 					if (waited > RESCUE_GIVE_UP_MS) {
-						// ★ 2026-10-17 第二轮真机：roster 可能**晚到**（拉取被下一次覆盖 / 慢）⇒
-						//   从前这里直接 clearInterval，晚到的数据再没人消费，界面永久停在 hero ✗。
-						//   ⇒ 诊断条只亮一次，重试降频到 30s **继续尝试**（自愈）。
 						if (!gaveUp) { gaveUp = true; showRescueFailure(); }
 						if (Date.now() - lastAttemptAt < 30000) { return; }
 					}
@@ -957,13 +949,6 @@ const DEFAULT_ITEMS = [
 			}
 
 			// ── 中栏面板 = **中转**：挂载即打开对应页面 + 弹回会话（不占用聊天框 ✓）────────────
-			// ★ 2026-10-21（用户两连击，同一处病根）：
-			//   ①「点击工作台要求直接打开主页的 page」⇒ `ENTRY_ID` 那行**固定开主页**，不再弹启动器；
-			//   ②「点击知识库按钮错误的弹出了工作台 menu」⇒ 原先第二行（`CURRENT_ID`，显示当前工作台名）
-			//      和 ① 共用同一个 `LauncherPanel`（挂载即 `openLauncher()`）⇒ 点「知识库」弹出的是
-			//      工作台网格 ✗。那一行**已按用户要求整行删除**（它会永远显示成「主页」）⇒ 现在只有
-			//      一条路径：开主页 ✓。启动器（11 格切换 + 排序）改挂**右键** ⇒ 能力不丢 ✓。
-			// ── 中栏面板 = **完整页**（editorpane 等价）───────────────────────────────
 			// ★ 2026-10-21（用户：「点击主页没有显示 主页 editorpane 和 sidebar page」）：
 			//   dsh 窗口里点「主页」现在要**同时**给出两个载体（同 IDE 的「sideview 摘要 + editorpane 完整页」）：
 			//     · 中栏 = 完整页（iframe `?surface=editor`）—— 取代聊天区（顶部有「← 返回会话」可回 ✓）
@@ -1046,11 +1031,6 @@ const DEFAULT_ITEMS = [
 			}
 			let openTabs = loadTabs();
 			let activeTabId = loadActiveTab();
-			// 2026-11-03：记忆库工作台整套下线（改用 dsh-memory-evolve）⇒ 用户 localStorage 里
-			// 残留的旧页签仍会被恢复成一个点了 404 的「记忆库」条目（存档只存 id/name/route，
-			// 不校验代码里还有没有入口）。这里显式清掉并回写，避免重开窗口又冒出来。
-			// ★ 2026-11-04：临时下线（offline）的工作台同理 —— 直接从 DEFAULT_ITEMS 派生 id，
-			//   不另抄一份清单（恢复上线时只摘标记，这里自动跟着放行）。
 			{
 				const retired = new Set([
 					"vssaros-wb-memory",
@@ -1089,7 +1069,6 @@ const DEFAULT_ITEMS = [
 			//   宿主可能晚于本 chunk 加载 ⇒ 可选注入；它到场 / 有新注册时发同一个页签刷新事件。
 			//   对应规则：路由必须是**不带查询串**的 `/x/<module>/`（`?view=tiles` 这类变体仍走 iframe）。
 			const wbIdOf = (t) => {
-				// ★ 2026-10-22：第三方 / 动态注册的工作台没有路由 ⇒ 页签直接带 `wbId`（宿主身份 owner/repo）
 				if (t && typeof t.wbId === "string" && t.wbId) { return t.wbId; }
 				const m = /^\/x\/([a-z][a-z0-9-]*)\/$/.exec(String((t && t.route) || "")); return m ? "vssaros/" + m[1] : "";
 			};
@@ -1144,8 +1123,6 @@ const DEFAULT_ITEMS = [
 				}
 				activeTabId = it.id;
 				saveActiveTab(activeTabId);
-				// ★ 2026-10-24：这是**显式**切页（启动器 / 主页卡片「打开」/ 第三方工作台）
-				//   ⇒ 记意图，避免随后挂载的中栏面板再把活动页签抢回「主页」（详见 pendingTabOpen 注释）。
 				pendingTabOpen = it.id;
 				bumpTabs();
 				return it;
@@ -1554,9 +1531,6 @@ const DEFAULT_ITEMS = [
 							// ★ 刚刚拖动过 ⇒ 这次 click 是松手的余波，丢掉（否则会切页签 ✗）
 							if (dragMovedRef.current) { dragMovedRef.current = false; return; }
 							activeTabId = t.id; saveActiveTab(activeTabId);
-							// ★★ 2026-10-24：先记意图再 selectPanel —— 下面这一句会让中栏面板**首次挂载**，
-							//   而它的挂载 effect 默认会 `ensureTab(主页)`；没有这个标记就会被覆盖回去
-							//   （用户报的「首次点击其他页签，却切中主页」）✗。
 							pendingTabOpen = t.id;
 							try { ctx.layout.selectPanel(ENTRY_ID); } catch { /* 留在此面板也够 ✓ */ }
 							// 右栏跟随：只有**有目录版**的工作台才切右栏（没有就别白开一份完整页 ✓）
@@ -1634,8 +1608,6 @@ const DEFAULT_ITEMS = [
 						// ⚠ 2026-10-22：刚由 `openRegisteredWorkbench` 激活的动态页签（`wb:` 前缀）不要被
 						//   「主页」面板的挂载抢回去（那是同一个中栏面板，打开它会先触发这里）。
 						if (String(activeTabId || "").indexOf("wb:") === 0 && pendingDynamicOpen === activeTabId) { pendingDynamicOpen = ""; setVer(v => v + 1); return; }
-						// ★★ 2026-10-24 修复（「首次点击其他页签却切中主页」）：有显式切页意图 ⇒ 尊重它。
-						//   消费掉标记（无论命中与否）⇒ 陈旧值不会在**下次**挂载时误伤其它路径 ✓。
 						const wantTab = pendingTabOpen;
 						pendingTabOpen = "";
 						if (wantTab && wantTab === activeTabId) { setVer(v => v + 1); return; }
@@ -1665,10 +1637,6 @@ const DEFAULT_ITEMS = [
 							const frames = openTabs.map((t) => {
 								if (!loadedTabs.has(t.id)) { return null; }
 								const on = t.id === activeTabId;
-								// ★ 2026-11-02 组件页签：插件把 React 组件登记到 `window.__vssarosPageComponents[key]`，
-								//   这里按页签自带的 `comp` 取回直接渲染（不开 iframe ⇒ 与 dsh 同源样式 / 同一份 React 树）。
-								//   组件还没登记（插件晚于本 chunk 加载 / 旧版插件）⇒ 有 route 就**回落 iframe**，不留死页签；
-								//   登记那一刻插件会发 TAB_CHANGE_EVENT ⇒ 这里重画并切到组件。
 								if (t.comp) {
 									let Comp = null;
 									try { const reg = window.__vssarosPageComponents; Comp = reg && typeof reg[t.comp] === "function" ? reg[t.comp] : null; } catch { Comp = null; }
@@ -1850,10 +1818,6 @@ const DEFAULT_ITEMS = [
 					const info = snap && Array.isArray(snap.workbenches) ? snap.workbenches.filter(w => w.id === wbId)[0] : null;
 					return { id: "wb:" + wbId, wbId, name: (info && info.title) || wbId, ico: wbIconEmoji(info && info.icon), route: "" };
 				}
-				// ★★ 2026-11-03（回归修复）：`items` 是**可显示/可排序**的那份（`loadOrder()` 已滤掉 hidden）⇒
-				//   主页卡片发来的 `vssaros-wb-open { route:'/x/scheduler/' }` 在这里会**找不到条目**
-				//   ⇒ `notify("工作台路由不认")` ⇒ 表现为"点了没反应"（用户当前报的就是这个）。
-				//   hidden 条目仍是**合法路由**（它存在的意义就是白名单）⇒ 回退到全表再匹配一次。
 				const hit = items.filter(it => it && it.route === r)[0];
 				if (hit) { return hit; }
 				return DEFAULT_ITEMS.filter(it => it && it.route === r)[0] || null;
@@ -1880,7 +1844,6 @@ const DEFAULT_ITEMS = [
 					if (pinnedDisposers.has(route)) { return; }
 					const it = itemByRoute(route);
 					if (!it) { return; }               // 认不出的 route（别的模块 / 第三方还没注册）⇒ 不长行 ✓
-					// ★ 2026-11-04：临时下线的工作台即使以前被用户固定过，也不再长侧栏行 ✓
 				if (it.offline) { return; }
 					// 第三方的 id 带 `:` 和 `/`（`wb:owner/repo`）⇒ 槽 key 只留安全字符
 					const id = "vssaros-wb-pinned-" + String(it.id).replace(/[^A-Za-z0-9_-]/g, "-");
@@ -1925,9 +1888,6 @@ const DEFAULT_ITEMS = [
 						openWorkbenchTab(it);
 						return;
 					}
-					// ★ 2026-10-27（用户：「媒体库工作台里的 AI 助手点了没反应」）：
-				//   媒体库在工作台里是 **iframe** ⇒ iframe 内没有页面桥 ⇒ 它把请求 postMessage 过来，
-				//   由**这里**（父窗口 = dsh 页面，有 IDE 桥）代开「媒体库管家」的会话 ⇒ 右侧栏出现 AI 聊天框 ✓。
 				if (data.type === "vssaros-media-assistant") {
 					const preset = String(data.preset || "vssaros-media-librarian");
 					const b = window.vssarosDsh;
@@ -2014,7 +1974,6 @@ const DEFAULT_ITEMS = [
 						cell.addEventListener("click", () => { closeLauncher(); openItem(it); });
 						grid.appendChild(cell);
 					}
-					// ★ 2026-10-22：宿主里已注册的第三方工作台（从市场装的 / 本地装的）—— 不进排序，排在内置之后
 					for (const w of registeredExtras()) {
 						const cell = el("div");
 						cell.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 2px;border-radius:8px;cursor:pointer;font-size:17px;";
@@ -2039,10 +1998,6 @@ const DEFAULT_ITEMS = [
 							+ "已安装，重启 Harness 后出现在这里（菜单：Harness → 重启 Harness）。";
 						body.appendChild(note);
 					}
-					// ★ 2026-11-02 注册失败：包装上了、也重启了，但 register() 校验不过 / 面板挂载失败 /
-					//   身份与别的工作台重复 ⇒ 它不会出现在上面的格子里。以前这类失败**只进控制台**，
-					//   用户看到的是"装了却没有"，没有任何线索（"装了没出现"的头号原因）。
-					//   这里如实列出包名 + 阶段 + 原因；同一个包后来注册成功会自动消失（宿主删掉记录）。
 					const regFailed = (() => {
 						try {
 							const snap = wbService && typeof wbService.getSnapshot === "function" ? wbService.getSnapshot() : null;

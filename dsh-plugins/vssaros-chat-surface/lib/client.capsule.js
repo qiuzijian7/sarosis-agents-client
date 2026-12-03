@@ -194,9 +194,6 @@ window.__ModuleLoader__.load({
 					shell.menus.closeOthers(MENU_ID);
 					return shell.menus.register(MENU_ID, () => setOpen(false));
 				}, [open]);
-				// ★ 2026-10-28：把菜单**夹进视口**（量自己的真实尺寸 ⇒ 不用猜宽度）。
-				//   默认仍"贴着 chip 右缘"（右对齐，符合它在 header 左边的观感）⇒
-				//   越左缘就贴左、越右缘就往左收 ⇒ **任何宽度下都不会被裁** ✓。
 				react.useEffect(() => {
 					if (!open) { setBox(null); return undefined; }
 					const place = () => {

@@ -167,7 +167,6 @@ window.__ModuleLoader__.load({
 		async function importToKb(text) {
 			const vault = await activeVault(text);
 			const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-			// ★ 2026-10-29（用户要求）：统一命名「对话导入-<时间戳>.md」，不再用消息首行当文件名。
 			const stamp = stampOf();
 			const title = '对话导入-' + stamp;
 			// 消息首行留作**正文里的 H1**（文件名已规整，标题仍是原来那行更有用 ✓）
@@ -177,8 +176,6 @@ window.__ModuleLoader__.load({
 			const r = await fetch("/x/kb/api/new", {
 				method: "POST", credentials: "same-origin",
 				headers: { "content-type": "application/json" },
-				// ★ 2026-10-29（用户要求）：导入落到**库/raw**（原始素材区），不是「笔记/导入」。
-				//   「库」区其余分类仍只读 ⇒ 服务端只放开了 <vault>/库/raw/** 这一个受控可写子区。
 				body: JSON.stringify({ vaultId: vault.id, kind: "file", dir: "库/raw", name: title, text: body }),
 			});
 			const b = await r.json();
@@ -222,7 +219,6 @@ window.__ModuleLoader__.load({
 							}).catch((e) => {
 								btn.disabled = false;
 								btn.textContent = "导入到知识库";
-								// ★ 2026-11-10：「根未配置 ⇒ 已弹出选根卡片」不是失败，别用红色错误样式误导用户 ✓
 								const opened = !!(e && e.code === "root-picker-open");
 								toast((opened ? "" : "导入失败：") + String((e && e.message) || e), opened ? null : "err");
 							});

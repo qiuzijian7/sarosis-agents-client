@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F3,Q1 -->
+<!-- deep-ptc:project-cards v1 next=R20,F5,Q1,T6 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,19 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=1 updated=2026-12-02T09:16:21.791Z -->
+<!-- card id=features kind=features rev=3 updated=2026-12-03T03:03:38.770Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
+- **F3** 2026-12-03 按用户要求移除置顶分组里的说明文字（pinnedHint 中英文案 + 样式 + 渲染节点）；置顶区标题/计数/会话行/原工作区名标签/取消置顶提示均保留。验证：node --check（exit 0）、check-chat-surface-chunks.mjs（exit 0）、jsdom DOM（置顶区文本不含说明、会话 4 不重复）、partitionPinnedRows 与 orderGroupSessions 口径不变。
+- **F4** F4 vssaros-ptc preset 的 PTC executor 改为官方同款 tool-executor-ptc（原废弃 tool-presentation 在 host ptc executor disabled 时执行器悬空）；生成器 preset-sync.mjs 新增 executorPlaneProblems 守卫并接入 check 主链，--write 同步 cordis.presets.yml。验证：node --check、preset-sync --write/check、守卫 4 类反向用例、离线复现 dshPresetPlane 三断言、plugin-overrides.test.mjs 与 4 个 check-* 守卫全绿；check-agent-tools 的 3 项基线失败与本次改动无关；虚拟 DSH 端到端未测。
+
+
+## Completed tasks / 已完成任务
+<!-- card id=tasks kind=tasks rev=5 updated=2026-12-03T03:39:00.543Z -->
+
+- **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
+- **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
+- **T3** [done] 分析打包 exe 运行 agent 时报错「The selected tool executor is unavaila — 定位报错定义(dsh-tools/src/executor.ts:99)与唯一抛点(index.ts:365 selectExecutor)，给出抛出条件、executor 装配链与打包版/开发版差异；端到端未复现、日志无抛出记录已如实标注 (12/03)
+- **T4** [done] 按照上轮结论修复 TOOL_EXECUTOR_UNAVAILABLE 根因：给 vssaros-standard / v — 按 A 方案修复：vssaros-ptc 换官方 tool-executor-ptc、生成器加 executorPlaneProblems 守卫并 --write 同步；G3 四份 preset 差异矩阵 + G4 隐藏可行性结论（ptc 可 UI 隐藏、standard 不可、禁用/删文件破坏 Deep PTC 与 SuperAgent）均带 file:line 交付；验证全绿，未改动文件的基线 (12/03)
+- **T5** [done] 精简 dsh-plugins/vssaros-chat-surface/lib/client.js 等项目文件里大量的「 — 精简 vssaros-chat-surface/lib 全部 .js 的迭代流水账注释：19 文件删 671 行纯 // 注释（日期/touch/动入口刷 rev），保留机制/契约/警告与 CLIENT_BUILD_STAMP；代码正文逐字相同、node --check 全过、chunk 守卫 exit 0、用户置顶改动保留；基线失败经备份原件对照确认与本次无关。 (12/03)

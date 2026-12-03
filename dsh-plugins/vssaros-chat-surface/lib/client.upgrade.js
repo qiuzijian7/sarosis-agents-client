@@ -24,7 +24,6 @@ window.__ModuleLoader__.load({
 		const MARK = "data-vssaros-upgrade";
 		/** 官方账号 chip（client.account.js 写的锚点）—— 我们这行贴在它上面。 */
 		const ANCHOR = "[data-vssaros-account-chip]";
-		// ★ 2026-10-30：30 → 52（行内多一行"更新内容"）。measure()/面板定位都用它，改一处即可。
 		const ROW_H = 52;
 		const GAP = 6;
 
@@ -119,9 +118,6 @@ window.__ModuleLoader__.load({
 		const assetRows = s => (s && Array.isArray(s.assets) ? s.assets : []);
 		// 「待升级」= 可升级的随包插件 + 可升级的商城资产（**不含未安装**，见 upgradableRows 的注释）
 		//
-		// ★ 2026-11-05：应用（IDE）自身的更新**完全不进这个 chunk**，由右下更新卡片
-		//   （client.appUpdate.js，复刻 dsh-desktop）承担。这里只数随包插件 + 商城资产，
-		//   所以没有可升级资产时整块不渲染是正确行为，不再需要为此改文案。
 		const totalPending = s => upgradableRows(s).length + assetRows(s).length;
 		/** 包名短名（`@vssaros/dsh-chat-surface` → `dsh-chat-surface`）：行上空间只够放短名 ✓ */
 		const shortPkg = name => {
@@ -166,9 +162,6 @@ window.__ModuleLoader__.load({
 			const s = props.state;
 			// 徽标数 = 随包插件 + 商城资产（用户要的是"总共几项该升"，不是只算插件）
 			const n = totalPending(s);
-			// ★ 2026-11-05：应用本体更新已归 `client.appUpdate.js` 的右下更新卡片。
-			//   这颗胶囊只数「随包插件 + 商城资产」，不再因 `app.action === "upgrade"` 改文案/变热点，
-			//   也不再显示 `app.busy` ⇒ 同一个功能不会有两套 UI 同时提示（旧入口不得复活）。
 			const badge = n > 0 ? `${n} 项可用` : "已最新";
 			// 第二行：**更新内容**（不是只给个数字 —— 用户 2026-10-30："显示更新内容"）
 			const items = upcomingItems(s);
@@ -437,8 +430,6 @@ window.__ModuleLoader__.load({
 			//   ⚠ 还没收到任何状态（`state === null`，通常是宿主刚起来还没推）⇒ 也先不显示，
 			//     避免"闪一下空入口再消失"。
 			const pendingCount = totalPending(state);
-			// ★ 2026-11-05：应用本体更新不再让这颗胶囊出现（归 client.appUpdate.js），
-			//   也不再看 `app.busy` ⇒ 升级过程中不会「胶囊 + 卡片」两套 UI 同时冒出来。
 			if (!open && pendingCount === 0) {
 				return null;
 			}
@@ -471,7 +462,6 @@ window.__ModuleLoader__.load({
 					// 资产升级：只有 IDE 侧那三类有按钮（技能/工作流由 dsh 侧升，页面不画按钮）
 					onAsset: (kind, slug) => call(() => b.upgradeAsset(kind, slug)),
 					onAll: () => {
-						// ★ 2026-11-23（桥 29 → 30）：新宿主一条命令交给宿主串行编排，逐项进度随快照推回。
 						if (typeof b.upgradeAll === "function") { call(() => b.upgradeAll()); return; }
 						// 老宿主没有 upgradeAll ⇒ 退回逐项下发（只跑**可升级**的；未安装的各自点「安装」✓）
 						for (const r of upgradableRows(state)) { call(() => b.upgradeBundled(r.name)); }
@@ -500,9 +490,6 @@ window.__ModuleLoader__.load({
 				// ⚠ 每一项都兜底：这个 chunk 会被各种环境装载（真页面 / 全窗 / 守卫的极简假 DOM），
 				//   任何一处抛错都不能连累聊天本体 ✓
 				try {
-					// ★ 2026-10-31（用户截图：分窗口时右下角**多出一个更新 UI**）：桌面窗口的右侧
-					//   **独立格子**（宿主 viewId 固定以 `dsh-desk-split-` 开头）只是聊天框 ⇒ 不装更新入口；
-					//   更新状态是**全应用**的，主栏（或以后做在窗口层）显示一份就够了 ✓
 					const vid = String((window.vssarosDsh && window.vssarosDsh.viewId) || "");
 					if (vid.indexOf("dsh-desk-split-") === 0) { return; }
 					ensureCss();

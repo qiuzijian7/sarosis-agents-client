@@ -146,7 +146,6 @@ window.__ModuleLoader__.load({
 					role: agent.role ? String(agent.role) : "",
 					description: agent.description ? String(agent.description) : "",
 					skills: Array.isArray(agent.skills) ? agent.skills.map(String) : [],
-					// ★ 2026-10-26：`.agent.md` 的 `suggestions:`（API 可能给数组，也可能是逗号串）
 					suggestions: Array.isArray(agent.suggestions)
 						? agent.suggestions.map(String).filter(Boolean)
 						: (typeof agent.suggestions === "string" && agent.suggestions.trim()
@@ -311,7 +310,6 @@ window.__ModuleLoader__.load({
 				const summary = readSummary(sid);
 				const session = props && props.session;
 				const blank = session && typeof session.blank === "boolean" ? session.blank : !!(summary && summary.blank);
-				// ★ 2026-11-03：人格切换也要出欢迎页（见 effectiveAgentOf 的注释）
 				const who = effectiveAgentOf(summary && summary.projectionValues);
 				const presetId = who.presetId;
 				const show = !!sid && blank && who.source !== "none";

@@ -613,9 +613,6 @@ window.__ModuleLoader__.load({
 			...body);
 		}
 
-		// 2026-11-09（本地 Agent 设置页入口）：`/x/local-agents/` 由 vssaros-local-agents 插件
-		// 自注册，默认关闭 ⇒ 卡片只给入口与说明，不假装"已启用"；不探测（探测要 fetch，
-		// 而本 chunk 走 ALWAYS_CHUNKS，headless / 无桥环境不该发请求）。零新槽注册。
 		function LocalAgentsCard() {
 			return h("li", {
 				"data-vssaros-local-agents-card": "1",

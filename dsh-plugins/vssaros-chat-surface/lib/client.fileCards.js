@@ -299,10 +299,6 @@ window.__ModuleLoader__.load({
 					if (target.closest("[data-vssaros-card-action]")) { return; }
 					const button = target.closest("button");
 					if (!button) { return; }
-					// ★ 2026-10-15（修潜伏冲突）：**行**（在 li 里的按钮）让给 client.cardActions.js 的
-					//   showUncommittedDiff 通道（2026-10-13 的意图 ✓ —— 此前被本处理器的 document 级捕获 +
-					//   stopPropagation 遮蔽 ⇒ "行点击开 diff"从未生效 ✗）。本处理器只管**卡头**
-					//   （不在 li 里的按钮：单文件卡头 / 多文件"看本轮改动"头 ✓）。
 					if (button.closest("li")) { return; }
 					// ★★ 2026-10-30（用户要求「希望打开右侧栏，在右侧栏中显示本轮改动」）：**卡头放行**。
 					//   官方 `ChangedFiles` 的卡头 / 单文件卡头 onClick = `openReview(0)` →

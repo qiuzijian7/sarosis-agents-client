@@ -189,10 +189,6 @@ window.__ModuleLoader__.load({
 						setNote(String((e && e.message) || e));
 					}
 				};
-				// ★ 2026-10-29（用户要求："移除 dsh 侧聊天框中的 新建会话按钮"）：
-				//   这个「＋」是**本页签内**再开一段新对话（不是新页签），与顶部「＋ 新建会话」
-				//   语义重叠、极容易点错 ⇒ 已移除。要开新对话请用**顶部**的「＋」（新页签）。
-				//   保留后面的「🕘 ▾」历史会话入口 ✓。
 				const children = [
 					react.createElement("button", {
 						key: "hist", type: "button", "data-vssaros-history-chip": "1",
@@ -250,10 +246,6 @@ window.__ModuleLoader__.load({
 						}, shell.fitMenu ? shell.fitMenu(rootRef.current ? rootRef.current.getBoundingClientRect() : null) : {}),
 					}, ...menuRows));
 				}
-				// ★ 2026-11-11（用户：一个 Bot 可能对应多个会话 ⇒ Bot 聊天框要「聊天历史」）：
-				//   Bot 会话的历史入口统一交给 `client.botHistory.js`（ALWAYS 装载、按 Bot 过滤、跨 surface）；
-				//   本全局菜单在 Bot 会话渲染 null ⇒ 右上角永远只有一枚历史按钮 ✓。
-				//   非 Bot 会话仍由本菜单负责（全局最近 20 条）⇒ 已有能力不减 ✓。
 				const botSession = sessionBotOf((readSummary(sid) || {}).projectionValues).isBot;
 				if (botSession) { return null; }
 				return react.createElement("span", { ref: rootRef, style: { position: "relative", display: "inline-flex", gap: 6 } }, ...children);

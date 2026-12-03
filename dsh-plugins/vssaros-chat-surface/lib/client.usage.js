@@ -281,8 +281,6 @@ window.__ModuleLoader__.load({
 				tokens: usage && usage.total !== null ? usage.total : null,
 				credit: direct !== null ? direct : viaProxy.credit,
 				creditResponses: viaProxy ? viaProxy.responses : 0,
-				// ★ 2026-10-20：把**积分窗口**一并交出去 —— 组件要能在 credit 事件到达时**自己重算**
-				//   （选择器结果被缓存，store 不变就不会重算；见 TurnUsageFooter 里的注释）。
 				creditWindow: window,
 				hitRateText: usage ? cacheHitRateText(usage.cacheRead, usage.prompt) : null,
 			};
@@ -613,8 +611,6 @@ window.__ModuleLoader__.load({
 							now: Date.now(), samples: creditSamples,
 							interrupted: reasonKind === "interrupted" || reasonKind === "aborted",
 						});
-						// ★ 2026-10-20（用户：LLM 输出过程中实时显示 pill）：网关只在**每步结束**时给 usage，
-						//   正在输出的这一步按流式文本估算输出 token（界面以 `≈` 标明；这一步结束即由真实值取代）。
 						derived.partialTokens = derived.running ? estimatePartialTokens(s.legacy && s.legacy.partial, turn.turn) : 0;
 						derived.startedAt = rec && rec.start && typeof rec.start.time === "number" ? rec.start.time : null;
 						return derived;
@@ -659,16 +655,11 @@ window.__ModuleLoader__.load({
 					if (!info) {
 						return null;
 					}
-					// ★ 2026-10-20（用户要求「LLM 输出过程中就显示 pill」）：
-					//   composer 那份（见 install 里的第二个槽）**只在运行中**渲染 ——
-					//   回合结束后由 `conversation.chat.turnTail` 那份负责，不会出现两份 ✗。
 					if (props.liveOnly && !info.running) {
 						return null;
 					}
 					const pills = [];
 					// 四个 chip **常驻**（数据未到用 0 / — 占位），回合结束后保留最终值。
-					// ★ 2026-10-20：运行中的耗时**在渲染时**现算（`Date.now() - startedAt`）——选择器结果被缓存，
-					//   两步之间（工具执行期间）store 不动 ⇒ 选择器里的 ms 会停住；秒级 ticker 触发的重渲染走这里才会走表。
 					const liveMs = info.running && typeof info.startedAt === "number" ? Math.max(0, Date.now() - info.startedAt) : null;
 					pills.push(turnPill("d", "◷", formatTurnMs(liveMs !== null ? liveMs : (info.ms === null ? 0 : info.ms)), "本轮耗时"));
 					// tokens：已完成步骤的真实值 + 正在输出这一步的估算（有估算时前缀 `≈`，tooltip 说明）。
@@ -711,9 +702,6 @@ window.__ModuleLoader__.load({
 								? "本轮积分：会话账本记了 " + creditResponses + " 个响应，但网关都没上报 credit"
 								: "本轮积分消耗（会话账本：" + creditResponses + " 个响应）")
 							: creditValue === null
-								// ★ 2026-10-20（用户反复报 `—`）：把**判定依据**写进 tooltip ——
-								//   「池里几条样本 / 本回合窗口」能一眼区分是"事件没到"还是"窗口过滤掉了"，
-								//   而不是只说一句"没读到"让人继续猜 ✗。
 								? "本轮积分：暂未读到 credit —— 会话账本无记录，样本池 " + creditSamples.length + " 条"
 									+ (win && typeof win.start === "number" ? "，本回合窗口 " + new Date(win.start).toLocaleTimeString() : "")
 									+ (win && typeof win.end === "number" ? "–" + new Date(win.end).toLocaleTimeString() : "–现在")

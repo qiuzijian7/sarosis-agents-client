@@ -36,10 +36,6 @@ window.__ModuleLoader__.load({
 		const DATA_KEY = "vssarosWorktreeChip";
 		const WORKTREE_EVENT = "vssaros-dsh-worktrees";
 		const HERO_ANCHOR = '[data-vssaros-mode-seat="1"]'; // client.preset.js:332 的稳定锚点（仅 hero）
-		// ★ 2026-11-14 真机「有会话页两处缺 worktree chip」：ModeSeat 只在 hero 空白屏渲染，
-		//   header 态没有该锚点 ⇒ 旧 ensureHost 直接 return，会话页永远不出 checkbox，
-		//   info chip 也因 dataset 状态一直为空而 return null。
-		//   header 态的稳定锚点 = 工作区 chip（client.workspace.js:1452 的 data-vssaros-context-chip）。
 		const HEADER_ANCHOR = '[data-vssaros-context-chip="1"]';
 		const STYLE_TAG = "data-vssaros-wt-chip-style";
 		const ROOT_ATTR = "data-vssaros-wt-checkbox";
@@ -192,14 +188,6 @@ window.__ModuleLoader__.load({
 			const singletonKey = "__vssarosWtChipSingleton";
 			const state = shell.state;
 			const bridge = shell.bridge;
-			// ★★ 2026-11-14 真机「hero 出现两枚 worktree checkbox」：
-			//   `apply` 会因 cordis 上下文重建重跑（client.js:395-396），`loadParts` 每次都
-			//   **无条件**再调 `part.install(ctx, shell)`（client.js:1934-1941）。本函数所有状态
-			//   （hostEl / menuEl / checked / selected）都在闭包里 ⇒ 第二个实例从 hostEl=null
-			//   开始，对着同一个 anchor 又 insertBefore 一枚 ⇒ 两枚并排 ✗；还会重复注册槽条目、
-			//   重复挂 window/document 监听与 MutationObserver，且两个实例状态分叉。
-			//   ⇒ 全局单例：首次完整初始化；后续只刷新 bridge/state 引用、重新注册槽条目
-			//     （apply 重建后槽表可能已清空），**绝不重复注入 DOM / 监听**。
 			if (typeof window !== "undefined" && window[singletonKey]) {
 				const inst = window[singletonKey];
 				inst.bridge = bridge;

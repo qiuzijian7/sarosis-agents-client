@@ -51,8 +51,6 @@ window.__ModuleLoader__.load({
 			if (state.footerInstalled) { return; }
 
 			const S = {
-				// 2026-10-21（对齐 dsh-desktop）：页脚统计是**次要信息** ⇒ 11.5px/24 降到 10.5px/20，
-				// 并把透明度压一档；主入口（工作台 / 回到 IDE / 插件）才是行按钮 ✓。
 				row: {
 					display: "flex", alignItems: "center", gap: 6, height: 20, padding: "0 8px",
 					color: "var(--dsw-alias-label-tertiary, #737373)", fontSize: 10.5, opacity: .92,
@@ -119,10 +117,6 @@ window.__ModuleLoader__.load({
 				);
 			}
 
-			// ★ 2026-10-21（用户："回到 ide 按钮移动到 logo 右侧"）：这里原来注册的
-			//   `sidebar.panellist` 行「🖥 回到 IDE」（+ 中栏中转面板）**已整段搬走**，
-			//   现在只由 `client.brand.js` 的 `BrandName`（品牌行 = logo 右侧）渲染那枚按钮 ✓。
-			//   所以本 chunk 只剩**信息行**：不再注册任何 panellist / main 槽。
 			state.footerInstalled = true;
 			try {
 				// ⚠ **list 槽要求 `id`**（不是 `key`）：报错原文
@@ -131,11 +125,6 @@ window.__ModuleLoader__.load({
 				//   "该槽到底有没有提供 / 有没有渲染" —— 2026-10-18 实测：回调**从未触发**
 				//   （`footerRegistered` 一度恒 true 属误报 ✗，本行修正为槽出现时才置真）。
 				// ⚠ **第二个参数必须是组件函数 `Brand`，不是元素 `createElement(Brand)`**：
-				//   2026-10-18 真机 console：`slot entry crashed in 'sidebar.footer.action':
-				//   Minified React error #130`（= 渲染了一个 object 而不是组件类型）。
-				//   上一版我据"inject 回调没触发"断言"该槽本构建不渲染"——**结论错了**：槽其实渲染了，
-				//   只是随即崩了（console 报错是铁证）；同文件族 `client.workspaces.js` 注册
-				//   `sidebar.workspaces` 传的就是组件函数 `Browser` ✓。
 				ctx.slots.inject(SLOT, () => {
 					state.footerRegistered = true;
 					return ctx.slots.register({ name: SLOT, id: "vssaros-brand" }, Brand);

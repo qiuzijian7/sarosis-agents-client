@@ -20,7 +20,6 @@
 //               |'feishu-app'（增改/删额外飞书应用）, ... }；飞书启停可带 `appId`（空 = 默认应用）
 //
 // ⚠ 分区壳必须用 `props.renderSlot(...)` 渲染子槽（写成 `props.children` ⇒ 导航项在、内容空白，
-//   2026-10-27 真机踩过；`check-chat-surface-chunks.mjs` 第 ⑦ 条守着这条）。
 window.__ModuleLoader__.load({
 	id: "@vssaros/dsh-chat-surface",
 	chunk: "client.channel.js",
@@ -398,10 +397,6 @@ window.__ModuleLoader__.load({
 					el("div", { style: S.fld },
 						flds.map((f) => [
 							el("label", { key: "l" + f.key, style: S.lbl }, String(f.label || f.key)),
-							// ★ 2026-10-29（用户要求：飞书 channel 增加 groupPolicy 配置项）：
-							//   原来是 `type === "password" ? password : text` ⇒ **只有文本/密码两种**，
-							//   策略这种枚举字段只能手打（打错等于没配，且没有任何提示）✗
-							//   ⇒ 支持 `type: "select"`（带 `options` + `default`）✓
 							f.type === "select"
 								? el("select", {
 									key: "i" + f.key, style: S.input,

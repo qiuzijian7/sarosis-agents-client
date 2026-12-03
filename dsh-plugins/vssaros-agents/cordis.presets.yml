@@ -13,7 +13,7 @@
 #   真正把默认切过来之前，必须先让 host 行 `disabled: true`（见 doc/dsh-shell-contract.html §8 ① 第 ③ 步 ✓）。
 #
 # ★ 第二个 preset `vssaros-ptc`（2 档实验，2026-10-20）：与上面那份**逐字相同**，只在 plugins 末尾多一行
-#   `@deepseek-ai/dsh-agent-tool-presentation`（`mode: ptc`）⇒ 模型只看到 `run_code` + 自动生成的 SDK
+#   `@deepseek-ai/dsh-tool-executor-ptc`（与官方 ptc preset 同款）⇒ 模型只看到 `run_code` + 自动生成的 SDK
 #   （默认 native 档是直接发 197 个 schema）。**不要**把它设成默认 —— 它是拿来做 A/B 的 ✓；
 #   `ctx.ptcRuntime` 由 host 层 `dsh-base` 的 `ptc-runtime` 行提供，本文件不需要挂 ✓。
 #
@@ -543,7 +543,5 @@
           #   `session.create` 直接失败。官方 bundle 自带的 `cordis.patch.yml` 会在 host plane
           #   一次插入 `worktree` + `tool-worktree` 两行；`ctx.tools.register` 注册的工具是
           #   **全局可见**的，不需要 preset 行。装包/启用见 `dshHostSupervisor` 的伴生清单。
-          - id: tool-presentation
-            name: '@deepseek-ai/dsh-agent-tool-presentation'
-            config:
-              mode: ptc
+          - id: tool-executor-ptc
+            name: '@deepseek-ai/dsh-tool-executor-ptc'

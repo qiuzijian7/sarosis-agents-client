@@ -194,9 +194,14 @@ export const OUR_PRESET_DESCRIPTION = '带 VsSaros 能力模块的默认档：�
  * `UNKNOWN_TOOL`"）⇒ 直接切默认等于把所有会话的调用习惯一次性换掉 ✗。做成**可选 preset**才能 A/B：
  * 同一批任务在 native / ptc 两个 preset 上跑，比 token、步数与成功率 ✓。
  *
- * 与 `vssaros-standard` 的**唯一差别** = plugins 末尾一行 `tool-presentation: { mode: ptc }`
- * （官方 ptc preset 用的也是同一行：`dsh-web-app/presets/ptc.patch.yml:123`）。
- * ⚠ `ctx.ptcRuntime` **不用我们挂** —— host 层 `dsh-base/cordis.patch.yml:397` 的 `ptc-runtime` 行已经在，
+ * 与 `vssaros-standard` 的**唯一差别** = plugins 末尾一行 `tool-executor-ptc`
+ * （与官方 ptc preset 同款：`dsh-web-app/presets/ptc.patch.yml:127-128`）。
+ * ★ 2026-12-03 修 `TOOL_EXECUTOR_UNAVAILABLE`：原先用已废弃的 `tool-presentation(mode: ptc)` 兼容选择器，
+ *   它内部虽会 `ctx.plugin(PtcToolExecutor)`，但 README 明说「PTC runtime 就绪前保留继承的 executor」、
+ *   「要严格就直挂 dsh-tool-executor-ptc」——而 host plane 的 `tool-executor-ptc` 是 `disabled: true`
+ *   （`dsh-base/cordis.patch.yml:524`），PTC 档的执行器实际悬空。改为官方同款直接挂载，
+ *   `inject = ['tools', 'systemPrompt', 'ptcRuntime']` 让缺 runtime 时显式激活失败，不再静默回退。
+ * ⚠ `ctx.ptcRuntime` **不用我们挂** —— host 层 `dsh-base/cordis.patch.yml:407` 的 `ptc-runtime` 行已经在，
  *   所以本生成器**不**往 `cordis.patch.yml` 里加任何 host 行（少一处真机风险 ✓）。
  */
 export const PTC_PRESET_ID = 'vssaros-ptc';
@@ -208,12 +213,10 @@ export const PTC_PRESET_ORDER = 101;
 export const PTC_PRESET_NAME = 'PTC 模式（VsSaros）';
 /** 说明：与标准档的差别只有"工具以批量执行方式呈现"这一条 ⇒ 写清楚才不会被当成重复项 ✓。 */
 export const PTC_PRESET_DESCRIPTION = '与标准档同一套能力，但工具以批量执行（PTC）方式呈现：模型只看到 run_code 与自动生成的 SDK。';
-/** 追加进 plugins 末尾那一行（缩进 10/12 与官方 `ptc.patch.yml:123-126` 逐字同形 ✓）。 */
+/** 追加进 plugins 末尾那一行（缩进 10/12 与官方 `ptc.patch.yml:127-128` 逐字同形 ✓）。 */
 export const PTC_PRESENTATION_ROWS = [
-	'          - id: tool-presentation',
-	'            name: \'@deepseek-ai/dsh-agent-tool-presentation\'',
-	'            config:',
-	'              mode: ptc',
+	'          - id: tool-executor-ptc',
+	'            name: \'@deepseek-ai/dsh-tool-executor-ptc\'',
 ].join('\n');
 
 /** runtime 里官方 standard preset 的路径（找不到 ⇒ 只能跳过"与 runtime 比对"那一半 ✓）。 */
@@ -375,7 +378,7 @@ export function expectedPresetText(baselineText, ourRowsText) {
 		'#   真正把默认切过来之前，必须先让 host 行 `disabled: true`（见 doc/dsh-shell-contract.html §8 ① 第 ③ 步 ✓）。',
 		'#',
 		`# ★ 第二个 preset \`${PTC_PRESET_ID}\`（2 档实验，2026-10-20）：与上面那份**逐字相同**，只在 plugins 末尾多一行`,
-		'#   `@deepseek-ai/dsh-agent-tool-presentation`（`mode: ptc`）⇒ 模型只看到 `run_code` + 自动生成的 SDK',
+		'#   `@deepseek-ai/dsh-tool-executor-ptc`（与官方 ptc preset 同款）⇒ 模型只看到 `run_code` + 自动生成的 SDK',
 		'#   （默认 native 档是直接发 197 个 schema）。**不要**把它设成默认 —— 它是拿来做 A/B 的 ✓；',
 		'#   `ctx.ptcRuntime` 由 host 层 `dsh-base` 的 `ptc-runtime` 行提供，本文件不需要挂 ✓。',
 		'#',
@@ -452,6 +455,49 @@ export async function expectedBaseRowsText(baselineText, ourRowsText) {
 	].join('\n');
 }
 
+// ── executor plane 守卫（2026-12-03，修 TOOL_EXECUTOR_UNAVAILABLE）───────────────────────────
+/**
+ * 每个 preset 的 tool executor 必须**有且只有一个来源**，否则 dsh-tools 的
+ * selectExecutor() 要么抛 ToolExecutorUnavailableError（缺失），要么 setExecutor()
+ * 抛「Only one tool executor may be registered in each scope」（同作用域重复）。
+ *
+ * 口径（与官方一致）：
+ *   · native 档不挂 executor 行 —— 继承 host plane 的 root native（dsh-base/cordis.patch.yml:519）；
+ *   · PTC 档必须显式挂 tool-executor-ptc —— 官方 ptc preset 同款（dsh-web-app/presets/ptc.patch.yml:127）；
+ *   · 已废弃的 dsh-agent-tool-presentation 兼容选择器不许再用 —— 它在 PTC runtime 未就绪时
+ *     保留「继承的 executor」，而 host plane 的 ptc executor 是 disabled ⇒ 执行器悬空。
+ *
+ * @param presetText - 期望的 cordis.presets.yml 全文
+ * @returns 问题清单（空 = 通过）
+ */
+export function executorPlaneProblems(presetText) {
+	const problems = [];
+	const lines = normEol(presetText).split('\n');
+	// 按 "        id: <presetId>" 切分两份 preset，逐段统计 executor 行（注释不算 ✓）。
+	const starts = [];
+	for (let i = 0; i < lines.length; i++) {
+		const m = /^ {8}id: (vssaros-[\w-]+)\s*$/.exec(lines[i]);
+		if (m) { starts.push({ id: m[1], at: i }); }
+	}
+	for (let s = 0; s < starts.length; s++) {
+		const end = s + 1 < starts.length ? starts[s + 1].at : lines.length;
+		const block = lines.slice(starts[s].at, end).filter(l => !l.trim().startsWith('#'));
+		const ptc = block.filter(l => /name: '@deepseek-ai\/dsh-tool-executor-ptc'/.test(l)).length;
+		const native = block.filter(l => /name: '@deepseek-ai\/dsh-tool-executor-native'/.test(l)).length;
+		const deprecated = block.filter(l => /name: '@deepseek-ai\/dsh-agent-tool-presentation'/.test(l)).length;
+		if (deprecated > 0) { problems.push(`${starts[s].id}: 仍挂已废弃的 dsh-agent-tool-presentation（PTC executor 会悬空）`); }
+		if (starts[s].id === PTC_PRESET_ID) {
+			if (ptc !== 1 || native !== 0) {
+				problems.push(`${starts[s].id}: 必须恰好一条 tool-executor-ptc 行、且不挂 native（实际 ptc=${ptc} native=${native}）`);
+			}
+		} else if (ptc !== 0 || native !== 0) {
+			problems.push(`${starts[s].id}: native 档不许挂 executor 行（应继承 host plane 的 root native；实际 ptc=${ptc} native=${native}）`);
+		}
+	}
+	if (starts.length !== 2) { problems.push(`应恰好 2 份 VsSaros preset（实际 ${starts.length} 份）`); }
+	return problems;
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
 	const write = process.argv.includes('--write');
@@ -508,6 +554,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
 			if (!samePresetContent(fs.readFileSync(PRESET_PATH, 'utf8'), expected)) {
 				problems.push('cordis.presets.yml 与"baseline + 我们的行"不一致（手改过？或 rows 文件改了没重生成？）⇒ 跑 --write');
 			}
+			// ★ executor plane：每份 preset 的 executor 来源必须唯一（缺 / 重 / 废弃选择器都判红 ✓）。
+			for (const p of executorPlaneProblems(expected)) { problems.push(p); }
 			// agent 共享基座：必须等于"baseline + rows 里的官方行"（谁手改了基座、或 baseline 变了没重生成 ⇒ 红）
 			if (!fs.existsSync(BASE_ROWS_PATH)) {
 				problems.push(`缺 agent 共享基座 ${path.relative(process.cwd(), BASE_ROWS_PATH)}（跑 --write-agent-base）`);
