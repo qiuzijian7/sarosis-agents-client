@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F5,Q1,T6 -->
+<!-- deep-ptc:project-cards v1 next=R20,F8,Q1,T12 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,19 +44,28 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=3 updated=2026-12-03T03:03:38.770Z -->
+<!-- card id=features kind=features rev=6 updated=2026-12-03T09:01:29.778Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
 - **F3** 2026-12-03 按用户要求移除置顶分组里的说明文字（pinnedHint 中英文案 + 样式 + 渲染节点）；置顶区标题/计数/会话行/原工作区名标签/取消置顶提示均保留。验证：node --check（exit 0）、check-chat-surface-chunks.mjs（exit 0）、jsdom DOM（置顶区文本不含说明、会话 4 不重复）、partitionPinnedRows 与 orderGroupSessions 口径不变。
 - **F4** F4 vssaros-ptc preset 的 PTC executor 改为官方同款 tool-executor-ptc（原废弃 tool-presentation 在 host ptc executor disabled 时执行器悬空）；生成器 preset-sync.mjs 新增 executorPlaneProblems 守卫并接入 check 主链，--write 同步 cordis.presets.yml。验证：node --check、preset-sync --write/check、守卫 4 类反向用例、离线复现 dshPresetPlane 三断言、plugin-overrides.test.mjs 与 4 个 check-* 守卫全绿；check-agent-tools 的 3 项基线失败与本次改动无关；虚拟 DSH 端到端未测。
+- **F5** 工作区项目创建与编辑：Host 确认各根登记及 .code-workspace 落盘后才回成功；侧栏与聊天下拉订阅同一项目快照并沿用官方目录订阅。受管理项目按 ID 和版本编辑；旧 Host 项目可读回，IDE 项目保留既有投影。Windows 轻量窗失败保留/成功关闭、隔离 DSH 无刷新、重连和磁盘恢复已验证。
+- **F6** Hero 工作区 chip：从该入口创建项目时，只在 Host 返回已确认项目、且主根出现在官方目录快照后选中主根；创建失败保留原选择，其他入口不触发选中。React/JSDOM 成功与失败回归、聊天界面守卫及发布守卫通过；隔离预览安装失败，未做真机 UI 验证。
+- **F7** Hero 与已登记会话工作区 chip 优先显示关联项目名称，不把主根文件夹名当项目名；Hero 随官方选中 ID、项目名称和目录快照更新，未关联项目时保留官方标题。组件回归覆盖 test3/utils、切换、改名和回退；45 项目标测试、聊天界面守卫、发布一致性检查通过，未部署、未做真机 UI 验证。
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=5 updated=2026-12-03T03:39:00.543Z -->
+<!-- card id=tasks kind=tasks rev=11 updated=2026-12-03T09:05:02.077Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
 - **T3** [done] 分析打包 exe 运行 agent 时报错「The selected tool executor is unavaila — 定位报错定义(dsh-tools/src/executor.ts:99)与唯一抛点(index.ts:365 selectExecutor)，给出抛出条件、executor 装配链与打包版/开发版差异；端到端未复现、日志无抛出记录已如实标注 (12/03)
 - **T4** [done] 按照上轮结论修复 TOOL_EXECUTOR_UNAVAILABLE 根因：给 vssaros-standard / v — 按 A 方案修复：vssaros-ptc 换官方 tool-executor-ptc、生成器加 executorPlaneProblems 守卫并 --write 同步；G3 四份 preset 差异矩阵 + G4 隐藏可行性结论（ptc 可 UI 隐藏、standard 不可、禁用/删文件破坏 Deep PTC 与 SuperAgent）均带 file:line 交付；验证全绿，未改动文件的基线 (12/03)
 - **T5** [done] 精简 dsh-plugins/vssaros-chat-surface/lib/client.js 等项目文件里大量的「 — 精简 vssaros-chat-surface/lib 全部 .js 的迭代流水账注释：19 文件删 671 行纯 // 注释（日期/touch/动入口刷 rev），保留机制/契约/警告与 CLIENT_BUILD_STAMP；代码正文逐字相同、node --check 全过、chunk 守卫 exit 0、用户置顶改动保留；基线失败经备份原件对照确认与本次无关。 (12/03)
+- **T6** [done] 让新建会话默认使用深度 PTC 模式（Deep PTC） — 新建会话默认档改为 deep-ptc：仅覆盖当前 profile 的 agent-preset-registry.config.default；YAML 解析、modes-list、真实点击与会话投影均实测生效。 (12/03)
+- **T7** [done] 修复：切换会话 item UI 时，dsh 聊天窗口上方的工作区 chip 不要自动打开工作区下拉框 UI。 — 对比官方 DSH 工作区回执、快照和增量流；核对安装版 desktop-only 创建命令转发后即返回成功的缺口，给出分级建议；未改代码、未跑端到端。 (12/03)
+- **T8** [done] 执行上一轮工作区创建与列表更新优化。 — 工作区 P0–P2 已带回 main；Windows 轻量窗真实回执、浏览器同页双列表刷新、旧 Host 项目与重连/重建恢复已验收。未部署。 (12/03)
+- **T9** [done] 从 Hero 页的工作区 chip 新建工作区成功后，chip 默认选中新建的工作区。 — Hero 创建成功后通过官方选择回调选中主根；失败保持原选择。已带回 main，44 项目标测试和两项守卫通过；未部署，隔离预览安装失败未做真机 UI 验证。 (12/03)
+- **T10** [done] 工作区 chip 显示当前工作区名称，而不是其根文件夹名。 — 工作区 chip 优先显示项目名；组件复现并验证 test3 替代 utils，切换及回退通过。带回 main；45 项目标测试和两项守卫通过，未部署。 (12/03)
+- **T11** [done] 分析当前打包 exe 开启识图功能后是否能正常使用。 — 已给出打包版识图可用性判断：装配链路通、实测默认 OVH 免费后端 4×429 导致语义识图失败，附已核验链路/运行结果/未验证边界。 (12/03)

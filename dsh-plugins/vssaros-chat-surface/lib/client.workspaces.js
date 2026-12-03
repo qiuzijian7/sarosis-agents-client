@@ -163,6 +163,39 @@ window.__ModuleLoader__.load({
 				return parseRecords(document.documentElement.dataset.vssarosWorkspaces);
 			} catch { return []; }
 		}
+
+		function workspaceFileKey(path) {
+			if (!path) { return ""; }
+			// Normalize Windows spelling only: POSIX file paths are case-sensitive.
+			return /^[a-z]:[\\/]|^\\\\|^\/\//i.test(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
+		}
+
+		/**
+		 * Join by file, never by name or a shared root. Keep the IDE row key on a match so
+		 * session ordering/collapse survives; the full Host record owns edits and roots.
+		 */
+		function mergeProjectRecords(ide, managed) {
+			if (!managed?.length) { return ide; }
+			const byFile = new Map(managed.map(project => [workspaceFileKey(project.codeWorkspacePath), project]));
+			const mergedFiles = new Set();
+			const records = [];
+			for (const record of ide) {
+				const key = workspaceFileKey(record.codeWorkspacePath);
+				const project = key && byFile.get(key);
+				if (project) {
+					if (mergedFiles.has(key)) { continue; }
+					mergedFiles.add(key);
+					records.push({ ...record, ...project, id: record.id, project });
+				} else {
+					records.push(record);
+				}
+			}
+			for (const [key, project] of byFile) {
+				if (!mergedFiles.has(key)) { records.push({ ...project, project }); }
+			}
+			return records;
+		}
+
 		/**
 		 * 折叠状态切换（2026-10-17 真机 bug 的修复）。
 		 *
@@ -1441,6 +1474,7 @@ window.__ModuleLoader__.load({
 				add: "添加工作区", addDirectory: "创建项目（多个源文件夹）", import: "从 .code-workspace 导入（多根）", adding: "正在添加工作区…",
 				pickerUnavailable: "宿主没有可用的目录选择器", workspaceUnavailable: "workspaces 服务不可用", canceled: "已取消选择目录（未添加工作区）",
 				addError: "添加工作区失败：{message}", opening: "工作区已添加，正在打开会话…", openError: "工作区已添加，会话打开失败：{message}", retryOpen: "重试打开会话", added: "已添加工作区：{path}",
+				editInIde: "此工作区未由聊天端管理，请在 VsSaros IDE 中编辑源文件夹。",
 				pinnedSection: "置顶", pinnedToast: "已置顶（显示在顶部置顶区）",
 			},
 			en: {
@@ -1453,6 +1487,7 @@ window.__ModuleLoader__.load({
 				add: "Add Workspace", addDirectory: "Create Project (Multiple Folders)", import: "Import .code-workspace (Multiple Roots)", adding: "Adding Workspace…",
 				pickerUnavailable: "No Directory Picker Available", workspaceUnavailable: "Workspaces Service Is Unavailable", canceled: "Directory Selection Canceled (No Workspace Added)",
 				addError: "Add Workspace Failed: {message}", opening: "Workspace Added; Opening Session…", openError: "Workspace Added, but Opening Session Failed: {message}", retryOpen: "Retry Opening Session", added: "Workspace Added: {path}",
+				editInIde: "This workspace is not managed by Chat. Edit its folders in the VsSaros IDE.",
 				pinnedSection: "Pinned", pinnedToast: "Pinned (shown in the top Pinned section)",
 			},
 		};
@@ -1824,6 +1859,8 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const bridge = shell && shell.bridge;
 			const state = shell && shell.state ? shell.state : {};
+			const projectWorkspaces = shell?.projectWorkspaces;
+			const readWorkspaceRecords = () => mergeProjectRecords(readRecords(), projectWorkspaces?.getSnapshot());
 			let workbenchService = null;
 			const scopeListeners = new Set();
 			const publishScope = () => { for (const listener of [...scopeListeners]) { listener(); } };
@@ -1862,19 +1899,6 @@ window.__ModuleLoader__.load({
 				}
 				return Object.entries(args).reduce((value, [name, arg]) => value.replaceAll("{" + name + "}", String(arg)), text);
 			};
-			// ★ 2026-12-01：创建成功后立刻刷新官方工作区账本 ⇒ 新项目出现在侧栏里。
-			//   Host 路由与 IDE 桥都只回「请求已受理」；列表是否出现由这次 refresh 落地。
-			try { ctx.effect(() => {
-				const onCreated = () => {
-					try {
-						const ws = typeof ctx.get === "function" ? ctx.get("workspaces") : null;
-						if (ws && typeof ws.refresh === "function") { void Promise.resolve(ws.refresh()).catch(() => undefined); }
-					} catch { /* 刷新失败不影响宿主登记 */ }
-				};
-				window.addEventListener("vssaros:create-project-created", onCreated);
-				return () => window.removeEventListener("vssaros:create-project-created", onCreated);
-			}); } catch { /* 测试桩没有 effect ⇒ 弹窗仍可用 */ }
-
 			/* ★ 2026-11-12（用户：「切换 bot 会莫名新建工作区」）：
 			   根因 = openBot 的复用判据依赖 `bots.home` 名册缓存 + `workspaces.list` 快照，两者都是异步的；
 			   create 返回后新会话还没进名册/账本时再点 ⇒ 判据失败 ⇒ 又建一条。
@@ -2492,7 +2516,7 @@ window.__ModuleLoader__.load({
 			function useData() {
 				const [wsSnap, setWsSnap] = react.useState(readWsSnapshot);
 				const [, setTick] = react.useState(0);
-				const [records, setRecords] = react.useState(readRecords);
+				const [records, setRecords] = react.useState(readWorkspaceRecords);
 				react.useEffect(() => {
 					let sub = null;
 					try {
@@ -2532,10 +2556,15 @@ window.__ModuleLoader__.load({
 					} catch (e) { state.rosterRefreshError = String((e && e.message) || e); }
 				}, []);
 				react.useEffect(() => {
-					if (typeof document === "undefined") { return undefined; }
-					const onPush = () => setRecords(readRecords());
-					document.addEventListener(WORKSPACE_EVENT, onPush);
-					return () => document.removeEventListener(WORKSPACE_EVENT, onPush);
+					const update = () => setRecords(readWorkspaceRecords());
+					const unsubscribe = projectWorkspaces?.subscribe(update);
+					const doc = typeof document === "undefined" ? null : document;
+					doc?.addEventListener(WORKSPACE_EVENT, update);
+					update();
+					return () => {
+						unsubscribe?.();
+						doc?.removeEventListener(WORKSPACE_EVENT, update);
+					};
 				}, []);
 				return { wsSnap, records };
 			}
@@ -3338,7 +3367,7 @@ window.__ModuleLoader__.load({
 				/** 会话右键菜单：{sid, pinned, x, y}；null = 关闭。 */
 				const [sessMenu, setSessMenu] = react.useState(null);
 				/**
-				 * 工作区行尾 ⋯ 菜单：`{key, x, y}`；null = 关闭。
+				 * 工作区行尾 ⋯ 菜单：`key` 用于折叠，`rowKey` 精确定位编辑对象；null = 关闭。
 				 * ★ 2026-11-02（对齐官方 `.projectRow` 的 `rowActions`）：官方工作区行 hover 时右侧出现 ⋯。
 				 * ★ 2026-11-10 更正：下面「另议」的旧注释已 stale —— 菜单从 11-02 起就有「移除工作区」
 				 *   （`removeWorkspace` → 官方 `workspaces.delete(workspaceId)`：**只摘 dsh 登记**、保留
@@ -3708,7 +3737,7 @@ window.__ModuleLoader__.load({
 				 * 工作区行尾 ⋯（官方 `.rowActions`）：定位并打开工作区级菜单。
 				 * ⚠ 必须 `stopPropagation`：工作区行的 onClick 是**折叠/展开**，不拦就会顺手把组折起来 ✗。
 				 */
-				const openWsMenu = (key, e, label) => {
+				const openWsMenu = (key, e, label, rowKey) => {
 					try { e.preventDefault(); e.stopPropagation(); } catch { /* 合成事件 */ }
 					const w = typeof window !== "undefined" ? window.innerWidth : 0;
 					const h = typeof window !== "undefined" ? window.innerHeight : 0;
@@ -3717,7 +3746,7 @@ window.__ModuleLoader__.load({
 					if (w > 0) { x = Math.max(8, Math.min(x, w - 236)); }
 					if (h > 0) { y = Math.max(8, Math.min(y, h - 150)); }
 					// `label` 只用于菜单标题显示（`key` 是折叠键，可能是 IDE 记录 id，直接显示很丑）
-					setWsMenu({ key, label: String(label || ""), x, y });
+					setWsMenu({ key, rowKey, label: String(label || ""), x, y });
 				};
 				/**
 				 * 移除一个工作区（2026-11-02 用户要求：⋯ 菜单里要有「移除工作区」）。
@@ -3784,31 +3813,19 @@ window.__ModuleLoader__.load({
 						},
 					);
 				};
-				/**
-				 * ★ 2026-12-01（用户拍板 B 稿）：左侧工作区 ⋯ 菜单首行「⚙️ 编辑工作区（管理文件夹）…」。
-				 *   复用 client.createProject.js 的弹窗：以「编辑模式」预填工作区名 + 已有源文件夹，
-				 *   让用户可以给**已有**工作区追加/移除文件夹（名称不变 ⇒ 宿主按同名 .code-workspace 覆盖更新）。
-				 *   ⚠ 页面桥是单向的（只回 true）⇒ 结果由 IDE 通知 + 工作区记录推送体现；这里先给一句即时反馈。
-				 *   ⚠ key 是**折叠键**（group = record.id / flat = "flat:"+label），与 rows[].key 不同 ⇒
-				 *     按 kind 分别反查（与 removeWorkspace 同一套口径 ✓）。
-				 */
-				const openEditWorkspace = (key) => {
-					const row = rows.filter((r) => r && r.kind === "group" && r.record && r.record.id === key)[0]
-						|| rows.filter((r) => r && r.kind === "flat" && key === ("flat:" + r.label))[0];
+				/** Display roots may be filtered by workbench scope; edit the full Host record only. */
+				const openEditWorkspace = (rowKey) => {
+					const row = rows.find(r => r.key === rowKey);
 					if (!row) { say("找不到这个工作区（列表可能已刷新）", "error"); return; }
-					const name = row.kind === "flat" ? row.label : (row.record && row.record.name) || key;
-					const folders = row.kind === "flat"
-						? [row.path]
-						: ((row.record.roots || []).map((r) => r && r.path).filter(Boolean));
-					const clean = folders.filter((p) => typeof p === "string" && p.trim());
-					if (!clean.length) { say("「" + name + "」没有可编辑的源文件夹（列表可能尚未刷新）", "error"); return; }
+					const project = row.record?.project;
+					if (!project?.id || !project.revision) {
+						say(translateWorkspace("editInIde"), "note");
+						return;
+					}
 					try {
-						if (typeof window === "undefined" || typeof window.CustomEvent !== "function" || typeof window.dispatchEvent !== "function") {
-							say("当前环境不支持编辑工作区弹窗（缺少浏览器事件能力）", "error");
-							return;
-						}
-						window.dispatchEvent(new window.CustomEvent("vssaros:open-edit-workspace", { detail: { name, folders: clean } }));
-						say("已打开「" + name + "」的编辑工作区弹窗（可添加/移除源文件夹）…", "note");
+						window.dispatchEvent(new window.CustomEvent("vssaros:open-edit-workspace", { detail: {
+							name: project.name, folders: project.roots.map(root => root.path), projectId: project.id, revision: project.revision,
+						} }));
 					} catch (e) {
 						say("无法打开编辑工作区弹窗：" + String((e && e.message) || e), "error");
 					}
@@ -5931,7 +5948,7 @@ window.__ModuleLoader__.load({
 										"aria-expanded": isOpen,
 										// 官方锚点（`data-row-key="workspace:<key>"`）
 										"data-row-key": "workspace:" + key,
-										onClick: () => setCollapsed(nextCollapsed(collapsed, key)), onContextMenu: (e) => openWsMenu(key, e, (row.record && row.record.name) || row.label || key),
+										onClick: () => setCollapsed(nextCollapsed(collapsed, key)), onContextMenu: (e) => openWsMenu(key, e, (row.record && row.record.name) || row.label || key, row.key),
 									},
 										react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-folder", "aria-hidden": "true" }, folderIcon()),
 										react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-chevron", "aria-hidden": "true" }, chevronIcon(isOpen)),
@@ -5969,7 +5986,7 @@ window.__ModuleLoader__.load({
 												type: "button", className: "vssaros-ws-icon", title: "工作区操作",
 												"aria-label": "工作区操作（" + row.record.name + "）", "aria-haspopup": "true",
 												"data-vssaros-ws-row-actions": key,
-												onClick: (e) => openWsMenu(key, e, row.record.name),
+												onClick: (e) => openWsMenu(key, e, row.record.name, row.key),
 												}, "⋯")),
 												),
 												// ★ 2026-11-10（用户裁决）：chip 的**下拉内容**，与行上 chip 共用同一个
@@ -6007,7 +6024,7 @@ window.__ModuleLoader__.load({
 									role: "treeitem",
 									"aria-expanded": isOpen,
 									"data-row-key": "workspace:" + key,
-									onClick: () => setCollapsed(nextCollapsed(collapsed, key)), onContextMenu: (e) => openWsMenu(key, e, (row.record && row.record.name) || row.label || key),
+									onClick: () => setCollapsed(nextCollapsed(collapsed, key)), onContextMenu: (e) => openWsMenu(key, e, (row.record && row.record.name) || row.label || key, row.key),
 								},
 									react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-folder", "aria-hidden": "true" }, folderIcon()),
 									react.createElement("span", { className: "vssaros-ws-slot2 vssaros-ws-chevron", "aria-hidden": "true" }, chevronIcon(isOpen)),
@@ -6027,7 +6044,7 @@ window.__ModuleLoader__.load({
 											type: "button", className: "vssaros-ws-icon", title: "工作区操作",
 											"aria-label": "工作区操作（" + row.label + "）", "aria-haspopup": "true",
 											"data-vssaros-ws-row-actions": key,
-											onClick: (e) => openWsMenu(key, e, row.label),
+											onClick: (e) => openWsMenu(key, e, row.label, row.key),
 										}, "⋯")),
 								),
 								isOpen ? renderSessions(row) : null,
@@ -6045,7 +6062,7 @@ window.__ModuleLoader__.load({
 					react.createElement("button", {
 						type: "button", role: "menuitem", "data-act": "edit-ws", style: S.menuItem,
 						title: "编辑这个工作区的源文件夹（可添加或移除文件夹）",
-						onClick: () => { const k = wsMenu.key; setWsMenu(null); openEditWorkspace(k); },
+						onClick: () => { const rowKey = wsMenu.rowKey; setWsMenu(null); openEditWorkspace(rowKey); },
 					}, "⚙️ 编辑工作区（管理文件夹）…"),
 					react.createElement("div", { style: { height: 1, margin: "4px 6px", background: "var(--dsw-alias-border-l1, #3a3a3a)" } }),
 					react.createElement("button", {

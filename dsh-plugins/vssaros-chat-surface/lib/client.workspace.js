@@ -311,6 +311,38 @@ window.__ModuleLoader__.load({
 			} catch { return []; }
 		}
 
+		function workspaceFileKey(path) {
+			if (!path) { return ""; }
+			// Normalize Windows spelling only: POSIX file paths are case-sensitive.
+			return /^[a-z]:[\\/]|^\\\\|^\/\//i.test(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
+		}
+
+		/**
+		 * Join by file, never by name or a shared root. Keep the IDE row key on a match so
+		 * session ordering/collapse survives; the full Host record owns edits and roots.
+		 */
+		function mergeProjectRecords(ide, managed) {
+			if (!managed?.length) { return ide; }
+			const byFile = new Map(managed.map(project => [workspaceFileKey(project.codeWorkspacePath), project]));
+			const mergedFiles = new Set();
+			const records = [];
+			for (const record of ide) {
+				const key = workspaceFileKey(record.codeWorkspacePath);
+				const project = key && byFile.get(key);
+				if (project) {
+					if (mergedFiles.has(key)) { continue; }
+					mergedFiles.add(key);
+					records.push({ ...record, ...project, id: record.id, project });
+				} else {
+					records.push(record);
+				}
+			}
+			for (const [key, project] of byFile) {
+				if (!mergedFiles.has(key)) { records.push({ ...project, project }); }
+			}
+			return records;
+		}
+
 		/**
 		 * 取某个 ref 元素的 rect 投影 —— 交给 `shell.fitMenu(anchor)` 去算"菜单从哪儿开始"。
 		 * 拿不到（未挂载 / 单测无 DOM）⇒ `null` ⇒ fitMenu 退回"整页留边"的旧口径 ✓（**不猜 0 坐标**：
@@ -593,6 +625,8 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const state = shell.state;
 			const bridge = shell.bridge;
+			const projectWorkspaces = shell?.projectWorkspaces;
+			const readWorkspaceRecords = () => mergeProjectRecords(readPushedWorkspaces(), projectWorkspaces?.getSnapshot());
 			let workbenchService = null;
 			const scopeListeners = new Set();
 			const publishScope = () => { for (const listener of [...scopeListeners]) { listener(); } };
@@ -646,27 +680,6 @@ window.__ModuleLoader__.load({
 					return null;
 				}
 			};
-			/**
-			 * 目录选择器服务（**运行时可选**取，不进 inject —— 理由见文件头）。
-			 * 取不到 ⇒ 调用方如实说"宿主没有目录选择器"，**不**退化成"让用户手输路径"（那是另一件事 ✗）。
-			 */
-			const readDirectoryPicker = () => {
-				try {
-					return typeof ctx.get === "function" ? ctx.get("remote.directoryPicker") : undefined;
-				} catch (e) {
-					state.directoryPickerError = String((e && e.message) || e);
-					return undefined;
-				}
-			};
-			/** 工作区服务（创建用；列表读的是它的 `list` 快照，见 `readSnapshot`）。 */
-			const readWorkspacesService = () => {
-				try {
-					return typeof ctx.get === "function" ? ctx.get("workspaces") : undefined;
-				} catch (e) {
-					state.workspaceError = String((e && e.message) || e);
-					return undefined;
-				}
-			};
 
 			/**
 			 * 两条数据源的订阅（chip 与两个表面的面板共用一份实现）。
@@ -707,9 +720,8 @@ window.__ModuleLoader__.load({
 			function useContextData() {
 				const [snapshot, setSnapshot] = react.useState(readSnapshot);
 				const [pushed, setPushed] = react.useState(readPushedWorktrees);
-				// IDE 工作区记录（多根工作区，2026-10-16）：与 worktree 同一条推送通道的**另一条**，
-				// 只在"分组"上用（条目本身仍来自 dsh 快照 ✓ —— 见 `buildTree` 的回落契约）。
-				const [records, setRecords] = react.useState(readPushedWorkspaces);
+				// IDE 推送保留既有归组；Host 项目订阅补充项目身份和完整根集。
+				const [records, setRecords] = react.useState(readWorkspaceRecords);
 				// 会话快照订阅：换绑后重渲染（"当前目录"变了，当前项要跟着动 ✓）。用 tick 而不是改 pushed
 				// —— 从前那版调 `setList(readPushedWorktrees())` 只是借"新数组"骗一次重渲染 ✗（语义含糊）。
 				const [, setTick] = react.useState(0);
@@ -737,10 +749,15 @@ window.__ModuleLoader__.load({
 					return () => document.removeEventListener(WORKTREE_EVENT, onPush);
 				}, []);
 				react.useEffect(() => {
-					if (typeof document === "undefined") { return undefined; }
-					const onPush = () => setRecords(readPushedWorkspaces());
-					document.addEventListener(WORKSPACE_EVENT, onPush);
-					return () => document.removeEventListener(WORKSPACE_EVENT, onPush);
+					const update = () => setRecords(readWorkspaceRecords());
+					const unsubscribe = projectWorkspaces?.subscribe(update);
+					const doc = typeof document === "undefined" ? null : document;
+					doc?.addEventListener(WORKSPACE_EVENT, update);
+					update();
+					return () => {
+						unsubscribe?.();
+						doc?.removeEventListener(WORKSPACE_EVENT, update);
+					};
 				}, []);
 				react.useEffect(() => {
 					let sub = null;
@@ -1166,83 +1183,18 @@ window.__ModuleLoader__.load({
 					 */
 					switchSession();
 				};
-				/**
-				 * 添加工作区（用户 2026-10-16 要求的补口）。
-				 *
-				 * ⚠ 走 `remote.directoryPicker.pick()` 而**不是**官方那个 `directoryFlow` 子槽：
-				 *   那个子槽由官方浮层渲染，而我们遮蔽的正是官方浮层 ⇒ 渲染不到它 ✗；
-				 *   但底层是**同一个** `DirectoryPickerController` ⇒ 能力等价 ✓（native 插件那条链）。
-				 */
 				const addWorkspace = () => {
 					if (busy) { return; }
 					try {
-						if (typeof window.CustomEvent === "function") {
+						const openCreate = shell.projectDialog?.openCreate;
+						if (typeof openCreate === "function") {
+							openCreate(props?.onProjectCreated);
+						} else if (!props?.onProjectCreated && typeof window.CustomEvent === "function") {
 							window.dispatchEvent(new window.CustomEvent("vssaros:open-create-project"));
 						} else {
-							setNote("当前环境不支持创建项目弹窗（缺少浏览器事件能力）");
+							setNote("无法打开创建项目弹窗");
 						}
-					}
-					catch (e) { setNote("无法打开创建项目弹窗：" + String((e && e.message) || e)); }
-					return;
-					const picker = readDirectoryPicker();
-					if (!picker || typeof picker.pick !== "function") {
-						setNote("宿主没有目录选择器（remote.directoryPicker 不可用）⇒ 加不了工作区");
-						return;
-					}
-					setBusy(true);
-					setNote(null);
-					Promise.resolve()
-						.then(() => picker.pick())
-						.then((res) => {
-							if (!res || res.ok !== true) {
-								setBusy(false);
-								setNote("没有选到目录：" + String((res && res.error && res.error.message) || "已取消"));
-								return undefined;
-							}
-							const value = res.value;
-							const path = typeof value === "string" ? value : (value && value.path);
-							if (!path) {
-								setBusy(false);
-								setNote("目录选择器没返回路径 ⇒ 加不了工作区");
-								return undefined;
-							}
-							const workspaces = readWorkspacesService();
-							if (!workspaces || typeof workspaces.create !== "function") {
-								setBusy(false);
-								setNote("workspaces 服务不可用 ⇒ 加不了工作区");
-								return undefined;
-							}
-							return Promise.resolve(workspaces.create({ path })).then((created) => {
-								setBusy(false);
-								state.contextAdds = (state.contextAdds || 0) + 1;
-								if (owner) {
-									const id = created && (created.workspaceId || created.workspace?.workspaceId);
-									if (!id) { throw new Error('没有取得新工作区身份。'); }
-									return workbenchService.showWorkspace(id, owner).then(() => {
-										setNote('已添加工作区：' + path + '（选择它可在本工作台开始新对话）');
-									});
-								}
-								if (mode === "hero" && typeof onPickWorkspace === "function") {
-									// hero：与官方 `adoptDirectory → onPick` 同语义（采纳即选中 ✓）
-									const id = created && (created.workspaceId
-										|| (created.workspace && created.workspace.workspaceId));
-									if (id) { onPickWorkspace(id); }
-									return;
-								}
-								// header：**不**自动切（那会让"添加"变成一个会换会话的动作 ✗）⇒ 就地提示
-								setNote("已添加工作区：" + path + "（在列表里选中它即可切过去）");
-							}).catch((e) => {
-								setBusy(false);
-								const msg = String((e && e.message) || e);
-								state.lastContextAddError = msg;
-								setNote("添加失败：" + msg);
-							});
-						}, (e) => {
-							setBusy(false);
-							const msg = String((e && e.message) || e);
-							state.lastContextAddError = msg;
-							setNote("添加失败：" + msg);
-						});
+					} catch (e) { setNote("无法打开创建项目弹窗：" + String((e && e.message) || e)); }
 				};
 
 				const HEADING = { fontSize: 10.5, letterSpacing: ".03em", color: "var(--dsw-alias-label-secondary, currentColor)", padding: "6px 8px 3px" };
@@ -1432,9 +1384,9 @@ window.__ModuleLoader__.load({
 				const currentRec = (currentWs
 					? records.filter((r) => r.roots.some((x) => samePath(x.path, (currentWs.path || ""))))[0]
 					: (dir ? records.filter((r) => r.roots.some((x) => samePath(x.path, dir)))[0] : null)) || null;
-				// 显示名回落链：dsh 那条（title → 路径末段）→ worktree 项 → **会话 cwd 的末段**（真话：
+				// 已登记的目录若属于项目，优先显示项目名；否则仍走 dsh 条目 → worktree → **会话 cwd 的末段**（真话：
 				// 会话就跑在它里面 ✓）→ 泛称"工作区"。原则不变：**不编不存在的名字**，但也不显示旧工作区 ✗。
-				const label = workspaceLabel(currentWs) || worktreeLabel(currentWt) || (dir ? baseName(dir) : null) || "工作区";
+				const label = (currentWs ? currentRec?.name : currentRec?.project?.name) || workspaceLabel(currentWs) || worktreeLabel(currentWt) || (dir ? baseName(dir) : null) || "工作区";
 				// 诊断位（每次渲染刷一次）—— 见 `noteWorkspaceUi` 的注释：用户报"没刷新"时靠它归因到具体哪一跳。
 				noteWorkspaceUi({
 					sid: sid || null,
@@ -1525,6 +1477,52 @@ window.__ModuleLoader__.load({
 				const dock = anchorRef?.current?.closest?.('[data-vssaros-wb-docked-session]');
 				const sessionId = dock?.getAttribute('data-vssaros-wb-docked-session') || props?.sessionId || state.sessionId;
 				const owner = assistantOwner(sessionId);
+				const selectedId = props?.selectedId;
+				const selectedWorkspaceId = owner ? workbenchService.workspaceFor(sessionId)?.workspaceId : selectedId;
+				const items = data.snapshot?.items || [];
+				const selectedWorkspace = selectedWorkspaceId && (!owner || workbenchService.workspaceVisible(selectedWorkspaceId, owner))
+					? items.find(row => row?.workspaceId === selectedWorkspaceId) : null;
+				const projectName = selectedWorkspace?.path
+					? data.records.find(record => record.roots.some(root => samePath(root.path, selectedWorkspace.path)))?.name
+					: null;
+				const useLabelEffect = react.useLayoutEffect || react.useEffect;
+				useLabelEffect(() => {
+					const chip = anchorRef?.current;
+					// The official slot exposes its anchor, not its label. Only adapt the one direct label span.
+					if (!projectName || chip?.tagName !== "BUTTON" || chip.getAttribute("aria-haspopup") !== "menu") { return; }
+					const spans = Array.from(chip.children).filter(child => child.tagName === "SPAN");
+					if (spans.length !== 1) { return; }
+					const label = spans[0];
+					let original = label.textContent;
+					const sync = () => {
+						if (label.textContent === projectName) { return; }
+						original = label.textContent;
+						label.textContent = projectName;
+					};
+					sync();
+					const Observer = chip.ownerDocument.defaultView?.MutationObserver;
+					const observer = Observer ? new Observer(sync) : null;
+					observer?.observe(label, { childList: true, characterData: true, subtree: true });
+					return () => {
+						observer?.disconnect();
+						if (label.textContent === projectName) { label.textContent = original; }
+					};
+				}, [anchorRef, projectName]);
+				const [createdPick, setCreatedPick] = react.useState(null);
+				react.useEffect(() => {
+					if (!createdPick) { return; }
+					if (owner || createdPick.sessionId !== sessionId || createdPick.selectedId !== selectedId) {
+						setCreatedPick(null);
+						return;
+					}
+					// The official Hero drops a selection for an ID not yet in its directory snapshot.
+					const rootKey = path => workspaceFileKey(path).replace(/\/+$/, "");
+					const targetPath = rootKey(createdPick.path);
+					const workspace = data.snapshot?.items?.find(row => row?.workspaceId && row.path && rootKey(row.path) === targetPath);
+					if (!workspace || typeof props?.onPick !== "function") { return; }
+					setCreatedPick(null);
+					props.onPick(workspace.workspaceId);
+				}, [createdPick, data.snapshot, owner, sessionId, selectedId, props?.onPick]);
 				const [rect, setRect] = react.useState(null);
 				// ── 2026-10-17 真机 bug：「点聊天框输入框会弹出工作区下拉框」──────────────────
 				// 官方语义（`dsh-client-ui-conversation/lib/client.js:17593-17603`）：hero 且
@@ -1612,11 +1610,13 @@ window.__ModuleLoader__.load({
 					//   （header 那枚是常驻子组件，本来就没这个问题；两处口径必须一致 ✓）。
 				}, react.createElement(ContextPanel, {
 					open: open, mode: "hero", data: data, sessionId,
-					selectedWorkspaceId: owner ? workbenchService.workspaceFor(sessionId)?.workspaceId : props && props.selectedId,
+					selectedWorkspaceId,
 					getAnchorEl: () => (anchorRef && anchorRef.current) || null,
 					// 关闭走官方（`pickerOpen` 由 conversation 包持有 ✓）；`onPick` 也是官方给的 ✓。
 					onRequestClose: () => { if (props && typeof props.onClose === "function") { props.onClose(); } },
 					onPickWorkspace: (id) => { if (props && typeof props.onPick === "function") { props.onPick(id); } },
+					onProjectCreated: !owner && typeof props?.onPick === "function"
+						? project => setCreatedPick({ path: project.roots[0].path, sessionId, selectedId }) : undefined,
 					// 尺寸：官方 hero 那枚 chip 在输入框上方居中 ⇒ 面板固定宽（fitMenu 的 maxWidth 是**整页**宽，
 					// 直接用会让面板撑满屏 ✗），再夹一次视口底部余量 ✓。
 					menuStyle: Object.assign({}, fit, {

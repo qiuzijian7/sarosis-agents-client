@@ -966,7 +966,7 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				['"data-act": "edit-ws"', '⋯ 菜单首行必须有编辑工作区菜单项'],
 				['⚙️ 编辑工作区（管理文件夹）…', '编辑工作区入口文案必须可见（B 稿拍板）'],
 				['vssaros:open-edit-workspace', '点「编辑工作区」必须派发打开编辑弹窗事件'],
-				['openEditWorkspace(k)', '⋯ 菜单首行必须接到 openEditWorkspace（不许画假按钮）'],
+				['openEditWorkspace(rowKey)', '⋯ 菜单首行必须接到 openEditWorkspace（不许画假按钮）'],
 			];
 			for (const [needle, why] of must) {
 				if (code.indexOf(needle) < 0) { problems.push(`client.workspaces.js: 缺「${needle}」—— ${why} ✗`); }
@@ -987,11 +987,9 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				['data-vssaros-create-project-add', '弹窗必须能添加源文件夹'],
 				['api.pickProjectFolders', '源文件夹必须经原生多选对话框选择'],
 				['PICK_API', '无宿主桥时源文件夹必须走 dsh Host 原生选择器路由'],
-				['bridge.createProjectWorkspace', '有宿主桥时创建必须生成并登记 .code-workspace'],
-				['CREATE_API', '无宿主桥时创建必须走 dsh Host 落盘路由'],
+				['CREATE_API', '桌面轻量窗和 Web 都由 dsh Host 返回创建结果'],
 				['创建项目', '必须有「创建项目」确认按钮'],
-				// ★ 2026-12-01（B 稿）：编辑模式复用同一个弹窗 ⇒ 名称只读、按钮「保存修改」、
-				//   标题「编辑项目」、提交仍走同一条链（宿主按同名 .code-workspace 覆盖更新）。
+				// 编辑模式继续复用弹窗，但目标由持久项目身份决定，而不是显示名。
 				['normalizeInitialDraft', '弹窗必须支持编辑模式的初始草稿（预填名称与已有源文件夹）'],
 				['EDIT_WORKSPACE_EVENT', '弹窗必须监听「打开编辑工作区」事件'],
 				['vssaros:open-edit-workspace', '编辑工作区事件名必须逐字一致（写错 = 点了没反应）'],
@@ -1006,6 +1004,9 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 				['button[data-vssaros-create-project-cancel]', '作用域样式必须精确命中取消按钮'],
 			]) {
 				if (!dialogCode.includes(needle)) { problems.push(`client.createProject.js: 缺「${needle}」—— ${why} ✗`); }
+			}
+			if (dialogCode.includes('bridge.createProjectWorkspace')) {
+				problems.push('client.createProject.js: 不得把旧页面桥的转发 ACK 当成创建完成 ✗');
 			}
 			// ★ 反向突变：把两枚按钮退回「bg-base 底 + 写死白字」的旧写法，判据必须立刻判红。
 			const buttonStyleContract = (src) => [
@@ -1026,8 +1027,7 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			for (const [needle, why] of [
 				['CREATE_PROJECT_API', 'dsh Host 必须提供创建项目落盘路由'],
 				['PICK_PROJECT_FOLDERS_API', 'dsh Host 必须提供原生多选文件夹路由'],
-				['workspaces.create({ path })', '创建项目必须把各源文件夹登记进 dsh 工作区'],
-				["flag: updated ? 'w' : 'wx'", '编辑已有工作区必须覆盖同名 .code-workspace（新建仍用 wx 防并发）'],
+				['PROJECT_EVENTS_API', '项目投影必须有可重连的订阅入口'],
 			]) {
 				if (!hostSrc.includes(needle)) { problems.push(`vssaros-chat-surface/lib/index.js: 缺「${needle}」—— ${why} ✗`); }
 			}

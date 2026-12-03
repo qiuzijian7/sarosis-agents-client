@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
 		const CREATE_PROJECT_EVENT = "vssaros:open-create-project";
 		const EDIT_WORKSPACE_EVENT = "vssaros:open-edit-workspace";
 		const MAX_FOLDERS = 32;
-		const CREATE_API = "/x/chat-surface/api/create-project";
+		const CREATE_API = "/x/chat-surface/api/projects";
 		const PICK_API = "/x/chat-surface/api/pick-project-folders";
 
 		function baseName(path) {
@@ -21,8 +21,11 @@ window.__ModuleLoader__.load({
 			const out = [];
 			for (const raw of paths) {
 				if (typeof raw !== "string") { continue; }
-				const path = raw.trim().replace(/[\\/]+$/, "");
-				const key = path.replace(/\\/g, "/").toLowerCase();
+				const path = raw.trim();
+				const windows = /^[a-z]:[\\/]|^\\\\|^\/\//i.test(path);
+				const key = windows
+					? path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+					: path.replace(/\/+$/, "") || path;
 				if (!path || seen.has(key)) { continue; }
 				seen.add(key);
 				out.push(path);
@@ -192,8 +195,20 @@ window.__ModuleLoader__.load({
 		function normalizeInitialDraft(raw) {
 			const mode = raw && raw.mode === "edit" ? "edit" : "create";
 			const name = String(raw && raw.name || "");
-			const folders = uniquePaths((raw && raw.folders) || []).slice(0, MAX_FOLDERS);
-			return { mode, name, folders };
+			const folders = uniquePaths(Array.isArray(raw && raw.folders) ? raw.folders : []);
+			const projectId = typeof raw?.projectId === "string" ? raw.projectId : "";
+			const revision = typeof raw?.revision === "string" ? raw.revision : "";
+			return { mode, name, folders, projectId, revision };
+		}
+
+		function isConfirmedProject(project) {
+			return !!(project && typeof project.id === "string" && project.id
+				&& typeof project.name === "string" && project.name
+				&& typeof project.revision === "string" && project.revision
+				&& typeof project.codeWorkspacePath === "string" && project.codeWorkspacePath
+				&& Array.isArray(project.roots) && project.roots.length > 0
+				&& project.roots.every((root, index) => root && typeof root.path === "string" && root.path
+					&& typeof root.name === "string" && root.isPrimary === (index === 0)));
 		}
 
 		function CreateProjectDialog(props) {
@@ -201,11 +216,12 @@ window.__ModuleLoader__.load({
 			const isEdit = initial.mode === "edit";
 			const [draft, setDraft] = react.useState({ name: initial.name, folders: initial.folders });
 			const [message, setMessage] = react.useState("");
-			const [busy, setBusy] = react.useState(false);
+			const [phase, setPhase] = react.useState("");
+			const busy = phase !== "";
+			const pending = react.useRef(false);
 			const nameRef = react.useRef(null);
 			const bridge = props && props.bridge;
-			const useBridge = !!(bridge && typeof bridge.createProjectWorkspace === "function");
-			const close = () => { if (!busy && props && props.onClose) { props.onClose(); } };
+			const close = () => { if (!pending.current && props && props.onClose) { props.onClose(); } };
 
 			react.useEffect(() => {
 				if (nameRef.current) { nameRef.current.focus(); }
@@ -217,56 +233,63 @@ window.__ModuleLoader__.load({
 			});
 
 			const pickFolders = async () => {
-				if (busy) { return; }
+				if (pending.current) { return; }
+				pending.current = true;
+				setPhase("picking");
 				setMessage("");
-				let picked = null;
-				const api = bridge || (typeof window !== "undefined" ? window.vssarosDsh : null);
-				if (api && typeof api.pickProjectFolders === "function") {
-					picked = await api.pickProjectFolders();
-				} else {
+				try {
+					const api = bridge || (typeof window !== "undefined" ? window.vssarosDsh : null);
 					const uw = props && props.uiWorkspace;
-					if (uw && typeof uw.pickDirectory === "function") {
-						picked = await uw.pickDirectory();
-					}
+					// Canceling a picker is not a reason to open another one.
+					const picked = api && typeof api.pickProjectFolders === "function"
+						? await api.pickProjectFolders()
+						: uw && typeof uw.pickDirectory === "function"
+							? await uw.pickDirectory()
+							: (await postJson(PICK_API, {})).folders;
+					const list = Array.isArray(picked) ? picked : (typeof picked === "string" && picked ? [picked] : []);
+					if (!list.length) { return; }
+					const next = uniquePaths(draft.folders.concat(list));
+					if (next.length > MAX_FOLDERS) { setMessage("最多添加 32 个源文件夹"); }
+					setDraft({ name: draft.name, folders: next.slice(0, Math.max(MAX_FOLDERS, draft.folders.length)) });
+				} catch (e) {
+					setMessage("选择源文件夹失败：" + String((e && e.message) || e));
+				} finally {
+					pending.current = false;
+					setPhase("");
 				}
-				if (!picked && typeof fetch === "function") {
-					const result = await postJson(PICK_API, {});
-					picked = result.folders;
-				}
-				if (picked && typeof picked.then === "function") { picked = await picked; }
-				const list = Array.isArray(picked) ? picked : (typeof picked === "string" && picked ? [picked] : []);
-				if (!list.length) { return; }
-				const next = uniquePaths((draft.folders || []).concat(list)).slice(0, MAX_FOLDERS);
-				setDraft({ name: draft.name, folders: next });
-				if (list.length > MAX_FOLDERS - draft.folders.length) { setMessage("最多添加 32 个源文件夹"); }
 			};
 
 			const submit = async () => {
-				if (busy) { return; }
+				if (pending.current) { return; }
 				const error = validateDraft(draft);
 				if (error) { setMessage(error); return; }
-				setBusy(true);
+				if (isEdit && (!initial.projectId || !initial.revision)) {
+					setMessage("无法确认项目标识，请在 VsSaros IDE 中编辑源文件夹");
+					return;
+				}
+				pending.current = true;
+				setPhase("submitting");
 				setMessage("");
 				try {
-					const foldersToCreate = uniquePaths(draft.folders);
-					// ★ 编辑模式：名称只读 ⇒ 宿主按同名 .code-workspace 覆盖更新（不加 -2 副本），
-					//   因此创建/编辑共用同一条桥命令与 Host 路由 ✓（不新增桥协议，零破坏）。
-					if (useBridge) {
-						await Promise.resolve(bridge.createProjectWorkspace(draft.name.trim(), foldersToCreate));
-					} else {
-						await postJson(CREATE_API, { name: draft.name.trim(), folders: foldersToCreate });
+					const body = { name: draft.name.trim(), folders: uniquePaths(draft.folders) };
+					if (isEdit) { Object.assign(body, { projectId: initial.projectId, revision: initial.revision }); }
+					const { project } = await postJson(CREATE_API, body);
+					if (!isConfirmedProject(project) || (isEdit && project.id !== initial.projectId)) {
+						throw new Error("宿主未确认项目已保存并登记，请检查项目列表后再试");
 					}
-					if (props && props.onCreated) { props.onCreated(draft.name.trim(), uniquePaths(draft.folders)); }
+					// The Host feed updates both lists. Only the initiating Hero may request a selection.
+					if (!isEdit && typeof props.onCreated === "function") { props.onCreated(project); }
 					if (props && props.onClose) { props.onClose(); }
 				} catch (e) {
 					setMessage((isEdit ? "保存失败：" : "创建项目失败：") + String((e && e.message) || e));
 				} finally {
-					setBusy(false);
+					pending.current = false;
+					setPhase("");
 				}
 			};
 
 			const folders = draft.folders || [];
-			const submitLabel = busy ? (isEdit ? "正在保存…" : "正在创建…") : (isEdit ? "保存修改" : "创建项目");
+			const submitLabel = phase === "submitting" ? (isEdit ? "正在保存…" : "正在创建…") : (isEdit ? "保存修改" : "创建项目");
 			return react.createElement("div", {
 				"data-vssaros-create-project-overlay": "1", role: "presentation", style: STYLE.overlay,
 				onMouseDown: (e) => { if (e.target === e.currentTarget) { close(); } },
@@ -286,8 +309,7 @@ window.__ModuleLoader__.load({
 					react.createElement("input", {
 						ref: nameRef, type: "text", maxLength: 120, style: STYLE.input,
 						"aria-label": "项目名称", placeholder: "项目名称",
-						// 编辑模式下名称只读：宿主按「同名 .code-workspace」判定覆盖更新 ⇒ 改名会变成新建 ✗。
-						readOnly: isEdit, title: isEdit ? "编辑已有工作区时不改名；这里只管理源文件夹" : "",
+						readOnly: isEdit, disabled: busy, title: isEdit ? "编辑已有工作区时不改名；这里只管理源文件夹" : "",
 						"data-vssaros-create-project-name": "1", value: draft.name,
 						onChange: (e) => { if (!isEdit) { setDraft({ name: e.target.value, folders }); setMessage(""); } },
 						onKeyDown: (e) => { if (e.key === "Enter") { e.preventDefault(); void submit(); } },
@@ -306,7 +328,7 @@ window.__ModuleLoader__.load({
 							react.createElement("span", { style: { flex: "none" } }, react.createElement(FolderIcon)),
 							react.createElement("span", { style: STYLE.folderPath, title: path }, baseName(path) + " · " + path),
 							react.createElement("button", {
-								type: "button", "aria-label": "移除 " + baseName(path), style: STYLE.remove,
+								type: "button", "aria-label": "移除 " + baseName(path), style: STYLE.remove, disabled: busy,
 								"data-vssaros-create-project-remove": path,
 								onClick: () => setDraft({ name: draft.name, folders: folders.filter((f) => f !== path) }),
 							}, "×")))) : null),
@@ -340,29 +362,31 @@ window.__ModuleLoader__.load({
 					// null = 关闭；否则是一份初始草稿（create / edit）⇒ 两种入口共用同一个弹窗。
 					const [draft, setDraft] = react.useState(null);
 					react.useEffect(() => {
-						const onCreate = () => setDraft({ mode: "create", name: "", folders: [] });
+						const openCreate = onCreated => setDraft({ mode: "create", name: "", folders: [], onCreated });
+						const onCreate = () => openCreate();
+						const projectDialog = shell?.projectDialog;
+						if (projectDialog) { projectDialog.openCreate = openCreate; }
 						const onEdit = (e) => {
 							const d = (e && e.detail) || {};
-							setDraft({ mode: "edit", name: String(d.name || ""), folders: Array.isArray(d.folders) ? d.folders : [] });
+							const next = normalizeInitialDraft({ ...d, mode: "edit" });
+							if (next.projectId && next.revision) { setDraft(next); }
 						};
 						window.addEventListener(CREATE_PROJECT_EVENT, onCreate);
 						window.addEventListener(EDIT_WORKSPACE_EVENT, onEdit);
 						return () => {
+							if (projectDialog?.openCreate === openCreate) { delete projectDialog.openCreate; }
 							window.removeEventListener(CREATE_PROJECT_EVENT, onCreate);
 							window.removeEventListener(EDIT_WORKSPACE_EVENT, onEdit);
 						};
 					}, []);
-					// key 带模式/名称 ⇒ 从创建切到编辑（或换一个工作区）时强制重建，
-					// 否则 useState 会留着上一次的名称与源文件夹 ✗。
+					// Project identity, not the display name, distinguishes edit forms.
 					return draft ? react.createElement(CreateProjectDialog, {
-						key: draft.mode + ":" + draft.name,
+						key: draft.mode + ":" + (draft.projectId || "") + ":" + (draft.revision || ""),
 						bridge,
 						uiWorkspace: ctx.uiWorkspace,
 						initialDraft: draft,
-						onClose: () => setDraft(null),
-						onCreated: (name, folders) => {
-							try { window.dispatchEvent(new window.CustomEvent("vssaros:create-project-created", { detail: { name, folders } })); } catch { /* 诊断事件 */ }
-						},
+						onCreated: draft.onCreated,
+						onClose: () => setDraft(current => current === draft ? null : current),
 					}) : null;
 				};
 				return ctx.slots.register({ name: "shell.overlay", id: "vssaros-create-project", order: 105 }, Host);

@@ -20,12 +20,13 @@
 //
 // ⚠ `webServer` / `connection` **不许**写进静态 inject：它们只在 web 模板里存在，
 //   写死会让插件在 headless/tui profile 永久 pending（见 `vssaros-dashboard/lib/index.js:26-29`）⇒ 走 `ctx.inject`。
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as zlib from 'node:zlib';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { createProjectWorkspaces } from './projectWorkspace.js';
 
 export const name = 'vssaros-chat-surface';
 
@@ -36,61 +37,33 @@ const SESSION_ID_RE = /^session-[A-Za-z0-9][A-Za-z0-9_-]{6,}$/;
 /** 请求体上限（只需 `{"sessionId":"…"}`）。 */
 const BODY_LIMIT = 4096;
 const CREATE_PROJECT_BODY_LIMIT = 64 * 1024;
+// New clients use the versioned behavior path: an older Host must 404, not overwrite by name.
+const PROJECTS_API = `${ROUTE_PREFIX}/api/projects`;
 const CREATE_PROJECT_API = `${ROUTE_PREFIX}/api/create-project`;
+const PROJECT_EVENTS_API = `${PROJECTS_API}/events`;
 const PICK_PROJECT_FOLDERS_API = `${ROUTE_PREFIX}/api/pick-project-folders`;
 
-/** Sanitize a project name into a safe, non-empty `.code-workspace` filename. */
-function projectFileNameOf(name) {
-	const stem = String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim().replace(/^\.+/, '') || 'project';
-	return `${stem.slice(0, 120)}.code-workspace`;
-}
-
-/** Keep unique absolute folder paths in selection order. */
-function uniqueProjectFolders(values) {
-	const seen = new Set();
-	const folders = [];
-	for (const value of values) {
-		const path = String(value).trim().replace(/[\\/]+$/, '');
-		const key = path.replace(/\\/g, '/').toLowerCase();
-		if (!path || seen.has(key)) { continue; }
-		seen.add(key);
-		folders.push(path);
-	}
-	return folders;
-}
-
-/** Absolute local path: POSIX, Windows drive, or UNC. */
-function isAbsoluteFsPath(path) {
-	return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\]+\\[^\\]+/.test(path);
-}
-
-function validateCreateProject(body) {
-	const name = typeof body?.name === 'string' ? body.name.trim() : '';
-	const rawFolders = Array.isArray(body?.folders) ? body.folders : [];
-	if (!name || name.length > 120 || /[\u0000-\u001f]/.test(name)) { return undefined; }
-	if (!rawFolders.length || rawFolders.length > 32) { return undefined; }
-	for (const folder of rawFolders) {
-		if (typeof folder !== 'string' || folder.length > 4096 || folder.includes('\0') || !isAbsoluteFsPath(folder)) { return undefined; }
-	}
-	const folders = uniqueProjectFolders(rawFolders);
-	return folders.length ? { name, folders } : undefined;
-}
-
-/** Read a bounded JSON request body; oversized requests are rejected. */
+/** Read a bounded JSON request body; drain oversized requests without buffering more bytes. */
 function readJsonBody(req, limit) {
 	return new Promise((ok, bad) => {
 		const chunks = [];
 		let size = 0;
-		req.on('data', c => {
-			size += c.length;
-			if (size > limit) { bad(new Error('请求体过大')); try { req.destroy(); } catch { /* already closed */ } return; }
-			chunks.push(c);
+		req.on('data', chunk => {
+			if (size > limit) { return; }
+			size += chunk.length;
+			if (size > limit) {
+				chunks.length = 0;
+				bad(Object.assign(new Error('请求体过大'), { status: 413 }));
+				return;
+			}
+			chunks.push(chunk);
 		});
 		req.on('end', () => {
-			try { ok(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
-			catch (e) { bad(e); }
+			if (size > limit) { return; }
+			try { ok(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+			catch { bad(Object.assign(new Error('请求体必须是合法 JSON'), { status: 400 })); }
 		});
-		req.on('error', e => bad(e));
+		req.on('error', bad);
 	});
 }
 
@@ -106,47 +79,6 @@ async function pickProjectFolders(ctx) {
 	return picked?.canceled ? [] : (Array.isArray(picked?.filePaths) ? picked.filePaths : []);
 }
 
-/**
- * Write a standard `.code-workspace` into `<DSH_HOME>/projects/` and register every folder
- * with the official dsh workspace service. Works in dsh native desktop windows too.
- */
-async function createProjectWorkspace(ctx, config, body) {
-	const validated = validateCreateProject(body);
-	if (!validated) { throw Object.assign(new Error('项目名称或源文件夹不合法'), { status: 400 }); }
-	const home = dshHomeOf(config);
-	const dir = join(home, 'projects');
-	await mkdir(dir, { recursive: true });
-	const stem = projectFileNameOf(validated.name).slice(0, -'.code-workspace'.length);
-	// ★ 2026-12-01（用户拍板 B 稿「编辑工作区（管理文件夹）」）：
-	//   同名项目文件已存在 ⇒ 这是「编辑已有工作区」，覆盖写同一份文件（不再生成 -2 副本）；
-	//   没有则仍是新建（suffix 找空位 + 'wx' 防并发覆盖）。
-	//   ⚠ 编辑模式名称只读 ⇒ 页面传来的 name 恒等于原项目名 ⇒ 命中这里的就是同一个项目 ✓。
-	let target = join(dir, `${stem}.code-workspace`);
-	let updated = false;
-	try { await stat(target); updated = true; } catch { /* 文件不存在 ⇒ 新建 */ }
-	if (!updated) {
-		let suffix = 2;
-		for (;;) {
-			const name = `${stem}-${suffix}.code-workspace`;
-			target = join(dir, name);
-			try { await stat(target); suffix += 1; } catch { break; }
-		}
-	}
-	const data = {
-		folders: validated.folders.map(path => ({ path: path.replace(/\\/g, '/') })),
-		settings: {},
-	};
-	await writeFile(target, `${JSON.stringify(data, null, '\t')}\n`, { flag: updated ? 'w' : 'wx' });
-	const get = typeof ctx.get === 'function' ? name => ctx.get(name) : () => undefined;
-	const workspaces = get('workspaces');
-	if (!workspaces || typeof workspaces.create !== 'function') {
-		throw new Error('dsh 工作区服务不可用，工作区文件已保存但未登记到列表');
-	}
-	for (const path of validated.folders) {
-		await workspaces.create({ path });
-	}
-	return { name: validated.name, folders: validated.folders, file: target, home, updated };
-}
 
 /**
  * 模式目录端点（2026-11-21）：把「哪些 preset 是模式、属于哪一组、显示什么名字」
@@ -377,11 +309,15 @@ async function firstUserPromptOf(home, sessionId) {
 }
 
 export function apply(ctx, config) {
-	// 页面路由（**可选**依赖；不在 web 模板 ⇒ 只是没有这条 API，不影响插件激活）
-	ctx.inject(['webServer', 'connection'], (page) => page.effect(() => page.webServer.register({
-		kind: 'prefix',
-		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
+	let workspaceRegistry;
+	ctx.inject(['workspaceRegistry'], child => child.effect(() => {
+		workspaceRegistry = child.workspaceRegistry;
+		return () => { workspaceRegistry = undefined; };
+	}));
+	// Keep unrelated routes available even if the optional workspace registry is missing.
+	ctx.inject(['webServer', 'connection'], page => page.effect(() => {
+		const projects = createProjectWorkspaces(dshHomeOf(config), () => workspaceRegistry);
+		const handler = async (req, res) => {
 			const json = (status, body) => {
 				res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
 				res.end(JSON.stringify(body));
@@ -411,16 +347,21 @@ export function apply(ctx, config) {
 				}
 				return;
 			}
-			// ⓪-c 创建项目：写 .code-workspace + 把每个源文件夹登记进 dsh 工作区列表。
-			if (url.pathname === CREATE_PROJECT_API) {
-				if (req.method !== 'POST') { json(405, { ok: false, error: '只接受 POST' }); return; }
+			// Both POST paths share the same safe create/edit semantics; GET streams default SSE messages.
+			if (url.pathname === PROJECTS_API || url.pathname === CREATE_PROJECT_API || url.pathname === PROJECT_EVENTS_API) {
+				const events = url.pathname === PROJECT_EVENTS_API;
+				const method = events ? 'GET' : 'POST';
+				if (req.method !== method) { json(405, { ok: false, error: '只接受 ' + method }); return; }
 				try {
-					const body = await readJsonBody(req, CREATE_PROJECT_BODY_LIMIT);
-					const result = await createProjectWorkspace(ctx, config, body);
-					json(200, Object.assign({ ok: true }, result));
+					if (events) { await projects.subscribe(req, res); }
+					else {
+						const body = await readJsonBody(req, CREATE_PROJECT_BODY_LIMIT);
+						json(200, { ok: true, project: await projects.save(body) });
+					}
 				} catch (e) {
-					const status = e && typeof e.status === 'number' ? e.status : 500;
-					json(status, { ok: false, error: String((e && e.message) || e) });
+					if (res.destroyed) { return; }
+					if (res.headersSent) { res.destroy(); return; }
+					json(e?.status ?? 500, { ok: false, error: String(e?.message ?? e), code: e?.status ? e.code : undefined, ...e?.details });
 				}
 				return;
 			}
@@ -492,6 +433,8 @@ export function apply(ctx, config) {
 				const status = e && typeof e.status === 'number' ? e.status : 500;
 				json(status, { ok: false, error: String((e && e.message) || e) });
 			}
-		},
-	}), 'vssaros-chat-surface: delete-session route'));
+		};
+		const unregister = page.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler });
+		return () => { projects.dispose(); unregister(); };
+	}), 'vssaros-chat-surface: authenticated routes');
 }
