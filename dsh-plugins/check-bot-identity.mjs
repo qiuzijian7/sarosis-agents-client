@@ -32,7 +32,7 @@ const writer = await load('vssaros-agents/lib/botIdentityWriter.js');
 
 console.log('── ① 模式 preset 清单单一口径 ──');
 const truth = JSON.stringify([...core.MODE_PRESET_IDS]);
-check('真源含在用的 VsSaros 档（vssaros-ptc / vssaros-standard）', ['vssaros-ptc', 'vssaros-standard'].every(id => core.MODE_PRESET_IDS.includes(id)));
+check('真源不含已删除的 VsSaros 档（vssaros-ptc / vssaros-standard）', !['vssaros-ptc', 'vssaros-standard'].some(id => core.MODE_PRESET_IDS.includes(id)));
 // 2026-11-03：vssaros-memory 整套下线并归档 ⇒ 上面三条「副本 == 真源」的对账断言随插件一起移除。
 
 // ★ 2026-11-21 收敛：真源只有 `preset-sync.mjs` 的 MODE_PRESET_IDS 一份，8 份副本是生成物。
@@ -85,7 +85,7 @@ check(CHUNKS.length + ' 个 chunk 的副本块逐字一致（忽略缩进）', C
 	const vmBlock = blockOf(read('vssaros-memory/lib/vssaros-bot.js'));
 	check('vssaros-memory/lib/vssaros-bot.js：含身份副本块且与 chat-surface 副本逐字一致', !!vmBlock && vmBlock === first);
 	const vm = await load('vssaros-memory/lib/vssaros-bot.js');
-	const vmCases = [['vssaros-coder', true], ['vssaros-ptc', false], ['standard', false], ['vssaros-', false], ['', false]];
+	const vmCases = [['vssaros-coder', true], ['standard', false], ['deep-ptc', false], ['vssaros-', false], ['', false]];
 	check('vssaros-memory 副本与 Host 判据对拍（isBot）', vmCases.every(([p, want]) => vm.sessionBotOf({ agentPreset: p }).isBot === want && core.resolveSessionBot({ agentPreset: p }).isBot === want));
 	check('vssaros-memory：botKey = slugify(记录 botId) = preset 后缀', vm.botOfAgent({ session: { header: { agentPreset: 'vssaros-camelcase-bot' } } }, { stateOf: (_s, k) => (k === 'vssaros-bot' ? { botId: 'CamelCase.Bot', presetId: 'vssaros-camelcase-bot' } : undefined) })?.key === 'camelcase-bot');
 }
@@ -96,8 +96,6 @@ const CASES = [
 	[{ agentPreset: 'vssaros-coder' }, 'preset 推断'],
 	[{ agentPreset: 'vssaros-coder', identity: { botId: 'Coder.Bot', presetId: 'vssaros-coder' } }, '记录一致 ⇒ 记录'],
 	[{ agentPreset: 'vssaros-coder', identity: { botId: 'old', presetId: 'vssaros-writer' } }, '空会话换过 preset ⇒ 旧记录不采信'],
-	[{ agentPreset: 'vssaros-ptc', identity: { botId: 'x', presetId: 'vssaros-ptc' } }, '模式 preset 有记录也不是 bot'],
-	[{ agentPreset: 'vssaros-standard' }, 'VsSaros 默认档是模式'],
 	[{ agentPreset: 'standard' }, '官方模式'],
 	[{ agentPreset: 'vssaros-' }, '只有前缀'],
 	[{ agentPreset: '' }, '空'],
@@ -225,7 +223,7 @@ console.log('── ⑤ Host 侧会话归属收口（第 3 步合并 preset 的�
 	const r2 = live.sessionRowOf(cacheRec('vssaros-shared', { botId: 'coder', presetId: 'vssaros-shared' }), 's2', 2).row;
 	const r3 = live.sessionRowOf(cacheRec('vssaros-coder'), 's3', 3).row;
 	const r4 = live.sessionRowOf(cacheRec('vssaros-b', { botId: 'a', presetId: 'vssaros-a' }), 's4', 4).row;
-	const r5 = live.sessionRowOf(cacheRec('vssaros-standard', { botId: 'x', presetId: 'vssaros-standard' }), 's5', 5).row;
+	const r5 = live.sessionRowOf(cacheRec('standard', { botId: 'x', presetId: 'standard' }), 's5', 5).row;
 	check('sessionRowOf：记录一致 ⇒ botId', r1.botId === 'writer' && r2.botId === 'coder');
 	check('sessionRowOf：无记录 / 记录与 preset 不一致 / 模式 preset ⇒ botId=null', r3.botId === null && r4.botId === null && r5.botId === null);
 	check('共用一个 preset 的两个 bot 会话分得开（第 3 步的前提）', live.rowBelongsTo(r1, 'writer') && !live.rowBelongsTo(r1, 'coder') && live.rowBelongsTo(r2, 'coder'));

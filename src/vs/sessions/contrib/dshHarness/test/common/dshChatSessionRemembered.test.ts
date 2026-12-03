@@ -19,7 +19,7 @@ import {
 } from '../../common/dshChatSession.js';
 
 const CWD = 'G:\\SarosWorkspace\\sarosis-agents-client';
-const BASE = 'vssaros-standard';
+const BASE = 'deep-ptc';
 
 suite('上次绑定的会话：序列化 / 解析 / 是否仍可用', () => {
 	test('序列化后能原样解析回来（round-trip）', () => {

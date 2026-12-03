@@ -20,7 +20,7 @@ suite('会话后端 · id 归属', () => {
 
 	test('dsh 派生的 vssaros-chat-* 与官方 session-<uuid> 都算 dsh', () => {
 		assert.strictEqual(isDshSessionId('vssaros-chat-chat-1792282803597-o61e4p'), true);
-		assert.strictEqual(isDshSessionId('vssaros-chat-default--vssaros-standard--wt-sarosis-agents-client-42477a'), true);
+		assert.strictEqual(isDshSessionId('vssaros-chat-default--deep-ptc--wt-sarosis-agents-client-42477a'), true);
 		assert.strictEqual(isDshSessionId('session-360f1cd4-f93a-4ac7-bcd2-14a5ffd7e000'), true);
 	});
 

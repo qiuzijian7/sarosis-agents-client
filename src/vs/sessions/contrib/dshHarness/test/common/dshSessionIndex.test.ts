@@ -38,13 +38,13 @@ suite('dsh 会话索引 · 解析', () => {
 
 	test('正常一条：id 去后缀、标题/preset/turns/cwd/时间都取到', () => {
 		const s = parseDshSessionRecord('vssaros-chat-chat-1-abc.json', makeCache({
-			cwd: 'G:\\SarosWorkspace\\x', title: 'Test', preset: 'vssaros-standard',
+			cwd: 'G:\\SarosWorkspace\\x', title: 'Test', preset: 'deep-ptc',
 			createdAt: 1000, lastPromptAt: 5000, turns: 3,
 		}));
 		assert.ok(s, '应当解析出来');
 		assert.strictEqual(s!.id, 'vssaros-chat-chat-1-abc', 'id = 文件名去掉 .json ✓');
 		assert.strictEqual(s!.title, 'Test');
-		assert.strictEqual(s!.agentPreset, 'vssaros-standard');
+		assert.strictEqual(s!.agentPreset, 'deep-ptc');
 		assert.strictEqual(s!.turns, 3);
 		assert.strictEqual(s!.cwd, 'G:\\SarosWorkspace\\x');
 		assert.strictEqual(s!.updatedAt, 5000, '★ 时间取 lastPromptAt（不是 createdAt，更不是 seq ✗）');

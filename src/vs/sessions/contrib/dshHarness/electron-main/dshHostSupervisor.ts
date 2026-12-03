@@ -403,8 +403,8 @@ export interface IDshHostSupervisorOptions {
 	 * 2026-11-21 起**默认安装**（用户要求）：与 archify / ego-browser / vision-router / better-sidebar
 	 * 同一条"存在才装"的伴生路径（没有 `vssaros.module`）。装不上不影响启动，只是模式菜单里少
 	 * 一个「深度 PTC 模式」。
-	 * ⚠ **安装不等于启用**：默认 preset 仍是 `vssaros-standard`（native），用户要新建会话并选中
-	 *   「深度 PTC 模式」才生效。上游从宿主官方 PTC 声明派生，与我们的 `vssaros-ptc` 模块组成
+	 * ⚠ vssaros-standard / vssaros-ptc 两份 preset 已删除（2026-12-03 用户要求「③ 删定义」），默认 preset 改为 `deep-ptc`；上游从宿主官方 PTC 声明派生。
+	 *   上游从宿主官方 PTC 声明派生，与已删除的 `vssaros-ptc` 模块组成
 	 *   不同 ⇒ 真机核对要点见该目录 `VENDOR.md`。
 	 */
 	readonly deepPtcModePluginDir?: string;

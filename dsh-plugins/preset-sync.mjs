@@ -6,7 +6,7 @@
 //
 // 为什么是**文本**复制而不是"解析成 JS 再生成" ✗：官方 preset 里有 `disabled: !!js process.platform === 'win32'`
 // 这类 **`!!js` 标签** ✓ —— 它们只能由 Cordis loader 承载/求值，任何"解析成数据再写回去"的做法都会把它们变成
-// 普通字符串 ✗（语义静默变掉）。所以本脚本只做**行级文本变换**：换掉 preset 的 id/order 头，其余逐字保留 ✓。
+// 普通字符串 ✗（语义静默变掉）。所以 agent 共享基座仍由 baseline 逐字解析生成（见 buildAgentBaseRows）；2026-12-03 起不再生成两份 VsSaros preset ✓。
 //
 // 用法：
 //   node dsh-plugins/preset-sync.mjs --write   # ① 从 runtime 抓官方 standard preset ⇒ baseline；② 重新生成我们的 preset
@@ -15,7 +15,7 @@
 // 产物（都在 `dsh-plugins/vssaros-agents/` 下）：
 //   `preset-standard.baseline.yml`  ← 官方 `dsh-web-app/presets/standard.patch.yml` 的**逐字副本**（改动可见 ✓）
 //   `preset-vssaros.rows.yml`       ← **手工维护**：追加到副本后面的"我们的行"（不在生成范围内 ✓）
-//   `cordis.presets.yml`            ← **生成物**：`- insert: [preset-vssaros-standard]`，plugins = baseline 行 + 我们的行
+//   `cordis.presets.yml`            ← **生成物**：空 patch（[]）；vssaros-standard/ptc 两份 preset 已删除
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +54,7 @@ export const BASE_ROWS_PATH = path.join(DIR, 'lib', 'core', 'presetBase.generate
  *   按用户口径「老会话直接删除、不做兼容」⇒ 一律不登记。
  */
 export const MODE_PRESET_IDS = Object.freeze([
-	'standard', 'ptc', 'minimal', 'cordis', 'vssaros-standard', 'vssaros-ptc',
+	'standard', 'ptc', 'minimal', 'cordis',
 ]);
 
 /** 真源生成物（被 botIdentity.js 静态 import）。 */
@@ -151,75 +151,12 @@ export function writeBotIdentityFiles() {
 	return changed;
 }
 
-/** 我们的 preset 标识（`config.id`，会话保存的就是它 ✓）。 */
-export const OUR_PRESET_ID = 'vssaros-standard';
-/** 行 id（Loader 编辑地址 ✓）。 */
-export const OUR_PRESET_ROW_ID = 'preset-vssaros-standard';
-/**
- * `order`：官方 standard=1 / ptc=2 / minimal=3 / cordis=4 ⇒ 我们的排 **100**（只影响列表顺序 ✓）。
- *
- * ★ 2026-10-21 原来这里是 **3** ⇒ 与官方 minimal(3)/cordis(4) **同 order** ⇒ 官方 seat 菜单里
- *   "极简模式 → standard → 创造模式" **交错穿插**（用户截图现场 ✗）⇒ 观感上像"重复项"。
- *   沉到 100 之后：官方 4 模式(1..4) → agent → 我们的 2 档(100/101) ⇒ **两层清晰可辨** ✓。
- *   ⚠ 2026-11-21：第三档 `vssaros-full`（全工具）已退役删除 —— 行集合与标准档逐字相同、
- *     只差 `denyTools`，而"放开场景类工具"已由运行期开关承担 ⇒ 没有必要再维护一份 preset 副本。
- *   ⚠ 只改排序，不改 id/内容 ⇒ 会话 id 语义与功能零影响 ✓。
- */
-export const OUR_PRESET_ORDER = 100;
-/**
- * `config.name`（**显示名**，2026-10-13 加）：官方 `standard` preset 自己**没有** `name` ⇒ dsh 与我们的
- * 页面都退回显示 **id** ✗，而这个 id 是 `vssaros-standard` ⇒ 用户界面上会冒出这个内部串（本次报障现场 ✗✗）。
- * `description` 级的友好名 = `standard`（与官方那条"没有 name 时显示 `standard`"的观感一致 ✓）。
- * ⚠ 这是我们与官方 preset 的**又一处差异**，所以下面 `expectedPresetText` 的差异清单也要列上 ✓。
- *
- * ★ 2026-10-21 改名 `standard` → `标准档（VsSaros）`：官方 seat 菜单是**全部 roster**（官方 4 个内置
- *   模式 + 我们的档 + 22 个 agent 一股脑列出来，官方 `presetOptions()` 只过滤 `broken`、**没有按 kind 过滤**
- *   ⇒ agent 必然在里面，这是官方语义）⇒ 我们这条若还叫 `standard`，在菜单里就是"标准模式"旁边一条
- *   顶着内部串的 `standard`，**看着像重复项** ✗。改成"档"的自解释名后，一眼能分清"官方模式"与"我们的档" ✓。
- *   ⚠ 只改**显示名**，不改 `config.id` ⇒ 会话 id 后缀（= preset id）语义不动 ✓（`isModePreset` 判据也按 id 推导 ✓）。
- */
-export const OUR_PRESET_NAME = '标准模式（VsSaros）';
-/**
- * `config.description`（**2026-10-21 加**）：官方 seat 菜单里每条会显示"名称 + 一行描述" ⇒
- * 我们这三条若不写描述，就是官方那三条的「暂无描述。」⇒ 看着像**重复的模式** ✗。
- * `AgentPreset.Config` 支持 `description`（`dsh-agent-preset/lib/index.js:16`）⇒ 直接写上 ✓。
- * ⚠ 描述里**不能有半角冒号+空格**（YAML 键值分隔符）⇒ 统一用全角「：」✓；整体加双引号防意外 ✓。
- */
-export const OUR_PRESET_DESCRIPTION = '带 VsSaros 能力模块的默认档：知识库 / 记忆 / 看板 / 代码库 / 工作流等已挂载，工具面按预算收敛（省 token）。';
+// ★ 2026-12-03（用户「③ 删定义」）：vssaros-standard / vssaros-ptc 两份 preset 及其
+// 生成器常量 / buildOurPreset / buildPtcPreset 已整段删除；agent/Bot 共享基座改由
+// 下面的 buildAgentBaseRows() 从 baseline + rows 生成，不再需要这两份 preset 的文本变换 ✓。
 
-// ── 第二个 preset：`vssaros-ptc`（2 档实验，2026-10-20）──────────────────────────────────────
-/**
- * 为什么再造一个 preset 而不是把默认那个改成 ptc：PTC 下**模型只能调 `run_code`**
- * （`dsh-tools` README："Under `ptc` alone, a model-direct call naming any other visible tool resolves to
- * `UNKNOWN_TOOL`"）⇒ 直接切默认等于把所有会话的调用习惯一次性换掉 ✗。做成**可选 preset**才能 A/B：
- * 同一批任务在 native / ptc 两个 preset 上跑，比 token、步数与成功率 ✓。
- *
- * 与 `vssaros-standard` 的**唯一差别** = plugins 末尾一行 `tool-executor-ptc`
- * （与官方 ptc preset 同款：`dsh-web-app/presets/ptc.patch.yml:127-128`）。
- * ★ 2026-12-03 修 `TOOL_EXECUTOR_UNAVAILABLE`：原先用已废弃的 `tool-presentation(mode: ptc)` 兼容选择器，
- *   它内部虽会 `ctx.plugin(PtcToolExecutor)`，但 README 明说「PTC runtime 就绪前保留继承的 executor」、
- *   「要严格就直挂 dsh-tool-executor-ptc」——而 host plane 的 `tool-executor-ptc` 是 `disabled: true`
- *   （`dsh-base/cordis.patch.yml:524`），PTC 档的执行器实际悬空。改为官方同款直接挂载，
- *   `inject = ['tools', 'systemPrompt', 'ptcRuntime']` 让缺 runtime 时显式激活失败，不再静默回退。
- * ⚠ `ctx.ptcRuntime` **不用我们挂** —— host 层 `dsh-base/cordis.patch.yml:407` 的 `ptc-runtime` 行已经在，
- *   所以本生成器**不**往 `cordis.patch.yml` 里加任何 host 行（少一处真机风险 ✓）。
- */
-export const PTC_PRESET_ID = 'vssaros-ptc';
-export const PTC_PRESET_ROW_ID = 'preset-vssaros-ptc';
-/** `order` 101：与标准档一起沉到官方模式与 agent 之后（只影响列表顺序 ✓）。 */
-export const PTC_PRESET_ORDER = 101;
-/** 显示名：带 VsSaros 前缀，免得和官方那个 `ptc` 在 UI 里分不清 ✓。
- *  ★ 2026-10-21：`PTC (VsSaros)` → `PTC 档（VsSaros）`（"档"字点明它是我们的档位、不是官方那个模式 ✓）。 */
-export const PTC_PRESET_NAME = 'PTC 模式（VsSaros）';
-/** 说明：与标准档的差别只有"工具以批量执行方式呈现"这一条 ⇒ 写清楚才不会被当成重复项 ✓。 */
-export const PTC_PRESET_DESCRIPTION = '与标准档同一套能力，但工具以批量执行（PTC）方式呈现：模型只看到 run_code 与自动生成的 SDK。';
-/** 追加进 plugins 末尾那一行（缩进 10/12 与官方 `ptc.patch.yml:127-128` 逐字同形 ✓）。 */
-export const PTC_PRESENTATION_ROWS = [
-	'          - id: tool-executor-ptc',
-	'            name: \'@deepseek-ai/dsh-tool-executor-ptc\'',
-].join('\n');
 
-/** runtime 里官方 standard preset 的路径（找不到 ⇒ 只能跳过"与 runtime 比对"那一半 ✓）。 */
+
 export function runtimeStandardPresetPath(env = process.env) {
 	// ★ 2026-11-21：宿主实际用的是 dsh-compat.json 里 pin 的 bundled 版本（dsh-runtime/<ver>），
 	//   而探针目录 poc/dsh-p0/.runtime 只是历史残留（本机 state.json 仍指向 0.2.1-rc.2）⇒
@@ -288,103 +225,23 @@ export function samePresetContent(a, b) {
 	return normEol(a) === normEol(b);
 }
 
-/** 把官方 preset 文本改造成"我们的 preset"：换 id / order 头 + 追加我们的行（其余**逐字**保留 ✓）。 */
-export function buildOurPreset(baselineText, ourRowsText) {
-	const lines = baselineText.split(/\r?\n/);
-	const out = [];
-	// ★ 2026-10-15（用户报 "This turn failed: unknown prompt variable {{cwd}}…"，修法 B）：
-	//   **删掉 persona 行** —— 那时（官方 0.2.0-rc.2）的 standard preset 带 persona 行，其 suffix 含
-	//   `{{cwd}}`，而子代理（deployment）作用域的变量表里没有 cwd ⇒ 挂着本 preset 的会话一派子代理，
-	//   子代理每一轮都被插值器抛错中止 ✗（dsh-system-prompt/lib/index.js:169；dsh-persona 按作用域
-	//   **遮蔽**全局段 ⇒ 只修全局层救不了挂本 preset 的会话 ✗）。
-	//   删掉后由**全局层** persona 生效：桥补丁已把全局 personaSuffix 烘焙成无变量的字面量
-	//   （见 dshCli.ts renderBridgeOverlay 的 system-prompt 行 ✓）⇒ 根会话文案一致 ✓、子代理也能渲 ✓✓。
-	// ★ 2026-10-21（baseline 切到官方 0.2.1-rc.1 之后）：**官方 standard 自己已经没有 persona 行**
-	//   ⇒ 这段"删 persona"在当前 baseline 上是**防御性空操作**（保留：万一官方再加回来仍要删 ✓）。
-	let skippingPersona = false;
-	for (const line of lines) {
-		if (/^ {10}- id: persona\s*$/.test(line)) { skippingPersona = true; continue; }
-		if (skippingPersona) {
-			// 行内容（空行或 ≥12 空格缩进）都跳过；遇到下一个 ≤10 空格缩进的非空行 = 新行开始 ✓
-			if (line.trim() === '' || /^ {12}/.test(line)) { continue; }
-			skippingPersona = false;
-		}
-		if (/^ {4}- id: preset-standard\s*$/.test(line)) { out.push(`    - id: ${OUR_PRESET_ROW_ID}`); continue; }
-		if (/^ {8}id: standard\s*$/.test(line)) {
-			out.push(`        id: ${OUR_PRESET_ID}`);
-			// 官方那条没有 `name`；我们补一个**显示名**（否则界面退回显示内部 id `vssaros-standard` ✗）。
-			out.push(`        name: ${OUR_PRESET_NAME}`);
-			// 官方 seat 的菜单项是"名称 + 一行描述" ⇒ 不写描述就显示「暂无描述。」⇒ 看着像重复项 ✗。
-			out.push(`        description: "${OUR_PRESET_DESCRIPTION}"`);
-			continue;
-		}
-		if (/^ {8}order: \d+\s*$/.test(line)) { out.push(`        order: ${OUR_PRESET_ORDER}`); continue; }
-		out.push(line);
-	}
-	const text = out.join('\n').replace(/\s+$/, '');
-	const block = pluginsBlockOf(text);
-	if (block === undefined) { throw new Error('baseline 里找不到 `        plugins:` 段（官方 preset 结构变了 ⇒ 生成器要跟着改 ✗）'); }
-	const rows = ourRowsText.replace(/\s+$/, '');
-	const rebuilt = text.replace(block, `${block}\n${rows}`);
-	return `${rebuilt}\n`;
-}
+// ★ 2026-12-03（用户「③ 删定义」）：vssaros-standard / vssaros-ptc 两份 preset、其常量、
+// buildOurPreset / buildPtcPreset 文本变换已全部删除。agent/Bot 共享基座由后面的
+// buildAgentBaseRows() 从 baseline + rows 生成，不再经这两份 preset ✓。
 
-/**
- * 从"我们的 native preset 文本"派生出 **PTC 实验 preset**：id/name/order 换掉 + plugins 末尾加展示行。
- *
- * 为什么要从**生成好的文本**派生而不是让 `buildOurPreset` 出两份：官方 preset 的文本变换（删 persona 行、
- * 换 id/order、`!!js` 逐字保留）已经在 `buildOurPreset` 里做对了；派生只做"改三行 + 追加一行"，
- * 两份 preset 的其余部分**结构上不可能漂移** ✓（这正是 A/B 的前提：只差 presentation 一个变量）。
- */
-export function buildPtcPreset(standardPresetText) {
-	const lines = standardPresetText.replace(/\s+$/, '').split(/\r?\n/);
-	// ⚠ 丢掉 baseline 开头那几行 **0 缩进** 的注释（"Agent preset standard: …"）：它们描述的是
-	//   native 那份，原样拷到第二份里既是**误导**，又会让 `dshPresetPlane` 的"plugins 段缩进 < 10"扫描
-	//   把它们当成块内浅缩进行而判红 ✗（2026-10-20 实测）。文件头已经有第二个 preset 的说明 ✓。
-	while (lines.length > 0 && (lines[0].trim() === '' || lines[0].startsWith('#'))) {
-		lines.shift();
-	}
-	const renamed = lines.map(line => {
-		if (line === `    - id: ${OUR_PRESET_ROW_ID}`) { return `    - id: ${PTC_PRESET_ROW_ID}`; }
-		if (line === `        id: ${OUR_PRESET_ID}`) { return `        id: ${PTC_PRESET_ID}`; }
-		if (line === `        name: ${OUR_PRESET_NAME}`) { return `        name: ${PTC_PRESET_NAME}`; }
-		if (line === `        description: "${OUR_PRESET_DESCRIPTION}"`) { return `        description: "${PTC_PRESET_DESCRIPTION}"`; }
-		if (line === `        order: ${OUR_PRESET_ORDER}`) { return `        order: ${PTC_PRESET_ORDER}`; }
-		return line;
-	});
-	const text = renamed.join('\n');
-	const block = pluginsBlockOf(text);
-	if (block === undefined) { throw new Error('派生 PTC preset 时找不到 `        plugins:` 段（结构变了 ⇒ 生成器要跟着改 ✗）'); }
-	return `${text.replace(block, `${block}\n${PTC_PRESENTATION_ROWS}`)}\n`;
-}
 
-/** 期望的 `cordis.presets.yml` 内容（生成器与守卫**共用这一份**，免得两边各算一遍漂移 ✓）。 */
-export function expectedPresetText(baselineText, ourRowsText) {
-	const standard = buildOurPreset(baselineText, ourRowsText).replace(/\s+$/, '');
-	const ptc = buildPtcPreset(standard).replace(/\s+$/, '');
+
+export function expectedPresetText(_baselineText, _ourRowsText) {
+	// ★ 2026-12-03（用户「③ 删定义」）：vssaros-standard / vssaros-ptc 两份 preset 已删除。
+	// 它们不再由本生成器产出；agent/Bot preset 的共享基座仍由下面的 buildAgentBaseRows() 生成
+	// （仍以官方 standard baseline + rows 里的官方行作为基座，与这两份 preset 无关 ✓）。
+	// cordis.presets.yml 仍是 vssaros-agents 的 bundle patch 之一 ⇒ 保留成合法的空 patch 数组，
+	// 否则 Loader 会报「patch 文件不是数组」/ 打包清单守卫会红 ✓。
 	return [
-		'# ⚠ 本文件由 `dsh-plugins/preset-sync.mjs` 生成，**不要手改** ✗（改了守卫会红 ✓）：',
-		'#   node dsh-plugins/preset-sync.mjs --write',
-		'#',
-		'# 它声明"我们的 agent preset"：官方 standard preset 的**逐字副本**（保留 `!!js` 标签 ✓，见 baseline 文件）',
-		'# + `preset-vssaros.rows.yml` 里那几行我们的模块 ✓。',
-		'# ⚠ 与官方 preset 的**关键差异只有这些**：',
-		`#   · \`config.id\` = \`${OUR_PRESET_ID}\`（官方是 \`standard\`）、行 id = \`${OUR_PRESET_ROW_ID}\`、\`order\` = ${OUR_PRESET_ORDER}；`,
-		`#   · \`config.name\` = \`${OUR_PRESET_NAME}\`（官方那条没有 name ⇒ 界面会退回显示内部 id \`${OUR_PRESET_ID}\` ✗，故补上 ✓）；`,
-		'#   · plugins 里**删掉**了 persona 行（官方 suffix 带 {{cwd}}，子代理作用域必炸 ✗；',
-		'#     删掉后由全局层生效 —— 我们已把全局 personaSuffix 烘焙成无变量字面量，文案一致 ✓）；',
-		'#   · plugins 末尾追加了我们的行。',
-		'# ⚠ 选中本 preset 的会话**会重复挂载**我们的模块（host plane 那几行也在 ✓）⇒',
-		'#   真正把默认切过来之前，必须先让 host 行 `disabled: true`（见 doc/dsh-shell-contract.html §8 ① 第 ③ 步 ✓）。',
-		'#',
-		`# ★ 第二个 preset \`${PTC_PRESET_ID}\`（2 档实验，2026-10-20）：与上面那份**逐字相同**，只在 plugins 末尾多一行`,
-		'#   `@deepseek-ai/dsh-tool-executor-ptc`（与官方 ptc preset 同款）⇒ 模型只看到 `run_code` + 自动生成的 SDK',
-		'#   （默认 native 档是直接发 197 个 schema）。**不要**把它设成默认 —— 它是拿来做 A/B 的 ✓；',
-		'#   `ctx.ptcRuntime` 由 host 层 `dsh-base` 的 `ptc-runtime` 行提供，本文件不需要挂 ✓。',
-		'#',
-		standard,
-		'',
-		ptc,
+		'# ⚠ 本文件由 `dsh-plugins/preset-sync.mjs` 生成，**不要手改** ✗（改了守卫会红 ✓）。',
+		'# vssaros-standard / vssaros-ptc 两份 preset 已删除；此 patch 为空数组。',
+		'# agent/Bot preset 的共享基座见 lib/core/presetBase.generated.js（仍由 baseline + rows 生成）。',
+		'[]',
 		'',
 	].join('\n');
 }
@@ -472,29 +329,9 @@ export async function expectedBaseRowsText(baselineText, ourRowsText) {
  */
 export function executorPlaneProblems(presetText) {
 	const problems = [];
-	const lines = normEol(presetText).split('\n');
-	// 按 "        id: <presetId>" 切分两份 preset，逐段统计 executor 行（注释不算 ✓）。
-	const starts = [];
-	for (let i = 0; i < lines.length; i++) {
-		const m = /^ {8}id: (vssaros-[\w-]+)\s*$/.exec(lines[i]);
-		if (m) { starts.push({ id: m[1], at: i }); }
-	}
-	for (let s = 0; s < starts.length; s++) {
-		const end = s + 1 < starts.length ? starts[s + 1].at : lines.length;
-		const block = lines.slice(starts[s].at, end).filter(l => !l.trim().startsWith('#'));
-		const ptc = block.filter(l => /name: '@deepseek-ai\/dsh-tool-executor-ptc'/.test(l)).length;
-		const native = block.filter(l => /name: '@deepseek-ai\/dsh-tool-executor-native'/.test(l)).length;
-		const deprecated = block.filter(l => /name: '@deepseek-ai\/dsh-agent-tool-presentation'/.test(l)).length;
-		if (deprecated > 0) { problems.push(`${starts[s].id}: 仍挂已废弃的 dsh-agent-tool-presentation（PTC executor 会悬空）`); }
-		if (starts[s].id === PTC_PRESET_ID) {
-			if (ptc !== 1 || native !== 0) {
-				problems.push(`${starts[s].id}: 必须恰好一条 tool-executor-ptc 行、且不挂 native（实际 ptc=${ptc} native=${native}）`);
-			}
-		} else if (ptc !== 0 || native !== 0) {
-			problems.push(`${starts[s].id}: native 档不许挂 executor 行（应继承 host plane 的 root native；实际 ptc=${ptc} native=${native}）`);
-		}
-	}
-	if (starts.length !== 2) { problems.push(`应恰好 2 份 VsSaros preset（实际 ${starts.length} 份）`); }
+	// 两份 VsSaros preset 已删除 ⇒ 生成物里不许再出现任何 `id: vssaros-*` 的 preset 定义。
+	const starts = [...normEol(presetText).matchAll(/^ {8}id: (vssaros-[\w-]+)\s*$/gm)].map(m => m[1]);
+	if (starts.length) { problems.push(`vssaros preset 定义仍存在（已删除）：${starts.join(', ')}`); }
 	return problems;
 }
 
@@ -529,7 +366,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
 		fs.writeFileSync(BASE_ROWS_PATH, normEol(await expectedBaseRowsText(baseline, ourRows)), 'utf8');
 		console.log(`已写入（baseline 来自 ${path.relative(process.cwd(), runtime)}）：`);
 		console.log(`  ${path.relative(process.cwd(), BASELINE_PATH)}（${baseline.split(/\r?\n/).length} 行）`);
-		console.log(`  ${path.relative(process.cwd(), PRESET_PATH)}（${expectedPresetText(baseline, ourRows).split(/\r?\n/).length} 行）`);
+		console.log(`  ${path.relative(process.cwd(), PRESET_PATH)}（空 patch：两份 VsSaros preset 已删除）`);
 		console.log(`  ${path.relative(process.cwd(), BASE_ROWS_PATH)}`);
 	} else {
 		const problems = [];
@@ -552,7 +389,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
 			}
 			const expected = expectedPresetText(baseline, ourRows);
 			if (!samePresetContent(fs.readFileSync(PRESET_PATH, 'utf8'), expected)) {
-				problems.push('cordis.presets.yml 与"baseline + 我们的行"不一致（手改过？或 rows 文件改了没重生成？）⇒ 跑 --write');
+				problems.push('cordis.presets.yml 应是空 patch（两份 VsSaros preset 已删除）⇒ 跑 --write');
 			}
 			// ★ executor plane：每份 preset 的 executor 来源必须唯一（缺 / 重 / 废弃选择器都判红 ✓）。
 			for (const p of executorPlaneProblems(expected)) { problems.push(p); }

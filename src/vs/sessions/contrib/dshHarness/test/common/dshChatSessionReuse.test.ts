@@ -24,16 +24,16 @@ const CWD = 'G:\\SarosWorkspace\\sarosis-agents-client';
 suite('复用空白会话：只挑「空的 + 同目录 + 同 preset + 没被别的页签占着」的那条', () => {
 	test('命中：路径大小写 / 斜杠写法不同也算同一目录', () => {
 		const id = pickReusableBlankSession([
-			{ id: 'blank-a', cwd: 'g:/SarosWorkspace/sarosis-agents-client/', agentPreset: 'vssaros-standard', blank: true, updatedAt: 10 },
-		], { cwd: CWD, agentPreset: 'vssaros-standard' });
+			{ id: 'blank-a', cwd: 'g:/SarosWorkspace/sarosis-agents-client/', agentPreset: 'deep-ptc', blank: true, updatedAt: 10 },
+		], { cwd: CWD, agentPreset: 'deep-ptc' });
 		assert.strictEqual(id, 'blank-a');
 	});
 
 	test('★ 有内容的会话**绝不能**当新对话复用（否则等于把历史会话占掉）', () => {
 		const id = pickReusableBlankSession([
-			{ id: 'used', cwd: CWD, agentPreset: 'vssaros-standard', blank: false, updatedAt: 99 },
-			{ id: 'unknown', cwd: CWD, agentPreset: 'vssaros-standard', updatedAt: 98 },
-		], { cwd: CWD, agentPreset: 'vssaros-standard' });
+			{ id: 'used', cwd: CWD, agentPreset: 'deep-ptc', blank: false, updatedAt: 99 },
+			{ id: 'unknown', cwd: CWD, agentPreset: 'deep-ptc', updatedAt: 98 },
+		], { cwd: CWD, agentPreset: 'deep-ptc' });
 		assert.strictEqual(id, undefined, 'blank 非 true（含 undefined）一律不选 ✗');
 	});
 

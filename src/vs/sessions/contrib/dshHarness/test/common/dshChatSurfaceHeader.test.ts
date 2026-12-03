@@ -1490,11 +1490,11 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 
 			// ★ 2026-10-13（用户报"header ui 中缺少 standard mode ui"）：**模式 preset** 必须显示 ——
 			//   它是"当前模式"，没有别的地方报它 ✗（旧规则对任何 `vssaros-` 前缀都藏 ⇒ 头部一片空白 ✗✗）。
-			const mode = await caseOf('vssaros-standard');
-			assert.ok(mode, '模式 preset（vssaros-standard）必须在头部报出"当前模式" ✗ 否则头部空白');
+			const mode = await caseOf('standard');
+			assert.ok(mode, '官方 standard 必须在头部报出"当前模式" ✗ 否则头部空白');
 			assert.ok(JSON.stringify(mode.children).includes('standard'), '文案要有 `standard`');
 			assert.ok(!JSON.stringify(mode.children).includes('vssaros-'),
-				'**不许**露出内部 id `vssaros-standard`（生成器已给 `name: standard` ✓；兜底也会去前缀 ✓）');
+				'**不许**露出内部 id `vssaros-` 前缀（生成器已给 `name: standard` ✓；兜底也会去前缀 ✓）');
 
 			assert.strictEqual(await caseOf('vssaros-dev-expert'), null,
 				'跑 VsSaros **agent** 时头部标签不得显示该 agent 名（名字归 composer 那枚 chip ✓）');
@@ -1535,29 +1535,21 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 				'读不到官方类名时必须退回自绘标签（宁可少 hover 提示，也不漏 agent 名）');
 			// ★ 2026-10-13（用户报"header 缺 standard mode ui"）：隐藏标记必须**排除模式 preset** ✗ ——
 			//   生产路径走的是"官方标签渲染 + 按需隐藏"，标记对任何 `vssaros-` 前缀都生效时，
-			//   `vssaros-standard` 的官方标签也被藏 ⇒ 头部一片空白 ✗✗（用户看到的就是这个）。
+			//   官方模式的标签也必须保留 ⇒ 头部一片空白 ✗✗（用户看到的就是这个）。
 			assert.ok(/const mine = !!id && sourceOf\(\{ id \}\) === "mine" && !isModePreset\(id\);/.test(code),
-				'隐藏标记必须排除模式 preset（否则 vssaros-standard 的"当前模式"标签被一起藏掉 ✗）');
+				'隐藏标记必须排除模式 preset（否则官方模式的"当前模式"标签被一起藏掉 ✗）');
 			// ★ 2026-11-21：模式清单改为运行时下发后，判据收敛成 `BOT_MODE_PRESET_IDS` 白名单
 			//   （与 botIdentity 的逐字副本同源）⇒ 仍不许写死单个 id ✓
 			assert.ok(/const isModePreset = \(presetId\) => !!presetId && BOT_MODE_PRESET_IDS\.indexOf\(String\(presetId\)\) >= 0/.test(code),
 				'模式判据要由 BOT_MODE_PRESET_IDS 白名单推导（写死单个 id ⇒ 将来同步别的官方预设时漏掉 ✗）');
 		});
 
-		test('★ 模式判据与生成器同源（`BUILTIN_PRESETS` + 前缀 == `preset-sync.mjs` 的 OUR_PRESET_ID / NAME）', async () => {
-			// 为什么要跨文件钉：chunk 用"`vssaros-` + 官方预设名"判"这是模式不是 agent"，
-			// 而 preset 的 id/name 由 `dsh-plugins/preset-sync.mjs` 生成 ⇒ 两边漂了就又会把模式当 agent 报 ✗
-			// （2026-10-13 用户报的两处 UI 问题正是这个漂移的表现 ✓）。
+		test('★ 模式判据与生成器同源（BUILTIN_PRESETS == 生成器的 MODE_PRESET_IDS）', async () => {
+			// 两份 VsSaros preset 已删除 ⇒ 模式清单只剩官方 4 档，chunk 的白名单必须与生成器真源一致 ✓
 			const gen = await import(pathToFileURL(join(process.cwd(), 'dsh-plugins/preset-sync.mjs')).href) as any;
-			assert.strictEqual('vssaros-' + 'standard', gen.OUR_PRESET_ID,
-				'生成器的 OUR_PRESET_ID 变了 ⇒ chunk 的模式判据要跟着改（否则模式又被当 agent 报 ✗）');
-			// ★ 2026-10-21：显示名从 'standard' 改成自解释的档名（官方 seat 菜单会把**全部** roster 并排列出，
-			//   我们的档与官方「标准模式」并排 ⇒ 顶着内部 id 会被当成重复项 ✗）。
-			//   断言写成**语义**（不等于 id / 带 VsSaros 标记）而不是写死中文 ⇒ 改名时不必再改测试 ✓。
-			assert.notStrictEqual(gen.OUR_PRESET_NAME, gen.OUR_PRESET_ID,
-				'显示名不得等于内部 id（官方 seat 菜单里会与官方同名模式并排 ⇒ 看着像重复项 ✗）');
-			assert.ok(/VsSaros/.test(gen.OUR_PRESET_NAME),
-				'显示名要带 VsSaros 标记（让用户分得清"官方模式"与"我们的档"）');
+			assert.deepStrictEqual([...gen.MODE_PRESET_IDS], ['standard', 'ptc', 'minimal', 'cordis'],
+				'生成器的 MODE_PRESET_IDS 变了 ⇒ chunk 的模式判据要跟着改（否则模式又被当 agent 报 ✗）');
+			assert.ok(!('OUR_PRESET_NAME' in gen), '两份 VsSaros preset 已删除 ⇒ 生成器不应再导出 OUR_PRESET_NAME');
 		});
 
 		test('chip：**没人格时不显示**（入口归「+」菜单）；有人格时显示名字；✕ → 清除人格（会话继续）', async () => {
@@ -1604,16 +1596,16 @@ suite('chat-surface header（①工作区 ②历史/新建 ③preset 去重）',
 
 		test('★ chip 可见性：会话跑的是我们的 agent 就必须显示它（不需要先手动选一次）', async () => {
 			// 2026-10-13 两轮：先修"跑我们的 agent 却没有 chip"（判据从"切换过人格"改回"跑我们的 agent" ✓），
-			// 再修那次修复的**过度应用** ✗ —— `vssaros-standard` 是**官方 standard 的逐字副本**（见
+			// 再修那次修复的**过度应用** ✗ —— `standard` 是官方模式（见
 			// `dsh-plugins/vssaros-agents/cordis.presets.yml` ✓）：它是**模式**，不是"某个 agent" ✗，
-			// 被当 agent 报就会让 composer 冒出内部 id `vssaros-standard`（用户报"输入框不该显示它" ✗✗）。
+			// 被当 agent 报就会让 composer 冒出内部 id（用户报"输入框不该显示它" ✗✗）。
 			// 分工定死：**模式归头部**（官方标签，见下一条用例 ✓）、**agent 归 composer** ✓。
-			const mode = ctxWith([], [], 'vssaros-standard', [], DEFAULT_ROSTER, null);
+			const mode = ctxWith([], [], 'standard', [], DEFAULT_ROSTER, null);
 			const hm = loadChunk(chunk, mode, { sessionId: 's-a' });
 			hm.render(0, { sessionId: 's-a' });
 			await new Promise(r => setTimeout(r, 0));
 			assert.strictEqual(hm.render(0, { sessionId: 's-a' }), null,
-				'模式 preset（vssaros-standard）**不得**出 chip：否则用户看到的是内部 id ✗');
+				'官方模式 preset（standard）**不得**出 chip：否则用户看到的是内部 id ✗');
 
 			const c = ctxWith([], [], 'vssaros-dev-expert', [], DEFAULT_ROSTER, null);
 			const h = loadChunk(chunk, c, { sessionId: 's-a' });

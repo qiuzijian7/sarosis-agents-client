@@ -142,12 +142,12 @@ export const DSH_BETTER_SIDEBAR_PLUGIN_NAME = 'dsh-better-sidebar';
  * 后台任务、按需工具/Skill 加载与一套对话卡片 UI。
  *
  * ⚠ **安装不等于启用**：装上只是模式菜单多一项「深度 PTC 模式」，用户仍需新建会话并选中它；
- *   本仓默认 preset 仍是 `vssaros-standard`（native），没有改成 deep PTC。
+ *   本仓默认 preset 已改为 `deep-ptc`（2026-12-03 删除 vssaros-standard / vssaros-ptc 两份 preset 后）。
  * ⚠ 同 ego-browser / vision-router / better-sidebar：没有 `vssaros.module` ⇒ 伴生插件、
  *   显式登记目录、包名保留上游名；`lib/index.mjs` 静态 import `@deepseek-ai/schemastery`
  *   ⇒ 由 dsh Host 解析，仓库离线 import 不适用。
  * ⚠ 上游从宿主的**官方** `presets/ptc.patch.yml` 派生预设，而 VsSaros 的 PTC 档是
- *   `vssaros-ptc`（官方行 + 我们的模块）⇒ 集成后需真机核对 VsSaros 工具是否仍在 SDK 中。
+ *   已删除的 `vssaros-ptc` 原本是「官方行 + 我们的模块」；当前默认 `deep-ptc` 从官方 ptc 派生 ⇒ 集成后需真机核对 VsSaros 工具是否仍在 SDK 中。
  */
 export const DSH_DEEP_PTC_MODE_PLUGIN_NAME = 'dsh-deep-ptc-mode';
 

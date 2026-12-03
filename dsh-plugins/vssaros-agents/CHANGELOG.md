@@ -2,6 +2,11 @@
 
 2026-11-06 起，版本说明写在这里，不再追加到 package.json 的 description：插件管理器的 `list_bundles` 会把 description 原样交给模型，之前这段累计到 2 万多字。
 
+## 0.2.400（2026-12-03）
+
+- **删除两份 VsSaros 自定义 preset，回归官方四档**：`cordis.presets.yml` 收成空 patch（`[]`），`vssaros-standard` / `vssaros-ptc` 不再生成；`preset-sync.mjs` 的 `MODE_PRESET_IDS` 只保留 `standard / ptc / minimal / cordis`，并移除 `OUR_PRESET_ID` / `OUR_PRESET_NAME` 等常量。`modePresetIds.generated.js`、bot 身份副本、chat-surface 头部/胶囊/会话视图与宿主侧投影一并同步。
+- **版本快照同步**：两份 HTML 的 `data-agents-version` / `data-chat-surface-version` 跟随本次 bump。
+
 ## 0.2.399（2026-12-03）
 
 - **修 `TOOL_EXECUTOR_UNAVAILABLE`（PTC 档执行器悬空）**：`cordis.presets.yml` 里 `vssaros-ptc` 的 PTC 执行器由已废弃的 `tool-presentation(mode: ptc)` 兼容选择器换成官方同款 `tool-executor-ptc`（`@deepseek-ai/dsh-tool-executor-ptc`）；host plane 的 `tool-executor-ptc` 是 `disabled: true`，旧写法让 `selectExecutor()` 抛错。生成器 `dsh-plugins/preset-sync.mjs` 同步换稿，并新增 `executorPlaneProblems` 守卫接入 check 主链。

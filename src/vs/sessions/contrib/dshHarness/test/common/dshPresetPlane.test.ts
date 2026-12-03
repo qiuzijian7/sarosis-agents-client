@@ -6,9 +6,9 @@
  *  ⇒ 想给会话"官方能力 + 我们的能力"，只能**把官方 preset 逐字复制一份再追加我们的行** ✓。
  *
  *  本套件守三件事（都**离线**可跑 ✓ —— 官方的原件在 runtime 里、机器相关的路径不适合进守卫 ✓）：
- *    ① `cordis.presets.yml` 必须**恰好**等于 `baseline + preset-vssaros.rows.yml`（手改 / 漏重生成 ⇒ 红 ✓）；
+ *    ① `cordis.presets.yml` 必须为空 patch（vssaros-standard / vssaros-ptc 已删除；手改 / 漏重生成 ⇒ 红 ✓）；
  *    ② 我们的行的**行名集合**必须**恰好**等于工具面快照里"注册了工具的模块插件"（多一个少一个都红 ✓）
- *       —— 这就把报告 7.3 要的"每个 preset 的工具面 = 期望集合"接上了一半（另一半要等默认切换后才能真验 ✗）；
+ *       —— 基座仍由 baseline + rows 生成，这份名单继续钉住 agent/Bot preset 的工具面 ✓；
  *    ③ 清单接线：`vssaros-agents` 的 `dsh.bundle.patch` 必须收录这个 preset 文件、`files` 必须覆盖它
  *       （不收录 ⇒ 文件装了也没人加载 ✗；不覆盖 ⇒ 包里根本没有它 ✗）。
  *
@@ -60,13 +60,14 @@ function stripComments(text: string): string {
 
 suite('dsh preset plane（R13 ①：我们的 preset 生成物）', () => {
 
-	test('★ cordis.presets.yml == baseline + 我们的行（手改或漏重生成即红）', async function () {
+	test('★ cordis.presets.yml 为空 patch（vssaros-standard / vssaros-ptc 已删除）', async function () {
 		const root = repoRoot();
 		if (!root) { this.skip(); }
 		const sync = await import(pathToFileURL(path.join(root!, PLUGINS_REL, 'preset-sync.mjs')).href) as {
-			BASELINE_PATH: string; ROWS_PATH: string; PRESET_PATH: string; OUR_PRESET_ID: string;
+			BASELINE_PATH: string; ROWS_PATH: string; PRESET_PATH: string;
 			expectedPresetText: (a: string, b: string) => string;
 			samePresetContent?: (a: string, b: string) => boolean;
+			executorPlaneProblems: (text: string) => string[];
 		};
 		for (const p of [sync.BASELINE_PATH, sync.ROWS_PATH, sync.PRESET_PATH]) {
 			assert.ok(fs.existsSync(p), `缺文件：${path.relative(root!, p)}（跑 \`node dsh-plugins/preset-sync.mjs --write\`）`);
@@ -75,42 +76,18 @@ suite('dsh preset plane（R13 ①：我们的 preset 生成物）', () => {
 		const rows = fs.readFileSync(sync.ROWS_PATH, 'utf8');
 		const actual = fs.readFileSync(sync.PRESET_PATH, 'utf8');
 
-		// baseline 得是"官方 preset 的完整副本"：抽查几条官方标志行（防它被截断/被换成别的东西 ✗）
+		// baseline 仍是官方 preset 的完整副本（agent/Bot 共享基座靠它生成，不能删/截断 ✓）
 		for (const signature of ["name: '@deepseek-ai/dsh-agent-preset'", '        plugins:', '- id: tool-pwsh', '- id: skill-filesystem', '- id: tool-skill']) {
-			assert.ok(baseline.includes(signature), `baseline 里缺官方标志行 \`${signature}\` ⇒ 它已经不是你以为的那份副本了 ✗`);
+			assert.ok(baseline.includes(signature), `baseline 里缺官方标志行 \`${signature}\` ⇒ agent 共享基座会失真 ✗`);
 		}
-		// 关键：官方 preset 的 `!!js` 标签必须**逐字保留**（解析成数据再写回来会把它变成普通字符串 ✗）
-		assert.ok(/!!js/.test(baseline) && /!!js/.test(actual),
-			'`!!js` 标签必须逐字保留（配置里的平台判定等靠它 ✓；被"解析再写回"就成了普通字符串 ✗）');
+		assert.ok(/!!js/.test(baseline), '官方 preset 的 `!!js` 标签必须逐字保留（解析再写回会变成普通字符串 ✗）');
 
-		// ⚠ 比对必须**EOL 无关**（2026-10-21）：生成器统一把生成物写成 LF（`preset-sync.mjs --write`
-		//   里的 `normEol`），而 rows / baseline 文件在 Windows checkout 下是 CRLF ⇒ 逐字比对（`!==`）
-		//   会把"内容完全一样"判成"被手改过" ✗（干净 worktree / 新克隆必红 ⇒ 守卫自己变成噪声 ✗）。
-		//   生成器那边已经给了 `samePresetContent`（EOL 无关）+ 一条自检钉住它 ⇒ 这里必须用同一个口径 ✓。
+		// ★ 2026-12-03（用户「③ 删定义」）：生成物 = 空 patch，且不许残留任何 vssaros-* preset 定义。
 		const expected = sync.expectedPresetText(baseline, rows);
 		const sameContent = sync.samePresetContent ? sync.samePresetContent(actual, expected) : actual === expected;
-		assert.ok(sameContent,
-			'`cordis.presets.yml` 与"baseline + 我们的行"不一致 ⇒ 跑 `node dsh-plugins/preset-sync.mjs --write` 并把 diff 一起进 PR ✓');
-		assert.ok(actual.includes(`id: ${sync.OUR_PRESET_ID}`), `生成物里应有 \`id: ${sync.OUR_PRESET_ID}\`（会话保存的 preset 标识 ✓）`);
-
-		// ★ YAML 缩进下限：`plugins:` 段里的**每一行**（含注释 ✓）都必须 ≥ 10 空格。
-		//   为什么非要有这条 ✗：块序列里"注释比后续项浅"会被 YAML 判为 `bad indentation of a mapping entry`，
-		//   而**离线字符串比对完全看不出来** ✗ —— 2026-10-12 就是这个错让真机 `dsh plugin add` 直接拒绝安装 ✗
-		//   （好在 dsh 自己把 package.json / lock / node_modules 回滚了 ✓）。这条把它提前到单测里 ✓。
-		const lines = actual.split(/\r?\n/);
-		const start = lines.findIndex(l => /^ {8}plugins:\s*$/.test(l));
-		assert.ok(start > 0, '生成物里找不到 `        plugins:` 段 ⇒ 生成器结构变了 ✗');
-		const shallow: string[] = [];
-		for (let i = start + 1; i < lines.length; i++) {
-			const line = lines[i];
-			if (line.trim() === '') { continue; }
-			if (!/^ {10}/.test(line)) {
-				if (/^- /.test(line)) { break; } // 出了 preset（下一个顶层行）✓ 正常结束
-				shallow.push(`${i + 1}: ${line.slice(0, 60)}`);
-			}
-		}
-		assert.deepStrictEqual(shallow, [],
-			`\`plugins:\` 段里有行缩进 < 10 空格（含注释）⇒ YAML 会报 bad indentation、真机直接拒绝安装 ✗：\n${shallow.join('\n')}`);
+		assert.ok(sameContent, '`cordis.presets.yml` 应是空 patch（两份 VsSaros preset 已删除）⇒ 跑 `node dsh-plugins/preset-sync.mjs --write`');
+		assert.deepStrictEqual(sync.executorPlaneProblems(actual), [], '生成物里不许再出现 vssaros-* preset 定义');
+		assert.ok(!/^ {8}id: vssaros-/m.test(actual), '生成物里残留 vssaros-* preset 定义 ✗');
 	});
 
 	test('★ 我们的行 == 工具面快照里"注册了工具的模块插件"（多一个少一个都红）', async function () {
@@ -163,39 +140,13 @@ suite('dsh preset plane（R13 ①：我们的 preset 生成物）', () => {
 	 * 为什么单独守：A/B 结论的有效性全靠"只有一个变量"。如果哪天有人往其中一份里加了行（或 rows 只写进一份），
 	 * 两边就不再可比 —— 但那**不会**报错，只会让"PTC 省了 X token"变成一句无从归因的话 ✗。
 	 */
-	test('★ PTC 实验 preset 与 native 只差 `tool-presentation` 一行（否则 A/B 不可比）', function () {
+	test('★ 两份 VsSaros preset 已删除：生成物里没有 - insert: 块', function () {
 		const root = repoRoot();
 		if (!root) { this.skip(); }
 		const text = fs.readFileSync(path.join(root!, AGENTS_REL, 'cordis.presets.yml'), 'utf8');
-		// 按顶层 patch 项切块（每块以行首 `- insert:` 开始）
 		const blocks = text.split(/\n(?=- insert:)/).filter(b => /^- insert:/.test(b));
-		// ★ 2026-11-21：生成物是 **恰好 2 个** patch 项（native / ptc；`vssaros-full` 已退役删除）。
-		//   按 preset id 认块保证 A/B 单变量可比；同时**钉住块数** —— 只按 id 认块时
-		//   第三档被重新加回来不会红（而生成器自比断言会跟着一起变，见质量复盘 P2-1）✗。
-		assert.strictEqual(blocks.length, 2, `生成物应恰好 2 个 patch 项，实际 ${blocks.length} 个（多出来的档位要先审 diff）`);
-		const idOf = (block: string): string => {
-			const m = block.match(/^[ \t]+- id: (preset-[\w-]+)[ \t]*$/m);
-			return m ? m[1] : '';
-		};
-		const byId = new Map(blocks.map(b => [idOf(b), b]));
-		for (const id of ['preset-vssaros-standard', 'preset-vssaros-ptc']) {
-			assert.ok(byId.has(id), `生成物应有 ${id} 这个 patch 项（实际 ${[...byId.keys()].join('/')}）`);
-		}
-		const idsOf = (block: string): string[] => [...block.matchAll(/^ {10}- id: (\S+)\s*$/gm)].map(m => m[1]);
-		const presentationOf = (block: string): unknown => {
-			const m = block.match(/^ {10}- id: tool-presentation[\s\S]*?^ {14}mode: (\S+)\s*$/m);
-			return m ? m[1] : undefined;
-		};
-		const native = byId.get('preset-vssaros-standard') ?? '';
-		const ptc = byId.get('preset-vssaros-ptc') ?? '';
-		const nativeIds = idsOf(native);
-		const ptcIds = idsOf(ptc);
-		assert.deepStrictEqual(presentationOf(native), undefined, 'native preset 不许带 `tool-presentation`（那会把它也变成 ptc ✗）');
-		assert.strictEqual(presentationOf(ptc), 'ptc', 'PTC preset 的 `tool-presentation` 必须是 `mode: ptc`');
-		assert.deepStrictEqual(ptcIds.filter(id => id !== 'tool-presentation'), nativeIds,
-			'PTC preset 的行集合必须与 native 完全一致（只允许多出 `tool-presentation`）⇒ 否则 A/B 不是单变量 ✗');
-		assert.ok(ptcIds.includes('tool-presentation'), 'PTC preset 里找不到 `tool-presentation` 行');
-		assert.ok(ptcIds.length === nativeIds.length + 1, `PTC 只该多一行：native=${nativeIds.length}、ptc=${ptcIds.length}`);
+		assert.strictEqual(blocks.length, 0, `两份 VsSaros preset 已删除 ⇒ 生成物不应有 - insert: 块（实际 ${blocks.length} 个）`);
+		assert.ok(!/preset-vssaros-(standard|ptc)/.test(text), '生成物里不许残留 preset-vssaros-standard / preset-vssaros-ptc 行 ✗');
 	});
 
 	test('★★ 双 plane 挂载的插件：`ctx.provide` 必须**幂等**（否则预设一激活就抛 ⇒ 会话整个起不来）', function () {

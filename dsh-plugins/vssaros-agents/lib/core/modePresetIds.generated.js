@@ -4,7 +4,5 @@ export const MODE_PRESET_IDS = Object.freeze([
 	"standard",
 	"ptc",
 	"minimal",
-	"cordis",
-	"vssaros-standard",
-	"vssaros-ptc"
+	"cordis"
 ]);

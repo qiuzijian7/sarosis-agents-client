@@ -133,7 +133,7 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 	'dsh-deep-ptc-mode': {
 		upstream: 'dsh-deep-ptc-mode',
 		version: '2.3.1',
-		why: '深度 PTC Agent 模式随包内置（MIT，上游 lishize20040802-rgb/dsh-deep-ptc-mode；从官方 PTC 预设派生，带可插话后台任务、按需工具/Skill 与对话卡片）。用户 2026-11-21 要求"VsSaros 的 dsh 默认安装 deep-ptc-mode"。⚠ 安装不等于启用：默认 preset 仍是 vssaros-standard（native），用户需新建会话选中「深度 PTC 模式」；上游派生来源与本仓 vssaros-ptc 的模块组成不同，真机核对要点见该目录 VENDOR.md。',
+		why: '深度 PTC Agent 模式随包内置（MIT，上游 lishize20040802-rgb/dsh-deep-ptc-mode；从官方 PTC 预设派生，带可插话后台任务、按需工具/Skill 与对话卡片）。用户 2026-11-21 要求"VsSaros 的 dsh 默认安装 deep-ptc-mode"。⚠ vssaros-standard / vssaros-ptc 两份 preset 已删除（2026-12-03 用户要求「③ 删定义」），默认 preset 改为 deep-ptc；deep-ptc 从官方 ptc preset 派生，上游派生来源与已删除的 vssaros-ptc 不同，真机核对要点见该目录 VENDOR.md。',
 	},
 };
 
