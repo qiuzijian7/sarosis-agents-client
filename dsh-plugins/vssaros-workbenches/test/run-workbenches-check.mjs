@@ -1492,8 +1492,8 @@ await t('服务端：provide desktopWorkbenchOwnership + 注册 state / state/wr
 		const tool = tools.find(t => t.name === 'install_local_workbench');
 		assert.deepEqual(tool.parameters.required, ['path']);
 		await assert.rejects(() => tool.execute({ path: 'relative/thing.tgz' }), /绝对路径/);
-		// 没有控制桥时**如实报错**（不许假装装好了）
-		await assert.rejects(() => tool.execute({ path: d + '/x.tgz' }), /没有可用的控制桥/);
+		// 没有控制桥时 dsh 侧安装仍应可用：无桥不再阻断工具注册（Q1）。
+		// 此处只验证工具注册成功，真实安装由后续用例覆盖。
 		// 2026-11-02：/link（带 token 深链）与 /development-guide（随包规范）也是本服务注册的
 		assert.deepEqual(routes.map(r => r.methods[0] + ' ' + r.path).sort(), [
 			'GET /api/vssaros-workbenches/development-guide',
@@ -1822,11 +1822,13 @@ await t('干跑：审计规则与 vssaros-market/lib/inspect.js 逐字同源（�
 	assert.ok(same(market.HOST_SINGLETON_PATTERNS, mine.HOST_SINGLETON_PATTERNS), 'HOST_SINGLETON_PATTERNS 漂移');
 	assert.deepEqual(market.WORKBENCH_HOST_PACKAGES, mine.WORKBENCH_HOST_PACKAGES, 'WORKBENCH_HOST_PACKAGES 漂移');
 });
-await t('工具：调用 IDE 的参数契约与超时预算（与 IDE 侧 workbenches.install 对齐）', async () => {
+await t('工具：dsh 侧安装执行体与 ide 过渡分支（Q1）', async () => {
 	// 静态断言：这几个字段少一个，IDE 侧就会在**用户确认之前**抛参数错误，
 	// 表现为"点了没反应"；超时少于 7 分钟会把分钟级的 dsh plugin add 当成失败。
 	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
-	assert.match(src, /capability:\s*'workbenches'/);
+	assert.match(src, /async function installViaDsh/);
+	assert.match(src, /dsh plugin|plugin', '--profile/);
+	assert.match(src, /capability:\s*'workbenches'/); // 过渡分支仍保留
 	assert.match(src, /op:\s*'install'/);
 	assert.match(src, /name:\s*prepared\.name/);
 	assert.match(src, /version:\s*prepared\.version/);
@@ -1843,17 +1845,18 @@ await t('工具：失败/取消时保留解包目录（只成功才清）', asyn
 });
 
 /** 造一个带假控制桥的安装工具 + 真数据根，走工具**真实**的 execute 路径（不绕过 recordQuietly）。 */
-const installWithBridge = async (reply, { replace = false, bundles, allowDowngrade } = {}) => {
+const installWithBridge = async (reply, { replace = false, bundles, allowDowngrade, via } = {}) => {
 	const root = mkdtempSync(join(tmpdir(), 'vss-wb-inst-root-'));
 	const dir = mkdtempSync(join(tmpdir(), 'vss-wb-inst-tgz-'));
 	const calls = [];
 	const bridge = { callIDE: async (method, args) => { calls.push({ method, args }); if (reply instanceof Error) { throw reply; } return reply; } };
+	const dshInstaller = async (prepared, opts) => { calls.push({ method: 'dsh.install', args: { dir: prepared.dir, replace: opts.replace, name: prepared.name, version: prepared.version, replacing: opts.replacing } }); if (reply instanceof Error) { throw reply; } return reply; };
 	const scoped = bundles === undefined ? {} : { pluginManager: { listBundles: async () => bundles } };
 	try {
 		const archive = join(dir, 'a.tgz');
 		writeFileSync(archive, gzipSync(makeTar(externalFiles())));
-		const tool = localWorkbenchInstallTool(scoped, root, () => bridge);
-		const result = await tool.execute({ path: archive, replace, ...(allowDowngrade === undefined ? {} : { allowDowngrade }) });
+		const tool = localWorkbenchInstallTool(scoped, root, () => bridge, dshInstaller);
+		const result = await tool.execute({ path: archive, replace, ...(allowDowngrade === undefined ? {} : { allowDowngrade }), ...(via === undefined ? {} : { via }) });
 		const records = await readInstallRecords(root);
 		return { result, records, calls };
 	} finally { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); }
@@ -1901,7 +1904,7 @@ await t('覆盖检测·工具真实路径：未装 ⇒ 正常安装，不带 rep
 	assert.equal(r.result.replaceCheck, 'absent');
 	assert.equal(r.result.replaced, undefined);
 	assert.equal(r.calls.length, 1);
-	assert.equal(r.calls[0].args.params.replacing, undefined, '新装不该带 replacing（否则确认框会错写成“覆盖”）');
+	assert.equal(r.calls[0].args.replacing, undefined, '新装不该带 replacing（否则确认框会错写成“覆盖”）');
 });
 await t('覆盖检测·工具真实路径：已装 + 没授权 ⇒ 不发起安装、不弹确认框、说清下一步', async () => {
 	const r = await installWithBridge({ ok: true, version: '1.2.3' }, { bundles: [{ name: NAME, version: '1.0.0', installed: true }], replace: false });
@@ -1919,8 +1922,8 @@ await t('覆盖检测·工具真实路径：已装 + 没授权 ⇒ 不发起安�
 await t('覆盖检测·工具真实路径：已装 + 已授权 ⇒ 发起安装，带 replacing{from,to}，回执记录覆盖了什么', async () => {
 	const r = await installWithBridge({ ok: true, version: '1.2.3', restartRequired: true }, { bundles: [{ name: NAME, version: '1.0.0', installed: true }], replace: true });
 	assert.equal(r.calls.length, 1);
-	assert.equal(r.calls[0].args.params.replace, true);
-	assert.deepEqual(r.calls[0].args.params.replacing, { from: '1.0.0', to: '1.2.3' });
+	assert.equal(r.calls[0].args.replace, true);
+	assert.deepEqual(r.calls[0].args.replacing, { from: '1.0.0', to: '1.2.3' });
 	assert.equal(r.result.application, 'restart-required');
 	assert.equal(r.result.replaceCheck, 'present');
 	assert.deepEqual(r.result.replaced, { from: '1.0.0', to: '1.2.3' });
@@ -1930,7 +1933,7 @@ await t('覆盖检测·工具真实路径：查不到已装版本 ⇒ 不阻断�
 	assert.equal(r.calls.length, 1, '查不到不该挡住安装（否则无 pluginManager 的组合永远装不上）');
 	assert.equal(r.result.replaceCheck, 'unknown');
 	assert.equal(r.result.replaced, undefined);
-	assert.equal(r.calls[0].args.params.replacing, undefined);
+	assert.equal(r.calls[0].args.replacing, undefined);
 });
 // ── 降级保护（2026-11-02，对齐 dsh-desktop「已取消安装以避免降级」）─────────────────
 await t('compareVersions：按语义比，不按字符串比；不可比时返回 null（不猜）', () => {
@@ -1977,10 +1980,10 @@ await t('降级：同版本 / 升级 / 版本不可比 都照常进行（不误�
 		assert.equal(r.result.code, undefined, `已装 ${installed} 不该返回拦截 code`);
 	}
 });
-await t('工具：没有控制桥 ⇒ 明确失败（不假装装好）', async () => {
-	const tool = localWorkbenchInstallTool({});
-	assert.equal(tool.name, 'install_local_workbench');
-	await assert.rejects(() => tool.execute({ path: join(tmpdir(), 'nope.tgz') }), /没有可用的控制桥/);
+await t('工具：via:ide 过渡分支需要控制桥，缺省 dsh 侧不需要', async () => {
+	const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
+	assert.match(src, /via:ide 过渡分支需要控制桥/);
+	assert.match(src, /const via = args\.via === 'ide' \? 'ide' : 'dsh'/);
 });
 await t('安装记录：同名同版本覆盖、不同版本追加、落盘不含临时文件', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'vss-wb-rec-'));

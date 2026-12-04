@@ -252,7 +252,7 @@ install_local_workbench({ path: "<本机 .tgz 绝对路径>", replace: false })
   这时要先**向用户确认“要更新这个已安装的工作台”**，得到授权后才带 `replace:true` 再调；授权来自用户，不是 Agent 自己。
 - 已装且 `replace:true` ⇒ 确认框会明说“覆盖：已装 X → 将换成 Y”，并提醒不会保留已装副本上的本机改动；回执带 `replaced:{from,to}`。
 - 查不到已装版本（没有插件管理器）⇒ 不阻断，回执 `replaceCheck:"unknown"`——**“没检查过”不等于“没有冲突”**，不得向用户说成“已确认没有冲突”。
-- 为什么是版本级检测，而不是官方那种对已装内容算指纹再比对：官方自己管安装目录，我们的安装由 IDE 主进程走 `dsh plugin add`，
+- 为什么是版本级检测，而不是官方那种对已装内容算指纹再比对：官方自己管安装目录，我们的安装由 dsh 侧走 `dsh plugin add`，
   Host 看不到落盘位置，`listBundles()` 也只给 `name/version`；指纹比对在这条链上拿不到“已装内容”那一半。
 
 每次调用（成功、失败、取消）都会往 `<数据根>/vssaros-workbenches/local-installs.json` 记一条安装证据

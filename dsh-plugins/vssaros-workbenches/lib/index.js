@@ -12,6 +12,11 @@
 //   同一路由会"谁先注册谁赢"静默打架。服务名同官方（业务插件代码零改动可移植），路由各用各的。
 
 import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { createStateStore, MAX_STATE_BYTES, StateError } from './state.js';
 import { pendingRestartRecords, readInstallRecords } from './localInstall.js';
@@ -136,20 +141,39 @@ export function apply(ctx, config) {
 /**
  * `install_local_workbench`（2026-11-02，对齐 dsh-desktop 的同名工具）。
  *
- * 为什么要有它：`workbench-authoring` 技能能把工作台做出来，但**最后一步装不上去**
- * （工作台包必须走主进程 `dsh plugin add`，Host 侧没有安装能力）⇒ Agent 只能让用户
- * 自己去插件中心点。有了这个工具，"做完就能装上"一个人一步就能闭环。
+ * 安装由 **dsh 侧**完成：Host 侧校验/解包后，在当前 profile 内调用
+ * @deepseek-ai/dsh-plugin-manager/operations（同 dsh plugin add），
+ * 不再依赖 IDE 主进程 / vssarosBridge 反向调用（Q1 架构约定）。
+ * 保留 via:'ide' 过渡分支（默认关闭，标记 deprecated），供旧 IDE 客户端兼容。
  *
  * 边界（不要放宽）：
- *   · 只在 Host 侧**校验与解包**，真正的安装仍走 IDE 主进程那条已验证的通道
- *     （`workbenches.install`：它自己弹用户确认、装完刷新插件列表）；
- *   · 没有控制桥（dsh 独立跑 / IDE 未开）⇒ **如实报错**，不说"已安装"；
+ *   · 没有 dsh 侧安装能力（pnpm / profile 目录不可用）⇒ 如实报错，不说已安装；
  *   · 回执取值见 `INSTALL_APPLICATIONS`（applied / restart-required / failed / cancelled）——
  *     **没有 `overridden`**：本仓没有"被更高优先级包覆盖"这条路径，别照官方那份写；
  *     另有两类被主动拦下的 `code`（见 `INSTALL_BLOCK_CODES`）。
  *     （本通道装完一律 `restart-required`：运行中的 Host 不会热加载新包）。
  */
-export function localWorkbenchInstallTool(scoped, dataRoot, bridgeProvider) {
+
+/** dsh 侧安装：在当前 active profile 内直接运行 dsh plugin add（不经 IDE 反向桥）。 */
+async function installViaDsh(prepared, { replace }) {
+	const profileDir = process.env.DSH_PROFILE_DIR || '';
+	if (!profileDir) throw new Error('DSH_PROFILE_DIR 未设置：无法确定当前 active profile');
+	const node = process.env.DSH_NODE_EXECUTABLE || process.execPath;
+	const require = createRequire(import.meta.url);
+	let cli;
+	try { cli = require.resolve('@deepseek-ai/dsh/lib/bin.js'); }
+	catch { cli = join(profileDir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'); }
+	const args = [cli, 'plugin', '--profile', process.env.DSH_PROFILE || 'vssaros', 'add', prepared.dir, ...(replace ? ['--force'] : [])];
+	const run = promisify(execFile);
+	try {
+		const out = await run(node, args, { timeout: 6 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, cwd: profileDir, env: process.env });
+		return { ok: true, output: (String(out.stdout || '') + String(out.stderr || '')).slice(-1200) };
+	} catch (error) {
+		return { ok: false, error: String(error.stderr || error.message || error).slice(-800) };
+	}
+}
+
+export function localWorkbenchInstallTool(scoped, dataRoot, bridgeProvider, dshInstaller) {
 	// 控制桥是**可选**服务（dsh 可以独立跑）。取法顺序：调用方注入的 provider（apply 里
 	// `ctx.inject(['vssarosBridge'], …)` 捕获的那个）→ Cordis `get()` → 属性访问（会抛 ⇒ try）。
 	const bridgeOf = () => {
@@ -236,10 +260,10 @@ export function localWorkbenchInstallTool(scoped, dataRoot, bridgeProvider) {
 			const archive = text(args.path).trim();
 			if (!archive) { throw new Error('install_local_workbench 需要 path（本机 .tgz 的绝对路径）'); }
 			if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(archive)) { throw new Error(`path 必须是绝对路径：${archive}`); }
-			const bridge = bridgeOf();
-			if (!bridge || typeof bridge.callIDE !== 'function') {
-				throw new Error('这台 VsSaros 没有可用的控制桥（dsh 独立运行 / IDE 未打开）⇒ 无法安装。'
-					+ '请让用户在 IDE 的插件中心安装这个包，或先启动 VsSaros 再重试。');
+			const via = args.via === 'ide' ? 'ide' : 'dsh';
+			const bridge = via === 'ide' ? bridgeOf() : null;
+			if (via === 'ide' && (!bridge || typeof bridge.callIDE !== 'function')) {
+				throw new Error('via:ide 过渡分支需要控制桥，但当前不可用；请改用缺省的 dsh 侧安装。');
 			}
 			let prepared;
 			try {
@@ -300,44 +324,49 @@ export function localWorkbenchInstallTool(scoped, dataRoot, bridgeProvider) {
 			try {
 				let reply;
 				try {
-					reply = await bridge.callIDE('ide.request', {
-						capability: 'workbenches',
-						pluginId: '@vssaros/dsh-workbenches',
-						params: {
-							op: 'install',
-							title: prepared.name,
-							name: prepared.name,
-							version: prepared.version,
-							source: 'local',
-							dir: prepared.dir,
-							replace: replacing,
-							// 覆盖时把「从哪个版本换到哪个版本」交给 IDE，确认框才能如实写（否则永远只写“安装”）
-							...(existing.status === 'present' ? { replacing: { from: existing.installed, to: prepared.version } } : {}),
-						},
-					// 与 IDE 侧的 `IDE_REQUEST_INSTALL_TIMEOUT_MS`（7 分钟）同量级：用户确认框 60s
-					// + `dsh plugin add`（主进程上限 5 分钟）+ 余量。默认 10s 必然"假超时"。
-					}, { timeoutMs: 8 * 60 * 1000 });
+					if (via === 'dsh') {
+						// Q1：dsh 侧直接安装，不经 IDE 反向桥；运行中的 Host 不热加载 ⇒ 一律 restart-required。
+						const installer = typeof dshInstaller === 'function' ? dshInstaller : installViaDsh;
+						reply = await installer(prepared, { replace: replacing, replacing: existing.status === 'present' ? { from: existing.installed, to: prepared.version } : undefined });
+					} else {
+						// deprecated 过渡分支：旧 IDE 客户端仍需 workbenches.install capability。
+						reply = await bridge.callIDE('ide.request', {
+							capability: 'workbenches',
+							pluginId: '@vssaros/dsh-workbenches',
+							params: {
+								op: 'install',
+								title: prepared.name,
+								name: prepared.name,
+								version: prepared.version,
+								source: 'local',
+								dir: prepared.dir,
+								replace: replacing,
+								...(existing.status === 'present' ? { replacing: { from: existing.installed, to: prepared.version } } : {}),
+							},
+						}, { timeoutMs: 8 * 60 * 1000 });
+					}
 				} catch (error) {
 					return {
 						application: 'failed',
 						packageName: prepared.name,
 						version: prepared.version,
-						error: `IDE 安装通道出错：${String(error && error.message || error)}（解包目录保留：${prepared.dir}）`,
+						error: (via === 'dsh' ? 'dsh 侧安装失败：' : 'IDE 安装通道出错：') + String(error && error.message || error) + '（解包目录保留：' + prepared.dir + '）',
 					};
 				}
+
 				if (!reply || reply.ok === false) {
 					const cancelled = reply && reply.declined === true;
 					const failed = {
 						application: cancelled ? 'cancelled' : 'failed',
 						packageName: prepared.name,
 						version: prepared.version,
-						error: (text(reply && (reply.error || reply.text)) || 'IDE 没有回执') + `（解包目录保留：${prepared.dir}）`,
+						error: (text(reply && (reply.error || reply.text)) || (via === 'dsh' ? 'dsh 侧安装未成功' : 'IDE 没有回执')) + `（解包目录保留：${prepared.dir}）`,
 					};
 					// 失败也留证据（含用户取消）：否则"为什么没装上"下次只能靠回忆
 					await recordQuietly(failed);
 					return failed;
 				}
-				// IDE 通道装完必须重启 Host 才进组合（运行中的进程不热加载新包）⇒ 如实给 restart-required。
+				// 装完必须重启 Host 才进组合（运行中的进程不热加载新包）⇒ 如实给 restart-required。
 				// 只有当 IDE 明确说不需要重启时才报 applied —— 不能反过来猜"应该已经生效了"。
 				const restartRequired = reply.restartRequired !== false;
 				const result = {
@@ -348,7 +377,7 @@ export function localWorkbenchInstallTool(scoped, dataRoot, bridgeProvider) {
 					packageName: prepared.name,
 					version: text(reply.version) || prepared.version,
 					restartRequired,
-					via: 'ide',
+					via,
 					changed: reply.changed !== false,
 				};
 				await recordQuietly(result);
