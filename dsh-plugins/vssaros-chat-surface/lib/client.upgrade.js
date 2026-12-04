@@ -349,37 +349,7 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		/** 定位：行贴在账号 chip 上方；面板贴在行上方（右对齐），放不下就往下放。 */
-		/**
-		 * 官方侧栏底部、账号 chip **上方**那行灰色状态（「N 个工作区 · N 条会话」）。
-		 *
-		 * ★ 2026-10-23（用户报「更新按钮为透明背景，导致和后面的文字有重叠」）：
-		 *   我们这行原先只按 chip 定位 ⇒ 正好压在状态行上，加上透明背景 ⇒ 两行文字糊在一起 ✗。
-		 *   这里把状态行找出来，锚点抬到**它的顶部**（找不到就退回 chip 顶部，行为与旧版一致）。
-		 *
-		 * 判据尽量宽容：只认"短文本 + 含『个工作区 / 条会话 / 个会话』+ 紧贴在 chip 上方"的叶子元素，
-		 * 避免误把会话列表项当成它（那些更长、且离 chip 更远）。
-		 */
-		function footerStatusTop(chipRect) {
-			try {
-				const RE = /(个工作区|条会话|个会话)/;
-				let best = null;
-				const all = document.querySelectorAll("div,span,p");
-				for (let i = 0; i < all.length; i++) {
-					const el = all[i];
-					if (el.children && el.children.length > 2) { continue; }   // 只看叶子文本
-					const t = (el.textContent || "").trim();
-					if (!t || t.length > 40 || !RE.test(t)) { continue; }
-					const r = el.getBoundingClientRect();
-					if (r.height < 8 || r.width < 20) { continue; }
-					if (r.bottom > chipRect.top + 2) { continue; }              // 必须在 chip 上方
-					if (chipRect.top - r.bottom > 64) { continue; }             // 且就在它上面（远离的不算）
-					best = best === null ? r.top : Math.min(best, r.top);
-				}
-				return best;
-			} catch { return null; }
-		}
-
+		/** 更新行贴在账号按钮上方，面板再贴在更新行上方。 */
 		function measure() {
 			const chip = document.querySelector(ANCHOR);
 			const chipRect = chip ? chip.getBoundingClientRect() : null;
@@ -387,10 +357,7 @@ window.__ModuleLoader__.load({
 			const winH = window.innerHeight || 800;
 			const width = chipRect ? Math.max(160, Math.round(chipRect.width)) : 200;
 			const left = chipRect ? Math.round(chipRect.left) : 8;
-			// 锚点：状态行顶部 > chip 顶部（★ 别压在状态行上）
-			const statusTop = chipRect ? footerStatusTop(chipRect) : null;
-			const anchorTop = statusTop !== null ? statusTop : (chipRect ? chipRect.top : null);
-			const bottom = anchorTop !== null ? Math.round(winH - anchorTop + GAP) : 56;
+			const bottom = chipRect ? Math.round(winH - chipRect.top + GAP) : 56;
 			return {
 				row: { left, width, bottom, height: ROW_H },
 				pop: { left, width: 396, bottom: bottom + ROW_H + GAP },

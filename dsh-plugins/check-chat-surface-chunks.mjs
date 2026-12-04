@@ -27,7 +27,7 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const PLUGIN_DIR = path.join(HERE, 'vssaros-chat-surface');
 const LIB = path.join(PLUGIN_DIR, 'lib');
 
-execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs')], { stdio: 'inherit' });
 
 /** 官方占位（真源：官方包里 registration 原文，行号写在这里，便于 dsh 升级后复核）。 */
 const OFFICIAL_ENTRIES = [
@@ -1052,19 +1052,6 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			}
 			if (/withSearch\s*\?\s*react\.createElement/.test(src)) { problems.push('工作区搜索入口不能受行数阈值限制'); }
 			notes.push('工作区工具栏：视图独立存储 / 搜索合并与摘要去重 / 添加导航重试守卫通过');
-		}
-		// ── ⑤-d 页脚口径必须与侧栏一致（2026-10-26）────────────────────────────────────
-		// 侧栏隐藏了空会话 ⇒ 页脚若还报"1931 条会话" ⇒ 屏幕上同时出现两个互相矛盾的数字 ✗。
-		{
-			const fSrc = fs.readFileSync(path.join(LIB, 'client.footer.js'), 'utf8');
-			const fCode = String(fSrc).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-			for (const [needle, why] of [
-				['blank === true', '页脚必须按 blank 位把空会话剔出计数'],
-				['空会话已隐藏', '页脚必须如实写出被隐藏的空会话条数'],
-			]) {
-				if (fCode.indexOf(needle) < 0) { problems.push(`client.footer.js: 缺「${needle}」—— ${why} ✗`); }
-			}
-			notes.push('client.footer.js: 页脚口径（剔空会话 + 如实披露）断言通过');
 		}
 		// ── ⑤-e 会话 item 高亮必须跟"当前会话"走（2026-10-28 用户报障）──────────────
 		// 病根：高亮只看 `bridge.sessionId` —— 那是**宿主绑给这个视图的会话**（基本不变），

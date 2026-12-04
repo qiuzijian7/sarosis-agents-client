@@ -364,6 +364,7 @@ window.__ModuleLoader__.load({
 		function AccountEntry(props) {
 			// 记下槽的 ownerProps（`openSettings` = dsh 官方设置弹窗的开关）⇒ 弹层里的「设置」用得到 ✓
 			ownerProps = props || null;
+			const wide = props?.wide !== false;
 			const [auth, setAuth] = react.useState(readAuth);
 			const [hover, setHover] = react.useState(false);
 			// 「登录中 / 登出中」（点菜单项后亮起来；登录态推来或超时后复位）
@@ -404,6 +405,8 @@ window.__ModuleLoader__.load({
 				type: "button",
 				// ⚠ 稳定锚点（不随 hover / 登录态变）：守卫 ⑪ 与 e2e 都按它找
 				"data-vssaros-account-trigger": "1",
+				"aria-label": "账号菜单",
+				"aria-haspopup": "menu",
 				// 参照图里最下面那块「头像 + 名字」就是这一枚（菜单浮在它上方）⇒ chip 锚点挂在这里 ✓
 				"data-vssaros-account-chip": auth.signedIn ? "1" : "0",
 				"data-vssaros-account-signed-in": auth.signedIn ? "1" : "0",
@@ -425,7 +428,9 @@ window.__ModuleLoader__.load({
 				onMouseEnter: () => setHover(true),
 				onMouseLeave: () => setHover(false),
 				style: {
-					display: "flex", alignItems: "center", gap: 8, height: 32, width: "100%", padding: "0 8px",
+					display: "flex", alignItems: "center", justifyContent: wide ? "flex-start" : "center",
+					gap: wide ? 8 : 0, height: 32, width: wide ? "100%" : 32, minWidth: wide ? 0 : 32,
+					padding: wide ? "0 8px" : 0,
 					boxSizing: "border-box", border: "none", borderRadius: 8, textAlign: "left",
 					fontFamily: "inherit", fontSize: 12, cursor: "pointer",
 					color: "var(--dsw-alias-label-primary, inherit)",
@@ -438,10 +443,11 @@ window.__ModuleLoader__.load({
 						width: 20, height: 20, borderRadius: "50%", fontSize: 11, lineHeight: 1,
 						background: "var(--dsw-alias-bg-layer-2, rgba(255,255,255,.10))",
 					},
+					"aria-hidden": true,
 				}, "👤"),
-				react.createElement("span", {
+				wide ? react.createElement("span", {
 					style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-				}, label),
+				}, label) : null,
 			);
 		}
 
