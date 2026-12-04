@@ -628,7 +628,10 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 			return false; // no veto
 		}
 
-		// a veto resolves any pending quit with veto
+		// A veto must not make the next ordinary launch look like a successful restart.
+		if (this.pendingQuitPromiseResolve) {
+			this.stateService.removeItem(LifecycleMainService.QUIT_AND_RESTART_KEY);
+		}
 		this.resolvePendingQuitPromise(true /* veto */);
 
 		// a veto resets the pending quit request flag

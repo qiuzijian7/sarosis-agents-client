@@ -70,6 +70,61 @@ suite('统一 Desktop 更新桥', () => {
 		const snapshot = { seq: 5, presentation: { phase: 'ready' as const }, app: { current: '1.0.0', action: 'upgrade' as const, phase: 'downloaded' as const, manual: false } };
 		const state = mergeDesktopUpdateReplica({ at: 1, app: { current: '0.0.0', action: 'unknown' }, runtime: {}, bundled: [], assets: [] }, snapshot, 10);
 		assert.deepStrictEqual({ app: state.app, seq: state.seq, restart: state.restart?.scope }, { app: snapshot.app, seq: 10, restart: 'ide' });
+		const oldDownloaded = mergeDesktopUpdateReplica(state, { ...snapshot, restartReady: false }, 11);
+		assert.strictEqual(oldDownloaded.restart?.scope, 'none', '旧投影已有原生未就绪信号时，不应显示重启提示');
+	});
+
+	test('只把实际 staged Ready 投影为重启生效；下载、校验、安装及重启中的状态不能误报重启', () => {
+		const emitter = new Emitter<State>();
+		const service = {
+			state: State.Idle(UpdateType.Setup) as State, onStateChange: emitter.event,
+			async checkForUpdates() { }, async downloadUpdate() { }, async applyUpdate() { }, async quitAndInstall() { },
+		};
+		const controller = new DshDesktopUpdateController(service, () => { });
+		const base = { at: 1, app: { current: '1.0.0', action: 'unknown' as const }, runtime: {}, bundled: [], assets: [] };
+		try {
+			const cases = [
+				{ state: { ...State.Downloading(update, true, false), verifying: true }, busy: 'verifying', ready: false, scope: 'none' },
+				{ state: State.Downloaded(update, true, false), busy: undefined, ready: false, scope: 'none' },
+				{ state: State.Updating(update, true), busy: 'installing', ready: false, scope: 'none' },
+				{ state: State.Ready(update, true, false), busy: undefined, ready: undefined, scope: 'ide' },
+				{ state: State.Ready(update, true, false, true), busy: undefined, ready: true, scope: 'ide' },
+				{ state: State.Restarting(update), busy: 'restarting', ready: false, scope: 'none' },
+			];
+			for (const { state, busy, ready, scope } of cases) {
+				service.state = state;
+				emitter.fire(state);
+				const projected = mergeDesktopUpdateReplica(base, controller.snapshot, 5);
+				assert.deepStrictEqual({ busy: projected.app.busy, ready: projected.app.restartReady, scope: projected.restart?.scope }, { busy, ready, scope }, state.type);
+				if (ready) {
+					assert.match(projected.restart!.detail, /重启生效/);
+					assert.doesNotMatch(projected.restart!.detail, /重新启动并安装/);
+				}
+			}
+		} finally { controller.dispose(); emitter.dispose(); }
+	});
+
+	test('迟到的更新或重试不能重启，迟到的重启也不能下载或继续安装', async () => {
+		const emitter = new Emitter<State>();
+		const calls: string[] = [];
+		const service = {
+			state: State.Ready(update, true, false) as State, onStateChange: emitter.event,
+			async checkForUpdates() { calls.push('check'); }, async downloadUpdate() { calls.push('download'); },
+			async applyUpdate() { calls.push('install'); }, async quitAndInstall() { calls.push('restart'); },
+		};
+		const controller = new DshDesktopUpdateController(service, () => { });
+		try {
+			await controller.confirmUpdate();
+			await controller.retry();
+			assert.deepStrictEqual(calls, []);
+			await controller.restartUpdate();
+			for (const state of [State.Idle(UpdateType.Setup), State.AvailableForDownload(update), State.Downloaded(update, true, false), State.Restarting(update)]) {
+				service.state = state;
+				emitter.fire(state);
+				await controller.restartUpdate();
+			}
+			assert.deepStrictEqual(calls, ['restart']);
+		} finally { controller.dispose(); emitter.dispose(); }
 	});
 
 	test('官方桥无参命令不能接受 URL、文件、窗口或 force', () => {
@@ -188,7 +243,9 @@ suite('统一 Desktop 更新桥', () => {
 		const openAt = channel.indexOf("command.method === 'desktopUpdateOpen'");
 		const checkAt = channel.indexOf("command.method === 'appUpdateCheck'");
 		assert.ok(openAt > 0 && checkAt > openAt, '页面桥必须区分「更新」动作和「重试」');
-		assert.match(channel.slice(openAt, checkAt), /confirmUpdate\(\)/, '「更新」必须直接推进下载/安装/重启 ✗');
+		assert.match(channel.slice(openAt, checkAt), /case 'desktopUpdateOpen':[^\n]*checkForUpdates\(\)/, '旧入口只检查或重现状态');
+		assert.match(channel.slice(openAt, checkAt), /case 'upgradeApp':[^\n]*confirmUpdate\(\)/, '「更新」只推进下载或安装');
+		assert.match(channel.slice(openAt, checkAt), /case 'appUpdateInstall':[^\n]*restartUpdate\(\)/, '只有明确重启入口可重启');
 		assert.match(channel.slice(checkAt, checkAt + 500), /retry\(\)/, '「重试」必须走重试动作 ✗');
 		const controller = readFileSync('src/vs/sessions/contrib/dshHarness/electron-main/dshDesktopUpdateController.ts', 'utf8');
 		const code = controller.replace(/\/\*[\s\S]*?\*\//g, '').split(/\r?\n/).filter(line => !/^\s*\/\//.test(line)).join('\n');

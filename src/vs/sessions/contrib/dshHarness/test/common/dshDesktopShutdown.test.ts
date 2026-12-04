@@ -122,7 +122,7 @@ function fixture() {
 	Object.assign(lifecycle, {
 		logService: { info() {}, trace() {}, warn() {}, error() {} },
 		environmentMainService: { args: {} },
-		stateService: { setItem: (key: string) => calls.push(key), async close() { calls.push('flush-state'); } },
+		stateService: { setItem: (key: string) => calls.push(key), removeItem: (key: string) => calls.push('remove:' + key), async close() { calls.push('flush-state'); } },
 	});
 	lifecycle.registerListeners();
 	lifecycle.onWillShutdown(() => calls.push('shutdown'));
@@ -216,6 +216,6 @@ suite('独立桌面窗口退出与更新重启', () => {
 		const promise = f.lifecycle.quit(true);
 		f.lifecycle.handleWindowUnloadVeto(true);
 		assert.deepStrictEqual({ veto: await promise, quitRequested: f.lifecycle.quitRequested, calls: f.calls },
-			{ veto: true, quitRequested: false, calls: ['lifecycle.quitAndRestart'] });
+			{ veto: true, quitRequested: false, calls: ['lifecycle.quitAndRestart', 'remove:lifecycle.quitAndRestart'] });
 	});
 });

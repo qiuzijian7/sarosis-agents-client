@@ -105,6 +105,8 @@ let tofLoginBridge: ITofLoginBridge | undefined;
  */
 class CodeMain {
 
+	private updateRelaunch = false;
+
 	main(): void {
 		try {
 			this.startup();
@@ -119,6 +121,13 @@ class CodeMain {
 		// Set the error handler early enough so that we are not getting the
 		// default electron error dialog popping up
 		setUnexpectedErrorHandler(err => console.error(err));
+
+		// This marker belongs to the installer launch only, not app.relaunch() or CLI forwarding.
+		const updateRelaunchIndex = process.argv.indexOf('--update-relaunch', 1);
+		if (updateRelaunchIndex >= 0) {
+			this.updateRelaunch = true;
+			process.argv.splice(updateRelaunchIndex, 1);
+		}
 
 		// Create services
 		const [instantiationService, instanceEnvironment, environmentMainService, configurationService, stateMainService, bufferLogger, productService, userDataProfilesMainService] = this.createServices();
@@ -564,19 +573,29 @@ class CodeMain {
 	}
 
 	private async checkInnoSetupMutex(productService: IProductService, logService: ILogService): Promise<boolean> {
-		if (!(isWindows && productService.win32MutexName && productService.win32VersionedUpdate)) {
+		if (!isWindows || !productService.win32MutexName) {
+			return false;
+		}
+		const suffix = productService.win32VersionedUpdate ? 'updating' : productService.quality === 'saros' ? 'stage-committing' : undefined;
+		if (!suffix) {
 			return false;
 		}
 
 		try {
-			const updatingMutexName = `${productService.win32MutexName}-updating`;
+			const updatingMutexName = `${productService.win32MutexName}-${suffix}`;
 			const mutex = await import('@vscode/windows-mutex');
 
 			if (!mutex.isActive(updatingMutexName)) {
 				return false;
 			}
 
-			// Wait briefly for setup teardown to release the mutex; Inno's `nowait postinstall` runcode can race the setup process exit.
+			// An ordinary launch may have already mapped the old EXE. Do not wait while
+			// the installer is scanning for locks on that EXE. Only its post-update launch
+			// is allowed to wait briefly for setup teardown after replacement succeeded.
+			if (suffix === 'stage-committing' && !this.updateRelaunch) {
+				return true;
+			}
+			// Inno's `nowait postinstall` launch can race the setup process exit.
 			const pollIntervalMs = 250, retries = 120; // 30s total
 			logService.info(`checkInnoSetupMutex: ${updatingMutexName} is held, waiting up to ${(pollIntervalMs * retries) / 1000}s for setup to finish...`);
 			const start = Date.now();

@@ -34,18 +34,23 @@ export interface IDesktopUpdateSnapshot {
 }
 
 export function mergeDesktopUpdateReplica(state: IDshUpgradeState, snapshot: IDesktopUpdateSnapshot, seq: number): IDshUpgradeState {
+	const { app } = snapshot;
+	const restartReady = app.phase === 'downloaded' && !app.busy && (app.restartReady ?? snapshot.restartReady) !== false;
+	const restart = decideRestartScope({
+		appPhase: restartReady ? 'downloaded' : undefined,
+		jobStatus: state.job?.status, jobDone: state.job?.done, jobFailed: state.job?.failed, jobItems: state.job?.items,
+	});
 	return {
-		...state, at: Date.now(), seq, app: snapshot.app,
+		...state, at: Date.now(), seq, app,
 		policy: decideUpgradePolicy({
 			local: snapshot.app.current, remote: snapshot.app.remote, channel: 'saros',
 			minRequiredVersion: snapshot.metadata?.minVersion, rolloutPercent: snapshot.metadata?.rolloutPercent,
 			notes: snapshot.app.releaseNotes, bucket: snapshot.app.current,
 		}),
-		restart: decideRestartScope({
-			appPhase: snapshot.app.phase,
-			appBusy: snapshot.presentation.phase === 'installing' ? 'installing' : undefined,
-			jobStatus: state.job?.status, jobDone: state.job?.done, jobFailed: state.job?.failed, jobItems: state.job?.items,
-		}),
+		restart: restart.scope === 'ide' && app.restartReady === true ? {
+			...restart,
+			detail: localize('desktopStagedUpdateRestart', "更新已安装，点击「重启生效」会关闭并重启整个应用，当前会话将中断。"),
+		} : restart,
 	};
 }
 
@@ -81,8 +86,9 @@ export function desktopUpdatePresentation(state: State, previous: IDesktopUpdate
 			return { phase: 'installing', version, percent: percentFromBytes(state.currentProgress, state.maxProgress) };
 		case StateType.Downloaded:
 		case StateType.Ready:
-		case StateType.Restarting:
 			return { phase: 'ready', version };
+		case StateType.Restarting:
+			return { phase: 'installing', version };
 	}
 }
 
@@ -91,7 +97,8 @@ export function desktopUpdatePresentation(state: State, previous: IDesktopUpdate
  * `manual` / `presentationId` 也必须原样带给卡片（否则「已是最新 / 失败」没有反馈）。
  */
 export function desktopUpdateAppState(state: State, presentation: IDesktopUpdatePresentation, current: string, skippedVersion?: string, manual = false, presentationId?: number): IDshUpgradeAppState {
-	const phase = presentation.phase === 'ready' ? 'downloaded'
+	const restarting = state.type === StateType.Restarting && presentation.phase === 'installing';
+	const phase = presentation.phase === 'ready' || restarting ? 'downloaded'
 		: presentation.phase === 'installing' || presentation.phase === 'verifying' ? 'downloading'
 			: state.type === StateType.Disabled ? 'unsupported'
 				: presentation.phase !== 'error' && state.type === StateType.Idle && state.notAvailable && !state.error ? 'up-to-date' : presentation.phase;
@@ -99,6 +106,12 @@ export function desktopUpdateAppState(state: State, presentation: IDesktopUpdate
 		current,
 		action: presentation.version ? 'upgrade' : phase === 'up-to-date' ? 'uptodate' : 'unknown',
 		phase,
+		busy: restarting ? 'restarting' : presentation.phase === 'installing' || presentation.phase === 'verifying' ? presentation.phase : undefined,
+		// A legacy Ready may still need the installer on quit. The page retains the older action
+		// in that case, but must never infer that installation has already taken place.
+		...(state.type === StateType.Ready && presentation.phase === 'ready'
+			? (state.staged === true ? { restartReady: true } : {})
+			: { restartReady: false }),
 		manual,
 		...(manual && presentationId !== undefined ? { presentationId } : {}),
 		availableVersion: presentation.version,

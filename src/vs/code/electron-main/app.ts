@@ -2020,6 +2020,7 @@ export class CodeApplication extends Disposable {
 				updateUrl: this.productService.updateUrl,
 				getAppUpdateFeedUrl: () => accessor.get(IUpdateService).getUpdateFeedUrl?.(),
 				requestQuit: (willRestart: boolean) => lifecycleMainService.quit(willRestart),
+				isQuitRequested: () => lifecycleMainService.quitRequested,
 				checkForUpdates: () => desktopUpdateController.checkForUpdates(),
 				desktopUpdates: desktopUpdateController,
 			},

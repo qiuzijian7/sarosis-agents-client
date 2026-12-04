@@ -49,7 +49,8 @@ suite('一键升级前释放 native 模块的文件锁', () => {
 
 		const sup = stripComments(read(SUPERVISOR));
 		assert.match(sup, /public async releaseHost\(\)/, 'supervisor 必须暴露 releaseHost');
-		const at = sup.indexOf('public async releaseHost()');
+		assert.match(sup, /public async releaseHost\(\): Promise<void> \{\s*await this\._releaseHost\(\)/);
+		const at = sup.indexOf('private async _releaseHost(');
 		assert.ok(at > 0, '找不到 releaseHost');
 		const end = sup.indexOf('\n\tprivate ', at);
 		const body = sup.slice(at, end > at ? end : at + 2000);
@@ -67,6 +68,7 @@ suite('一键升级前释放 native 模块的文件锁', () => {
 		assert.match(body, /DshHarnessChannelCommand\.DesktopUpdateOpen/);
 		assert.ok(!/ReleaseHost|quitAndInstall/.test(body));
 		const channel = read(CHANNEL);
-		assert.match(channel, /registerBeforeUpdateInstallHook\(token => this\._supervisor\.prepareForAppUpdate\(token\)\)/);
+		assert.match(channel, /registerBeforeUpdateInstallHook\(\s*token => this\._prepareForAppUpdate\(token\),\s*\(\) => this\._abortAppUpdate\(\)/);
+		assert.match(channel, /await this\._supervisor\.prepareForAppUpdate\(token,/);
 	});
 });

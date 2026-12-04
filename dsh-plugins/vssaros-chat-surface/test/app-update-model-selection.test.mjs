@@ -97,7 +97,7 @@ test('paused update card stays visible, explains model unavailability and keeps 
 	f.module.install(f.ctx);
 	const card = f.window.document.getElementById('vssaros-app-update-root');
 	assert.equal(card.style.display, 'block');
-	assert.match(shadow.textContent, /更新已安装，等待重启/);
+	assert.doesNotMatch(shadow.querySelector('aside').textContent, /更新已安装|重启生效/);
 	assert.match(shadow.textContent, /重新启动应用后继续聊天或切换模型/);
 	assert.equal([...shadow.querySelectorAll('button')].some(button => button.textContent === '忽略'), false);
 	assert.equal((await f.sessions.selectModel({ model: 'hy4std' })).ok, false);
@@ -119,12 +119,12 @@ test('desktop restart disables duplicate clicks, shows IPC errors and allows ret
 	let reject;
 	const attach = f.window.Element.prototype.attachShadow;
 	f.window.Element.prototype.attachShadow = function (options) { shadow = attach.call(this, options); return shadow; };
-	f.window.vssarosDsh.appUpdateInstall = () => { fallback++; };
-	f.window.dshDesktop = { protocolVersion: 1, updates: { open() {
+	f.window.dshDesktop = { protocolVersion: 1, updates: { open() { fallback++; } } };
+	f.window.vssarosDsh.appUpdateInstall = () => {
 		restarts++;
 		if (restarts === 1) { return new Promise((_resolve, fail) => { reject = fail; }); }
 		return Promise.resolve();
-	} } };
+	};
 	f.update({ phase: 'downloaded', sessionServicePaused: true });
 	f.module.install(f.ctx);
 	const restartButton = () => [...shadow.querySelectorAll('button')].find(button => /重新启动并安装|正在重启/.test(button.textContent));
@@ -164,5 +164,87 @@ test('restart works with the desktop carrier alone and reports a missing fallbac
 	await new Promise(resolve => setImmediate(resolve));
 	assert.match(shadow.querySelector('[role="alert"]').textContent, /更新服务不可用/);
 	assert.equal(restartButton().disabled, false);
+	f.dom.window.close();
+});
+
+function mountCard(f) {
+	let shadow;
+	const attach = f.window.Element.prototype.attachShadow;
+	f.window.Element.prototype.attachShadow = function (options) { shadow = attach.call(this, options); return shadow; };
+	f.module.install(f.ctx);
+	return {
+		push(app) { f.update(app); f.window.document.dispatchEvent(new f.window.Event('vssaros-dsh-upgrade')); },
+		get shadow() { return shadow; },
+		button(label) { return [...shadow.querySelectorAll('button')].find(button => button.textContent === label); },
+	};
+}
+
+test('download, verification, background installation and restart progress do not focus or show a restart button', async () => {
+	const f = fixture();
+	const card = mountCard(f);
+	for (const [busy, label] of [[undefined, '正在下载更新'], ['verifying', '正在校验更新'], ['installing', '正在安装更新'], ['restarting', '正在重启应用']]) {
+		const input = f.window.document.createElement('input');
+		f.window.document.body.appendChild(input);
+		input.focus();
+		card.push({ phase: busy === 'restarting' ? 'downloaded' : 'downloading', busy, manual: true, presentationId: 1, restartReady: false });
+		assert.equal(card.shadow.querySelector('aside').getAttribute('role'), 'status', label);
+		assert.equal(f.window.document.activeElement, input, label);
+		assert.equal(card.shadow.querySelector('.au-title').textContent, label);
+		assert.equal(card.button('重启生效'), undefined);
+		assert.equal(card.button('重新启动并安装'), undefined);
+		assert.equal((await f.sessions.selectModel({ model: 'hy4std' })).ok, true);
+	}
+	f.dom.window.close();
+});
+
+test('new snapshots send explicit intents: downloaded only continues installation, staged Ready restarts', async () => {
+	const f = fixture();
+	const calls = [];
+	f.window.vssarosDsh.upgradeApp = () => calls.push('update');
+	f.window.vssarosDsh.appUpdateInstall = () => calls.push('restart');
+	f.window.dshDesktop = { protocolVersion: 1, updates: { open: () => calls.push('ambiguous') } };
+	const card = mountCard(f);
+	card.push({ phase: 'available', restartReady: false });
+	card.button('更新').click();
+	await new Promise(resolve => setImmediate(resolve));
+	card.push({ phase: 'downloaded', restartReady: false });
+	assert.match(card.shadow.querySelector('.au-title').textContent, /已下载/);
+	assert.doesNotMatch(card.shadow.querySelector('.au-desc').textContent, /重启后生效/);
+	assert.equal(card.button('重新启动并安装'), undefined);
+	card.button('继续安装').click();
+	await new Promise(resolve => setImmediate(resolve));
+	card.push({ phase: 'downloaded', restartReady: true });
+	assert.match(card.shadow.querySelector('.au-title').textContent, /已安装/);
+	card.button('重启生效').click();
+	assert.deepEqual(calls, ['update', 'update', 'restart']);
+	f.dom.window.close();
+});
+
+test('a malformed readiness flag does not advertise a restart', () => {
+	const f = fixture();
+	const card = mountCard(f);
+	card.push({ phase: 'downloaded', restartReady: 'true' });
+	assert.doesNotMatch(card.shadow.querySelector('.au-title').textContent, /已安装/);
+	assert.equal(card.button('重启生效'), undefined);
+	assert.equal(card.button('重新启动并安装'), undefined);
+	f.dom.window.close();
+});
+
+test('dismissing progress does not hide the just-staged restart action', async () => {
+	const f = fixture();
+	const card = mountCard(f);
+	const phases = { manual: true, presentationId: 2 };
+	let hostSkips = 0;
+	f.window.vssarosDsh.appUpdateSkip = () => { hostSkips++; };
+	card.push({ ...phases, phase: 'downloading', restartReady: false });
+	card.button('忽略').click();
+	const root = f.window.document.getElementById('vssaros-app-update-root');
+	assert.equal(root.style.display, 'none');
+	card.push({ ...phases, phase: 'downloading', busy: 'installing', restartReady: false });
+	assert.equal(root.style.display, 'none');
+	card.push({ ...phases, phase: 'downloaded', restartReady: true });
+	assert.equal(root.style.display, 'block');
+	assert.ok(card.button('重启生效'));
+	assert.equal(hostSkips, 0);
 	f.dom.window.close();
 });

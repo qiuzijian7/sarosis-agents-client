@@ -82,7 +82,7 @@ export type AvailableForDownload = { type: StateType.AvailableForDownload; updat
 export type Downloading = { type: StateType.Downloading; update?: IUpdate; explicit: boolean; overwrite: boolean; downloadedBytes?: number; totalBytes?: number; startTime?: number; verifying?: boolean };
 export type Downloaded = { type: StateType.Downloaded; update: IUpdate; explicit: boolean; overwrite: boolean };
 export type Updating = { type: StateType.Updating; update: IUpdate; currentProgress?: number; maxProgress?: number; explicit: boolean };
-export type Ready = { type: StateType.Ready; update: IUpdate; explicit: boolean; overwrite: boolean };
+export type Ready = { type: StateType.Ready; update: IUpdate; explicit: boolean; overwrite: boolean; staged?: boolean };
 export type Overwriting = { type: StateType.Overwriting; update: IUpdate; explicit: boolean };
 export type Restarting = { type: StateType.Restarting; update: IUpdate };
 
@@ -97,7 +97,7 @@ export const State = {
 	Downloading: (update: IUpdate | undefined, explicit: boolean, overwrite: boolean, downloadedBytes?: number, totalBytes?: number, startTime?: number): Downloading => ({ type: StateType.Downloading, update, explicit, overwrite, downloadedBytes, totalBytes, startTime }),
 	Downloaded: (update: IUpdate, explicit: boolean, overwrite: boolean): Downloaded => ({ type: StateType.Downloaded, update, explicit, overwrite }),
 	Updating: (update: IUpdate, explicit: boolean, currentProgress?: number, maxProgress?: number): Updating => ({ type: StateType.Updating, update, explicit, currentProgress, maxProgress }),
-	Ready: (update: IUpdate, explicit: boolean, overwrite: boolean): Ready => ({ type: StateType.Ready, update, explicit, overwrite }),
+	Ready: (update: IUpdate, explicit: boolean, overwrite: boolean, staged = false): Ready => ({ type: StateType.Ready, update, explicit, overwrite, ...(staged ? { staged } : {}) }),
 	Overwriting: (update: IUpdate, explicit: boolean): Overwriting => ({ type: StateType.Overwriting, update, explicit }),
 	Restarting: (update: IUpdate): Restarting => ({ type: StateType.Restarting, update }),
 };

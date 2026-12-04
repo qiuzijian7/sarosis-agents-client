@@ -171,6 +171,7 @@ suite('DshPromptTransport', () => {
 		assert.ok(preload.includes(`ipcRenderer.invoke('${DSH_PROMPT_IPC_CALL}', id, body)`));
 		assert.ok(preload.includes(`ipcRenderer.send('${DSH_PROMPT_IPC_CANCEL}', id)`));
 		assert.match(host, /wc\.ipc\.handle\(DSH_PROMPT_IPC_CALL,[\s\S]*?_isTrustedSender\(event\)/);
+		assert.match(host, /wc\.ipc\.handle\(DSH_PROMPT_IPC_CALL,[\s\S]*?if \(this\._appUpdateSuspended\) \{\s*throw new Error[\s\S]*?promptTransport\.call\(id, body\)/);
 		assert.match(host, /slot\.promptTransport\?\.dispose\(\)/);
 	});
 });

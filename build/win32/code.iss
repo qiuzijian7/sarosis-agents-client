@@ -4,6 +4,10 @@
       ? ('; LicenseFile: "' + RepoDir + '\licenses\LICENSE-' + Language + '.rtf"') \
       : '; LicenseFile: "' + RepoDir + '\' + RootLicenseFileName + '"'
 
+#if "user" == InstallTarget && "VsSaros" == NameShort && "" == VersionedResourcesFolder
+#define VsSarosStagedUpdate
+#endif
+
 [Setup]
 AppId={#AppId}
 AppName={#NameLong}
@@ -38,7 +42,11 @@ SourceDir={#SourceDir}
 AppVersion={#Version}
 VersionInfoVersion={#RawVersion}
 VersionInfoCompany=Saros
+#ifdef VsSarosStagedUpdate
+VersionInfoDescription={#NameLong} {#Version} (VsSaros-Staged-Update-v1)
+#else
 VersionInfoDescription={#NameLong} {#Version}
+#endif
 VersionInfoProductName={#NameLong}
 VersionInfoProductVersion={#RawVersion}
 VersionInfoTextVersion={#Version}
@@ -88,7 +96,7 @@ Type: files; Name: "{app}\{#VersionedResourcesFolder}\resources\app\node_modules
 Type: files; Name: "{app}\{#VersionedResourcesFolder}\resources\app\Credits_45.0.2454.85.html"; Check: IsNotBackgroundUpdate
 #ifdef ProxyExeBasename
 ; Clean up legacy Start Menu shortcut that used ProxyExeBasename instead of ProxyNameLong
-Type: files; Name: "{group}\{#ProxyExeBasename}.lnk"
+Type: files; Name: "{group}\{#ProxyExeBasename}.lnk"; Check: IsNotStagedUpdate
 #endif
 
 [UninstallDelete]
@@ -108,7 +116,7 @@ Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:Other}"
 Name: "runcode"; Description: "{cm:RunAfter,{#NameShort}}"; GroupDescription: "{cm:Other}"; Check: WizardSilent
 
 [Dirs]
-Name: "{app}"; AfterInstall: DisableAppDirInheritance
+Name: "{app}"; AfterInstall: DisableAppDirInheritance; Check: IsNotStagedUpdate
 
 [Files]
 ; 2026-11-24：升级前先结束 detached dsh Host，否则它加载的 *.node 会让 DeleteFile 报错误代码 5。
@@ -133,15 +141,32 @@ Source: "{#ExeBasename}.VisualElementsManifest.xml"; DestDir: "{code:GetDestDir}
 #ifdef ProxyExeBasename
 Source: "{#ProxyExeBasename}.exe"; DestDir: "{code:GetDestDir}"; DestName: "{code:GetProxyExeBasename}"; Flags: ignoreversion
 #endif
-Source: "tools\*"; DestDir: "{app}\{#VersionedResourcesFolder}\tools"; Flags: ignoreversion
+Source: "tools\*"; DestDir: "{app}\{#VersionedResourcesFolder}\tools"; Flags: ignoreversion; Check: IsNotStagedUpdate
 Source: "policies\*"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\policies"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "bin\{#TunnelApplicationName}.exe"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirTunnelApplicationFilename}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "bin\{#ApplicationName}.cmd"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirApplicationCmdFilename}"; Flags: ignoreversion
 Source: "bin\{#ApplicationName}"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirApplicationFilename}"; Flags: ignoreversion
 Source: "{#ProductJsonPath}"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\resources\app"; Flags: ignoreversion
 #ifdef AppxPackageName
-Source: "appx\{#AppxPackage}"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\appx"; BeforeInstall: RemoveAppxPackage; Flags: ignoreversion; Check: ShouldUseWindows11ContextMenu
-Source: "appx\{#AppxPackageDll}"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\appx"; AfterInstall: AddAppxPackage; Flags: ignoreversion; Check: ShouldUseWindows11ContextMenu
+Source: "appx\{#AppxPackage}"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\appx"; BeforeInstall: RemoveAppxPackage; Flags: ignoreversion; Check: ShouldCopyLegacyAppx
+Source: "appx\{#AppxPackageDll}"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\appx"; AfterInstall: AddAppxPackage; Flags: ignoreversion; Check: ShouldCopyLegacyAppx
+#endif
+
+#ifdef VsSarosStagedUpdate
+; inno_updater retains live tools and AppX, so these cannot be children of {app}\_.
+Source: "tools\*"; DestDir: "{tmp}\staged-updater"; Flags: ignoreversion; Check: IsStagedUpdate
+#ifdef AppxPackageName
+Source: "appx\{#AppxPackage}"; DestDir: "{tmp}\staged-appx"; Flags: ignoreversion; Check: ShouldCopyStagedAppx
+Source: "appx\{#AppxPackageDll}"; DestDir: "{tmp}\staged-appx"; Flags: ignoreversion; Check: ShouldCopyStagedAppx
+#endif
+; Wait only after the whole copy finishes, before any shell registration or live writes.
+Source: "{#RepoDir}\build\saros\check-vssaros-update-locks.ps1"; DestDir: "{tmp}"; DestName: "stage-complete.ps1"; Flags: deleteafterinstall; AfterInstall: FinishStaging; Check: IsStagedUpdate
+; Only these entries follow the gate. Let Inno still track the live files for uninstall.
+Source: "tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion; Check: IsStagedUpdateAuthorized; BeforeInstall: RequireStagedUpdateAuthorization
+#ifdef AppxPackageName
+Source: "appx\{#AppxPackage}"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: ShouldCopyCommittedAppx; BeforeInstall: RemoveAppxPackageForStagedUpdate
+Source: "appx\{#AppxPackageDll}"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: ShouldCopyCommittedAppx; BeforeInstall: RequireStagedUpdateAuthorization
+#endif
 #endif
 
 [Icons]
@@ -155,7 +180,8 @@ Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#ProxyNameLong}";
 #endif
 
 [Run]
-Filename: "{app}\{#ExeBasename}.exe"; Description: "{cm:LaunchProgram,{#NameLong}}"; Tasks: runcode; Flags: nowait postinstall; Check: ShouldRunAfterUpdate
+Filename: "{app}\{#ExeBasename}.exe"; Description: "{cm:LaunchProgram,{#NameLong}}"; Tasks: runcode; Flags: nowait postinstall; Check: ShouldRunLegacyAfterUpdate
+Filename: "{app}\{#ExeBasename}.exe"; Parameters: "--update-relaunch"; Description: "{cm:LaunchProgram,{#NameLong}}"; Tasks: runcode; Flags: nowait postinstall; Check: ShouldRelaunchStagedUpdate
 Filename: "{app}\{#ExeBasename}.exe"; Description: "{cm:LaunchProgram,{#NameLong}}"; Flags: nowait postinstall; Check: WizardNotSilent
 #ifdef ProxyExeBasename
 Filename: "{app}\{#ProxyExeBasename}.exe"; Description: "{cm:LaunchProgram,{#ProxyNameLong}}"; Tasks: runcode; Flags: nowait postinstall; Check: ShouldRunProxyAfterUpdate
@@ -1373,7 +1399,63 @@ begin
   Result := '{#VersionedResourcesFolder}' <> '';
 end;
 
+function IsStagedUpdate(): Boolean;
+begin
+#ifdef VsSarosStagedUpdate
+  Result := ExpandConstant('{param:stageupdate|}') <> '';
+#else
+  Result := False;
+#endif
+end;
+
+function IsNotStagedUpdate(): Boolean;
+begin
+  Result := not IsStagedUpdate();
+end;
+
 #include "update-lock-guard.iss"
+
+function InitializeStagedUpdate(): Boolean;
+var
+  I: Integer;
+  Arg: String;
+  HasNoCloseApplications: Boolean;
+  HasStageParameter: Boolean;
+begin
+  HasNoCloseApplications := False;
+  HasStageParameter := False;
+  Result := False;
+  for I := 1 to ParamCount() do begin
+    Arg := Lowercase(ParamStr(I));
+    if (Arg = '/stageupdate') or (Pos('/stageupdate=', Arg) = 1) then
+      HasStageParameter := True;
+    if Arg = '/nocloseapplications' then HasNoCloseApplications := True;
+    // Inno lets /closeapplications override /nocloseapplications. Staging
+    // also requires native rollback to remain enabled.
+    if IsStagedUpdate() and ((Arg = '/closeapplications') or (Arg = '/nocancel')) then exit;
+  end;
+  if not HasStageParameter then begin
+    Result := True;
+    exit;
+  end;
+  if not IsStagedUpdate() or not IsBackgroundUpdate() or not WizardSilent() or IsAdmin() or not HasNoCloseApplications then begin
+    Log('Invalid staged update invocation: a flat VsSaros user package, /update, non-elevated silent mode and /nocloseapplications are required.');
+    exit;
+  end;
+  StagedUpdateBase := ExpandConstant('{param:stageupdate|}');
+  if (ExpandConstant('{param:update|}') = '') or (ExpandConstant('{param:cancel|}') = '') or
+     (ExpandConstant('{param:sessionend|}') = '') or (Length(StagedUpdateBase) < 4) or
+     (Copy(StagedUpdateBase, 2, 2) <> ':\') or not DirExists(ExtractFileDir(StagedUpdateBase)) then begin
+    Log('Staged update requires an absolute transaction path and update, cancel and session-end flags.');
+    exit;
+  end;
+  if UpdateCancelled() or FileExists(StagedUpdateBase + '.ready') or FileExists(StagedUpdateBase + '.commit') or
+     FileExists(StagedUpdateBase + '.restart') or FileExists(StagedUpdateBase + '.armed') then begin
+    Log('Staged update transaction was already used or cancelled.');
+    exit;
+  end;
+  Result := True;
+end;
 
 // Don't allow installing conflicting architectures
 function InitializeSetup(): Boolean;
@@ -1382,6 +1464,8 @@ var
   ThisArch: String;
   AltArch: String;
 begin
+  Result := InitializeStagedUpdate();
+  if not Result then exit;
   Result := CaptureUpdateOwner();
   if not Result then exit;
 
@@ -1415,7 +1499,7 @@ end;
 
 function WizardNotSilent(): Boolean;
 begin
-  Result := not WizardSilent();
+  Result := not WizardSilent() and not IsStagedUpdate();
 end;
 
 // Updates
@@ -1427,6 +1511,34 @@ end;
 
 var
   LastReportedProgressPct: Integer;
+  StagedUpdaterPath: String;
+  StagedUpdateAuthorized: Boolean;
+  StagedUpdateApplied: Boolean;
+  StagedCancelRequested: Boolean;
+
+procedure CancelStagedInstall();
+begin
+  if StagedCancelRequested then exit;
+  StagedCancelRequested := True;
+  StagedUpdateAuthorized := False;
+  Log('Cancelling incomplete staged installation.');
+  // Inno swallows Abort inside [Files] and progress callbacks. Request its
+  // native cancellation, which rolls back at the next engine event pump.
+  // The engine requires a visible wizard; use an offscreen, nonactive window.
+  WizardForm.Left := -32000;
+  WizardForm.Top := -32000;
+  WizardForm.Visible := True;
+  WizardForm.Close();
+  WizardForm.Visible := False;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if IsStagedUpdate() and StagedCancelRequested then begin
+    Cancel := True;
+    Confirm := False;
+  end;
+end;
 
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
 var
@@ -1434,6 +1546,12 @@ var
   ProgressContent: String;
   CurrentPct: Integer;
 begin
+  if IsStagedUpdate() then begin
+    if UpdateCancelled() or (not StagedUpdateAuthorized and not StagedOwnerStillRunning()) then begin
+      CancelStagedInstall();
+      exit;
+    end;
+  end;
   if IsBackgroundUpdate() then begin
     ProgressFilePath := GetUpdateProgressFilePath();
     if ProgressFilePath <> '' then begin
@@ -1546,7 +1664,25 @@ end;
 
 // called before the wizard checks for running application
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  StagePath: String;
 begin
+  if IsStagedUpdate() then begin
+    Result := '{#NameShort} staging requires the running application to match an existing, normally installed copy.';
+    if UpdateCancelled() or not StagedOwnerMatchesInstallation() or
+       not FileExists(ExpandConstant('{app}\unins000.exe')) or not FileExists(ExpandConstant('{app}\unins000.dat')) then exit;
+    // The helper would select the unrelated versioned branch if this exists.
+    if FileExists(ExpandConstant('{app}\new_{#ExeBasename}.exe')) then exit;
+    StagePath := ExpandConstant('{app}\_');
+    // Do not follow a redirected staging root or merge two attempts' payloads.
+    Result := 'Unable to clear the previous staged update.';
+    if IsStagingReparsePoint(StagePath) then exit;
+    if DirExists(StagePath) and not DelTree(StagePath, True, True, True) then exit;
+    if DirExists(StagePath) or FileExists(StagePath) then exit;
+    Result := '';
+    exit;
+  end;
+
   // 文件替换前清理占用者：后台更新只结束 detached dsh Host，手动安装才结束残留主程序。
   // 后台更新保留主客户端，否则安装完无法由客户端弹出「重启」提示。
   StopVsSarosRuntimeProcesses();
@@ -1594,6 +1730,10 @@ begin
     Result := False;
     exit;
   end;
+  if IsStagedUpdate() then begin
+    Result := StagedUpdateApplied and not UpdateCancelled();
+    exit;
+  end;
   if IsBackgroundUpdate() then
 #ifdef ProxyMutex
     Result := (not LockFileExists()) and AppWasRunning
@@ -1604,9 +1744,23 @@ begin
     Result := True;
 end;
 
+function ShouldRunLegacyAfterUpdate(): Boolean;
+begin
+  Result := IsNotStagedUpdate() and ShouldRunAfterUpdate();
+end;
+
+function ShouldRelaunchStagedUpdate(): Boolean;
+begin
+  Result := IsStagedUpdate() and ShouldRunAfterUpdate();
+end;
+
 #ifdef ProxyMutex
 function ShouldRunProxyAfterUpdate(): Boolean;
 begin
+  if IsStagedUpdate() then begin
+    Result := StagedUpdateApplied and ProxyWasRunning and not UpdateCancelled();
+    exit;
+  end;
   // Relaunch the proxy app after a background update if it was
   // running when the update started (detected via its mutex).
   if IsBackgroundUpdate() then
@@ -1717,7 +1871,7 @@ begin
   // Always create the base setup mutex to prevent multiple installers running.
   // During background updates, also create a -updating mutex that VS Code checks
   // to avoid launching while an update is in progress.
-  if IsBackgroundUpdate() then
+  if IsBackgroundUpdate() and not IsStagedUpdate() then
 #ifdef ProxyMutex
     Result := '{#AppMutex}setup,{#AppMutex}-updating,{#ProxyMutex}-updating'
 #else
@@ -1901,6 +2055,119 @@ begin
 end;
 #endif
 
+function IsStagedUpdateAuthorized(): Boolean;
+begin
+  Result := IsStagedUpdate() and StagedUpdateAuthorized and not UpdateCancelled();
+end;
+
+#ifdef AppxPackageName
+function ShouldCopyLegacyAppx(): Boolean;
+begin
+  Result := IsNotStagedUpdate() and ShouldUseWindows11ContextMenu();
+end;
+
+function ShouldCopyStagedAppx(): Boolean;
+begin
+  Result := IsStagedUpdate() and ShouldUseWindows11ContextMenu();
+end;
+
+function ShouldCopyCommittedAppx(): Boolean;
+begin
+  Result := IsStagedUpdateAuthorized() and ShouldUseWindows11ContextMenu();
+end;
+#endif
+
+procedure RequireStagedUpdateAuthorization();
+begin
+  if not StagedUpdateAuthorized or UpdateCancelled() then CancelStagedInstall();
+end;
+
+#ifdef AppxPackageName
+procedure RemoveAppxPackageForStagedUpdate();
+begin
+  RequireStagedUpdateAuthorization();
+  if not StagedCancelRequested then RemoveAppxPackage();
+end;
+#endif
+
+function PrepareStagedUpdater(): String;
+begin
+  Result := ExpandConstant('{tmp}\staged-updater\inno_updater.exe');
+  if not FileExists(Result) or not FileExists(ExpandConstant('{tmp}\staged-updater\vcruntime140.dll')) then
+    Result := '';
+end;
+
+procedure FinishStaging();
+begin
+  StagedUpdaterPath := PrepareStagedUpdater();
+  if StagedCancelRequested or (StagedUpdaterPath = '') then begin
+    CancelStagedInstall();
+    exit;
+  end;
+#ifdef ProxyMutex
+  ProxyWasRunning := CheckForMutexes('{#ProxyMutex}');
+#endif
+  if not PublishStagedUpdateReady() then begin
+    CancelStagedInstall();
+    exit;
+  end;
+  DeleteFile(GetUpdateProgressFilePath());
+  if not WaitForStagedUpdateCommit() then begin
+    Log('Staged update was not committed; discarding the staged copy.');
+    CancelStagedInstall();
+    exit;
+  end;
+  // Do this before Inno processes [Icons]/[Registry]/uninstall metadata.
+  if CheckForMutexes('{#AppMutex}') or
+#ifdef ProxyMutex
+     CheckForMutexes('{#ProxyMutex}') or
+#endif
+     UpdateCancelled() then begin
+    CancelStagedInstall();
+    exit;
+  end;
+  StopTunnelServiceIfNeeded();
+  if not WaitForUpdateArchiveUnlock() or not WaitForUpdateNativeResources() then begin
+    Log('Application files are still in use, could not be checked, or update was cancelled.');
+    CancelStagedInstall();
+    exit;
+  end;
+  StagedUpdateAuthorized := not UpdateCancelled();
+  if not StagedUpdateAuthorized then CancelStagedInstall();
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  // Inno catches ssPostInstall exceptions; report failed apply as nonzero.
+  if IsStagedUpdate() and not StagedUpdateApplied then Result := 1;
+end;
+
+procedure ApplyStagedUpdate();
+var
+  UpdateResultCode: Integer;
+begin
+  if not StagedUpdateAuthorized or UpdateCancelled() then exit;
+#ifdef AppxPackageName
+  if IsWindows10ContextMenuForced() then RemoveAppxPackage();
+#endif
+  if UpdateCancelled() then exit;
+  // Run the temp copy; the helper reserves live tools and must not lock itself
+  // or its C runtime while moving the flat payload.
+  Log('Invoking inno_updater for committed staged update');
+  if not Exec(StagedUpdaterPath, ExpandConstant('"{app}\{#ExeBasename}.exe" false "{cm:UpdatingVisualStudioCode}"' {#ifdef ProxyExeBasename} + ' "{#ProxyExeBasename}.exe"' {#endif}), '', SW_SHOW, ewWaitUntilTerminated, UpdateResultCode) then
+    RaiseException('Unable to start inno_updater: ' + IntToStr(UpdateResultCode));
+  if UpdateResultCode <> 0 then
+    RaiseException('inno_updater failed with exit code ' + IntToStr(UpdateResultCode));
+  StagedUpdateApplied := True;
+#ifdef AppxPackageName
+  if not UpdateCancelled() and ShouldUseWindows11ContextMenu() then begin
+    AddAppxPackage();
+    DeleteLegacyContextMenuRegistryKeys();
+  end;
+#endif
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   UpdateResultCode: Integer;
@@ -1908,6 +2175,9 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    if IsStagedUpdate() then begin
+      ApplyStagedUpdate();
+    end else begin
     LogContextMenuInstallState();
 
 #ifdef AppxPackageName
@@ -1990,6 +2260,8 @@ begin
         Log('inno_updater completed gc successfully');
       end;
     end;
+
+    end; // legacy and foreground installation
 
     if ShouldRestartTunnelService then
     begin

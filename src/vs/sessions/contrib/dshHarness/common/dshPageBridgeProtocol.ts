@@ -255,7 +255,9 @@ export interface IDshUpgradeAppState {
 	readonly remote?: string;
 	readonly action: 'upgrade' | 'uptodate' | 'downgrade' | 'unknown';
 	/** 进行中的步骤（有值时面板显示进度文案 / 按钮转圈）。 */
-	readonly busy?: 'checking' | 'downloading' | 'installing';
+	readonly busy?: 'checking' | 'downloading' | 'verifying' | 'installing' | 'restarting';
+	/** True only after staging is confirmed; absent in legacy Ready snapshots. */
+	readonly restartReady?: boolean;
 	/** App update has paused the local Session service; model changes cannot be submitted. */
 	readonly sessionServicePaused?: boolean;
 	readonly error?: string;
@@ -335,7 +337,7 @@ export function validateUpgradeState(value: unknown): IDshUpgradeState | undefin
 		return undefined;
 	}
 	const action = app.action === 'upgrade' || app.action === 'uptodate' || app.action === 'downgrade' ? app.action : 'unknown';
-	const busy = app.busy === 'checking' || app.busy === 'downloading' || app.busy === 'installing' ? app.busy : undefined;
+	const busy = app.busy === 'checking' || app.busy === 'downloading' || app.busy === 'verifying' || app.busy === 'installing' || app.busy === 'restarting' ? app.busy : undefined;
 	// ★ 2026-11-05：下面是复刻 dsh-desktop 后新增的字段。这里是**信任边界**：页面会把
 	//   `dataset.vssarosUpgrade` 当可信数据解析，逐字段白名单重建才能挡住脏值/超长文本。
 	//   ⚠ 新增字段时**必须同步在这里放行**，否则后端算了页面也永远拿不到（静默丢失）。
@@ -390,6 +392,7 @@ export function validateUpgradeState(value: unknown): IDshUpgradeState | undefin
 			current: app.current, action,
 			...(typeof app.remote === 'string' ? { remote: app.remote } : {}),
 			...(busy ? { busy } : {}),
+			...(app.restartReady === undefined ? {} : { restartReady: app.restartReady === true && phase === 'downloaded' && app.busy === undefined }),
 			...(typeof app.sessionServicePaused === 'boolean' ? { sessionServicePaused: app.sessionServicePaused } : {}),
 			...(typeof app.error === 'string' ? { error: app.error } : {}),
 			...(phase ? { phase } : {}),

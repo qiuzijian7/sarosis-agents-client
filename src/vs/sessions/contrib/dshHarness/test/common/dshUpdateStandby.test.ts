@@ -6,14 +6,18 @@ import assert from 'assert';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { State } from '../../../../../platform/update/common/update.js';
 import { IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../../common/dshDesktopUpdate.js';
 import { DshPageCommand, IDshUpgradeState, validatePageCommand } from '../../common/dshPageBridgeProtocol.js';
 import { DSH_UPDATE_STANDBY_ACTION, isUpdateStandbyAction, updateStandbyHtml, updateStandbyUrl } from '../../common/dshUpdateStandby.js';
+import { shouldReloadHostUnavailableView } from '../../common/dshViewHostUnavailable.js';
+import { prepareDshHostForUpdate } from '../../common/dshUpdatePreparation.js';
 import { DshDesktopUpdateController } from '../../electron-main/dshDesktopUpdateController.js';
 
 const VIEW = 'src/vs/sessions/contrib/dshHarness/electron-main/dshViewHost.ts';
+const CHANNEL = 'src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts';
 const source = readFileSync(VIEW, 'utf8');
 const snapshot = (phase: IDesktopUpdateSnapshot['presentation']['phase'], restartReady = false): IDesktopUpdateSnapshot => ({ seq: 1, presentation: { phase, version: '2.2.26295' }, restartReady, app: { current: '2.2.26294', action: 'upgrade' } });
 
@@ -30,6 +34,20 @@ function methods(file: string, names: readonly string[]): string {
 	visit(ast);
 	for (const name of names) { assert.ok(found.has(name), `Missing actual method: ${name}`); }
 	return names.map(name => found.get(name)).join('\n');
+}
+
+function registrationArguments(call: string): string[] {
+	const ast = ts.createSourceFile(CHANNEL, readFileSync(CHANNEL, 'utf8'), ts.ScriptTarget.Latest, true);
+	let args: string[] | undefined;
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && node.expression.getText(ast) === call) {
+			args = node.arguments.map(argument => argument.getText(ast));
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(ast);
+	assert.ok(args, 'Missing actual registration: ' + call);
+	return args;
 }
 
 function mainFrameHandler(): string {
@@ -93,19 +111,19 @@ function fixture() {
 	let reloads = 0;
 	const sends: Array<[string, unknown]> = [];
 	const upgrades: string[] = [];
-	const names = ['beginAppUpdate', 'appUpdatePreparationFailed', 'pushDesktopUpdate', 'pushUpgrade', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot', '_isTrustedPageSender'];
+	const names = ['beginAppUpdate', 'cancelAppUpdate', 'pushDesktopUpdate', 'pushUpgrade', 'setConnection', '_showHostUnavailable', '_checkPageAlive', '_pageOrigin', '_pushAppUpdateToSlot', '_isTrustedPageSender'];
 	const code = ts.transpileModule(`class Host { ${methods(VIEW, names)} } globalThis.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 	interface Slot { id: string; visible: boolean; view: { webContents: object }; blankChecks?: number; updateStandbyUrl?: string }
 	interface Host {
 		_views: Map<string, Slot>; _connection: object | undefined; _lastHostOrigin?: string; _appUpdateSuspended: boolean; _desktopUpdate?: IDesktopUpdateSnapshot;
-		beginAppUpdate(): void; appUpdatePreparationFailed(): void; pushDesktopUpdate(value: IDesktopUpdateSnapshot): void;
+		beginAppUpdate(): void; cancelAppUpdate(): void; pushDesktopUpdate(value: IDesktopUpdateSnapshot): void;
 		setConnection(value: object | undefined): void; _checkPageAlive(slot: Slot): Promise<void>;
 		_isTrustedPageSender(event: { senderFrame?: { parent: object | null; origin: string } }): boolean;
 		pushUpgrade(viewId: string, value: IDshUpgradeState): void;
 	}
 	const context = {
 		Host: undefined as unknown as { new(): Host },
-		updateStandbyUrl, isUpdateStandbyAction, sameAuthConnection: (a: object, b: object) => a === b,
+		updateStandbyUrl, isUpdateStandbyAction, shouldReloadHostUnavailableView, sameAuthConnection: (a: object, b: object) => a === b,
 		DSH_DESKTOP_UPDATE_IPC: 'vssaros:dsh:desktop-update',
 		DSH_PAGE_IPC_UPGRADE: 'vssaros:dsh:upgrade', mergeDesktopUpdateReplica,
 		resetViewLoadRetry: () => ({}), setInterval: () => 1, clearInterval() {}, AUTH_REFRESH_INTERVAL_MS: 100,
@@ -126,7 +144,7 @@ function fixture() {
 }
 
 suite('更新在后台安装，不遮挡页面 UI', () => {
-	test('实际页面IPC在Host停止后仍把明确的重启点击交给更新控制器', async () => {
+	test('实际页面 IPC：普通打开和推进不重启，只有显式重启按钮授权', async () => {
 		const f = pageCommandFixture();
 		const emitter = new Emitter<State>();
 		const calls: string[] = [];
@@ -137,13 +155,21 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 		};
 		const controller = new DshDesktopUpdateController(service, () => {});
 		try {
-			f.host._pageCommandHandler = async command => {
-				if (command.method === 'desktopUpdateOpen') { await controller.confirmUpdate(); return { handled: true }; }
-				return { handled: false };
-			};
-			assert.deepStrictEqual(calls, [], 'Ready不会自己重启');
+			const [handler] = registrationArguments('this._views.setPageCommandHandler');
+			const code = ts.transpileModule('globalThis.handler = function () { return ' + handler + '; };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+			const createHandler = vm.runInNewContext(code + '\nhandler') as (this: { _desktopUpdates: typeof controller }) => NonNullable<PageHost['_pageCommandHandler']>;
+			f.host._pageCommandHandler = createHandler.call({ _desktopUpdates: controller });
+			const rendererFallback = vm.runInNewContext(
+				ts.transpileModule('class Channel { ' + methods(CHANNEL, ['_call']) + ' }', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nChannel.prototype._call',
+				{ DshHarnessChannelCommand: { DesktopUpdateOpen: 'desktopUpdateOpen' } },
+			) as (this: { _desktopUpdates: typeof controller }, name: string, arg?: { confirm?: boolean; restart?: boolean }) => Promise<unknown>;
 			await f.invoke(f.event, { method: 'desktopUpdateOpen' });
-			assert.deepStrictEqual({ calls, events: f.events }, { calls: ['restart'], events: [] });
+			await f.invoke(f.event, { method: 'upgradeApp' });
+			await rendererFallback.call({ _desktopUpdates: controller }, 'desktopUpdateOpen', { confirm: true });
+			assert.deepStrictEqual(calls, [], '打开或推进不能授权 Ready 更新重启');
+			await f.invoke(f.event, { method: 'appUpdateInstall' });
+			await rendererFallback.call({ _desktopUpdates: controller }, 'desktopUpdateOpen', { restart: true });
+			assert.deepStrictEqual({ calls, events: f.events }, { calls: ['restart', 'restart'], events: [] });
 		} finally { controller.dispose(); emitter.dispose(); }
 	});
 
@@ -196,19 +222,18 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 		assert.strictEqual(f.events.length, 1, '运行中的普通页面命令继续转交');
 	});
 
-	test('停止Host前就下发模型操作暂停，Ready继续暂停，真实恢复连接后清除', () => {
+	test('停止 Host 前暂停模型操作；快照或相同连接刷新不能结束准备，取消后原地恢复', () => {
 		const f = fixture();
 		const paused = () => f.sends.filter(([channel]) => channel === 'vssaros:dsh:upgrade').map(([, value]) => (value as { app: { sessionServicePaused?: boolean } }).app.sessionServicePaused);
 		f.host.pushDesktopUpdate(snapshot('installing'));
 		f.host.beginAppUpdate();
 		assert.deepStrictEqual(paused(), [false, true]);
-		f.host.setConnection(undefined);
-		f.host.pushDesktopUpdate(snapshot('ready', true));
-		assert.strictEqual(paused().at(-1), true);
-		f.host.setConnection({ origin: 'http://127.0.0.1:12334' });
-		(f.slot.view.webContents as { mainFrame: { origin: string } }).mainFrame.origin = 'http://127.0.0.1:12334';
-		f.host.pushDesktopUpdate(snapshot('ready', true));
+		f.host.setConnection(f.host._connection);
+		f.host.pushDesktopUpdate(snapshot('idle'));
+		assert.strictEqual(paused().at(-1), true, '相位或相同连接刷新不是事务结果');
+		f.host.cancelAppUpdate();
 		assert.strictEqual(paused().at(-1), false);
+		assert.strictEqual(f.counts().reloads, 0, '健康页面应就地恢复');
 	});
 
 	test('Host停止、更新Ready但未点击任何按钮都保留原页面，状态只推给页内通知卡片', async () => {
@@ -239,20 +264,16 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 		assert.strictEqual(f.host._isTrustedPageSender(trusted), false, '恢复新Host后旧页面不再可信');
 	});
 
-	test('安装准备失败/取消也只推错误状态；真实新连接才恢复Host页面', async () => {
+	test('断线时取消待机即撤销旧 origin 特例；新连接走正常回连', () => {
 		const f = fixture();
 		f.host.pushDesktopUpdate(snapshot('installing'));
 		f.host.beginAppUpdate();
 		f.host.setConnection(undefined);
-		f.host.appUpdatePreparationFailed();
-		assert.strictEqual(f.counts().loads, 0);
-		assert.strictEqual(f.url(), 'http://127.0.0.1:12333/');
-		assert.ok(f.sends.some(([, value]) => (value as { phase?: string }).phase === 'error'));
-		assert.strictEqual(f.host._desktopUpdate?.app.error, '会话服务未能安全停止，安装已中止');
-		f.host.pushDesktopUpdate(snapshot('idle'));
-		assert.ok(f.sends.some(([, value]) => (value as { phase?: string }).phase === 'idle'));
-		f.host.setConnection({ origin: 'http://127.0.0.1:12334' });
+		f.host.cancelAppUpdate();
 		assert.strictEqual(f.host._appUpdateSuspended, false);
+		assert.strictEqual(f.host._isTrustedPageSender({ senderFrame: { parent: null, origin: 'http://127.0.0.1:12333' } }), false);
+		assert.strictEqual(f.host._desktopUpdate?.presentation.phase, 'installing', '视图不自行制造失败快照');
+		f.host.setConnection({ origin: 'http://127.0.0.1:12334' });
 		assert.strictEqual(f.counts().reloads, 1);
 	});
 
@@ -313,10 +334,9 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 	});
 
 	test('真实接线先标记更新再停止Host，待机页动作仅打开原生确认，IPC信任边界不放宽', () => {
-		const channel = readFileSync('src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts', 'utf8');
-		assert.ok(channel.indexOf('this._views.beginAppUpdate();') < channel.indexOf('await this._supervisor.prepareForAppUpdate(token)'));
+		const prepare = methods(CHANNEL, ['_prepareForAppUpdate']);
+		assert.ok(prepare.indexOf('this._views.beginAppUpdate();') < prepare.indexOf('await this._supervisor.prepareForAppUpdate(token,'));
 		assert.match(source, /_appUpdateSuspended && !this\._connection/);
-		assert.match(source, /if \(!slot\.visible \|\| !this\._connection\)/);
 		assert.match(source, /isUpdateStandbyAction\(/);
 		assert.ok(!methods(VIEW, ['_showHostUnavailable']).includes('updateStandbyUrl('),
 			'后台安装路径不许再生成/加载全屏状态页 ✗');
@@ -330,16 +350,102 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 	});
 });
 
+suite('更新重启取消恢复', () => {
+	test('实际注册的 abort 等待准备收尾且一次恢复，包含停机后的迟到取消', async () => {
+		const args = registrationArguments('registerBeforeUpdateInstallHook');
+		assert.strictEqual(args.length, 2, 'actual registration must provide an abort callback');
+		const channel = {
+			_views: { beginAppUpdate() { calls.push('suspend'); }, cancelAppUpdate() { calls.push('resume view'); } },
+			_supervisor: {
+				async prepareForAppUpdate(_token: CancellationToken, stopped: (restore: () => Promise<void>) => void) {
+					await exited;
+					stopped(async () => { calls.push('restore Host'); });
+					throw new Error('stop-failed: cancelled after exit');
+				},
+				resumeAfterAppUpdate() { calls.push('resume supervisor'); },
+			},
+		};
+		const calls: string[] = [];
+		let signalExit!: () => void;
+		const exited = new Promise<void>(resolve => { signalExit = resolve; });
+		const js = ts.transpileModule('const helpers = class { ' + methods(CHANNEL, ['_prepareForAppUpdate', '_abortAppUpdate']) + ' }; globalThis.createHooks = function () { Object.setPrototypeOf(this, helpers.prototype); return [' + args.join(',') + ']; };',
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+		const createHooks = vm.runInNewContext(js + '\ncreateHooks') as (this: typeof channel) => [(token: CancellationToken) => Promise<void>, () => Promise<void>];
+		const [prepare, abort] = createHooks.call(channel);
+		const failed = assert.rejects(prepare(CancellationToken.None), /cancelled after exit/);
+		const recovery = abort();
+		await Promise.resolve();
+		assert.deepStrictEqual(calls, ['suspend']);
+		signalExit();
+		await Promise.all([failed, recovery, abort()]);
+		await abort();
+		assert.deepStrictEqual(calls, ['suspend', 'resume supervisor', 'resume view', 'restore Host']);
+	});
+
+	test('仅恢复本次实际安全停掉的 Host，沿用原启动选项且不覆盖后续代次', async () => {
+		const file = 'src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts';
+		const code = ts.transpileModule('class Host { ' + methods(file, ['prepareForAppUpdate', 'releaseHost', '_releaseHost', 'resumeAfterAppUpdate']) + ' } globalThis.Host = Host;',
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+		for (const mode of ['owned', 'cancel-after-stop', 'shared', 'still-alive', 'empty', 'different-generation', 'unknown-pid', 'vanished'] as const) {
+			interface Host {
+				_generation: number; _status: { state: string; pid?: number };
+				prepareForAppUpdate(token: CancellationToken, stopped: (restore: () => Promise<unknown>) => void): Promise<void>;
+				resumeAfterAppUpdate(): void;
+			}
+			let alive = mode !== 'empty';
+			let stops = 0;
+			const originalOptions = { profile: 'original', workspaceRoot: 'C:/original', keepAlive: true };
+			const starts: object[] = [];
+			const cts = new CancellationTokenSource();
+			const context = { Host: undefined as unknown as { new(): Host }, prepareDshHostForUpdate, pidAlive: (pid: number) => pid === 123 && alive,
+				existsSync: () => false, join: () => '', DSH_PLUGIN_PATCH_LOCK: '', localize: (_key: string, message: string) => message };
+			vm.runInNewContext(code, context);
+			const host = new context.Host();
+			const pid = mode === 'unknown-pid' ? undefined : 123;
+			Object.assign(host, { _generation: 1, _child: alive ? { pid } : undefined, _requestedOptions: originalOptions,
+				_status: alive ? { state: 'running', pid } : { state: 'stopped' }, _runDisposables: { clear() {} },
+				_connection: alive ? { origin: 'http://127.0.0.1:12333' } : undefined, bridge: {},
+				profileDirectory: () => '', _appendLog() {}, _mayStopHostForUpdate: () => mode !== 'shared',
+				_setStatus(value: Host['_status']) { host._status = value; },
+				async _getActivityForUpdate() { if (mode === 'vanished') { alive = false; } return { live: 0, sessions: [] }; },
+				async _killChild() { stops++; if (mode !== 'still-alive') { alive = false; } if (mode === 'cancel-after-stop') { cts.cancel(); } },
+				async start(opts: object) { starts.push(opts); return { state: 'running' }; },
+			});
+			let restore: (() => Promise<unknown>) | undefined;
+			const preparation = host.prepareForAppUpdate(cts.token, callback => restore = callback);
+			if (mode === 'shared' || mode === 'cancel-after-stop' || mode === 'still-alive' || mode === 'unknown-pid' || mode === 'vanished') {
+				await assert.rejects(preparation, /stop-failed/, mode);
+			} else {
+				await preparation;
+			}
+			host.resumeAfterAppUpdate();
+			if (mode === 'owned' || mode === 'cancel-after-stop' || mode === 'different-generation') {
+				assert.ok(restore, mode);
+				if (mode === 'different-generation') { host._generation++; }
+				await restore();
+				assert.strictEqual(starts[0], mode === 'different-generation' ? undefined : originalOptions, mode);
+			} else {
+				assert.strictEqual(restore, undefined, mode);
+				assert.strictEqual(stops, mode === 'still-alive' ? 1 : 0, mode);
+				if (mode === 'still-alive') { assert.strictEqual(host._status.state, 'running'); }
+			}
+			cts.dispose();
+		}
+	});
+});
+
 suite('更新准备真实状态转换', () => {
 	test('停止Host之前已经发布Updating，准备失败发布错误且不启动安装器', async () => {
 		const file = 'src/vs/platform/update/electron-main/updateService.win32.ts';
 		const code = ts.transpileModule(`class Installer { ${methods(file, ['doApplyUpdate'])} } globalThis.Installer = Installer;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 		interface Installer { state: { type: string; update?: object; explicit?: boolean; error?: string }; availableUpdate?: object; preparingInstall: boolean; doApplyUpdate(): Promise<void> }
+		let aborted = 0;
 		const context = {
 			Installer: undefined as unknown as { new(): Installer },
 			StateType: { Downloaded: 'downloaded', Updating: 'updating' },
 			State: { Updating: (update: object, explicit: boolean) => ({ type: 'updating', update, explicit }), Downloaded: (update: object, explicit: boolean) => ({ type: 'downloaded', update, explicit }) },
 			getUpdateType: () => 'setup', runBeforeUpdateInstallHooks: async () => { assert.strictEqual(installer.state.type, 'updating'); throw new Error('stop-failed: interrupted'); },
+			runAfterUpdateInstallAbortHooks: async () => { aborted++; },
 			spawn() { assert.fail('Must not start installer on veto'); },
 		};
 		vm.runInNewContext(code, context);
@@ -349,11 +455,12 @@ suite('更新准备真实状态转换', () => {
 		assert.strictEqual(installer.state.type, 'downloaded');
 		assert.deepStrictEqual(installer.availableUpdate, { packagePath: 'unused' });
 		assert.strictEqual(installer.preparingInstall, false);
+		assert.strictEqual(aborted, 1, '旧安装准备失败时也必须回滚');
 	});
 
 	test('计划释放Host在kill前标为stopping，不触发意外退出日志清理', () => {
 		const supervisor = readFileSync('src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts', 'utf8');
-		const start = supervisor.indexOf('public async releaseHost()');
+		const start = supervisor.indexOf('private async _releaseHost(');
 		const end = supervisor.indexOf('private async _ensurePlugin', start);
 		const release = supervisor.slice(start, end);
 		assert.ok(release.indexOf("state: 'stopping'") < release.indexOf('await this._killChild()'));

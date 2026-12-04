@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
+import { randomUUID } from 'crypto';
 import { app } from 'electron';
-import { existsSync, unlinkSync } from 'fs';
+import { existsSync, unlinkSync, writeFileSync } from 'fs';
 import { mkdir, open, readFile, stat, unlink } from 'fs/promises';
 import { release, tmpdir } from 'os';
+import { promisify } from 'util';
+import { localize } from '../../../nls.js';
 import { Delayer, ProcessTimeRunOnceScheduler, timeout } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
@@ -33,15 +36,46 @@ import { IProductService } from '../../product/common/productService.js';
 import { asJson, IRequestService } from '../../request/common/request.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { AvailableForDownload, DisablementReason, IUpdate, isNewerProductVersion, State, StateType, UpdateType } from '../common/update.js';
+import { AvailableForDownload, DisablementReason, IUpdate, isNewerProductVersion, Ready, State, StateType, UpdateType } from '../common/update.js';
 // ★ 2026-11-23：Setup 包断点续传（判据在 common，任何不确定都回退全量下载）
 import { acceptResumeResponse, decideResume, shouldKeepPartialFile, validateResumeMeta } from '../common/updateResume.js';
 import { AbstractUpdateService, createUpdateURL, getUpdateRequestHeaders, IUpdateURLOptions, UpdateErrorClassification } from './abstractUpdateService.js';
-// ★ 2026-10-31：spawn 安装包之前先跑一次"释放占用者"（见 updateInstallHooks.ts 的头注释）
-import { runBeforeUpdateInstallHooks } from './updateInstallHooks.js';
+import { runAfterUpdateInstallAbortHooks, runBeforeUpdateInstallHooks } from './updateInstallHooks.js';
+
+const execFileAsync = promisify(execFile);
+const STAGED_SETUP_CAPABILITY = 'VsSaros-Staged-Update-v1';
+
+interface IStagedUpdate {
+	readonly basePath: string;
+	readonly readyPath: string;
+	readonly commitPath: string;
+	installerExited: boolean;
+}
+
+function isPackageCacheFile(name: string): boolean {
+	// A sibling installer may still own an independent stage transaction in this cache.
+	return /^CodeSetup-.+\.exe(?:\.tmp(?:\.meta)?)?$/i.test(name);
+}
+
+/** Read the executable metadata without running the downloaded installer. */
+async function supportsStagedSetup(packagePath: string): Promise<boolean> {
+	const systemRoot = process.env.SystemRoot;
+	if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
+		return false;
+	}
+	const powershell = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+	const { stdout } = await execFileAsync(powershell, [
+		'-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+		'[System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:VSSAROS_SETUP_PROBE).FileDescription'
+	], {
+		env: { ...process.env, VSSAROS_SETUP_PROBE: packagePath }, windowsHide: true, timeout: 10_000, maxBuffer: 16_384
+	});
+	return stdout.trim().endsWith(' (' + STAGED_SETUP_CAPABILITY + ')');
+}
 
 interface IAvailableUpdate {
 	packagePath: string;
+	stage?: IStagedUpdate;
 	updateFilePath?: string;
 	/** File path used to signal the Inno Setup installer to cancel */
 	cancelFilePath?: string;
@@ -67,6 +101,10 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 	private preparingInstall = false;
 	private preparedRawUpdate: IAvailableUpdate | undefined;
 
+	private get usesStagedSetup(): boolean {
+		return this.productService.quality === 'saros' && this.productService.target === 'user' && !this.productService.win32VersionedUpdate;
+	}
+
 	@memoize
 	get cachePath(): Promise<string> {
 		const result = path.join(tmpdir(), `vscode-${this.productService.quality}-${this.productService.target}-${process.arch}`);
@@ -86,7 +124,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		@IApplicationStorageMainService applicationStorageMainService: IApplicationStorageMainService,
 		@IMeteredConnectionService meteredConnectionService: IMeteredConnectionService,
 	) {
-		super(lifecycleMainService, configurationService, environmentMainService, requestService, logService, productService, telemetryService, applicationStorageMainService, meteredConnectionService, true);
+		super(lifecycleMainService, configurationService, environmentMainService, requestService, logService, productService, telemetryService, applicationStorageMainService, meteredConnectionService, !(!productService.win32VersionedUpdate && productService.quality === 'saros' && productService.target === 'user'));
 
 		lifecycleMainService.setRelaunchHandler(this);
 	}
@@ -96,7 +134,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			return false; // we cannot apply an update and restart with different args
 		}
 
-		if (this.state.type !== StateType.Ready || !this.availableUpdate
+		if (this.state.type !== StateType.Ready || !this.availableUpdate || this.availableUpdate.stage
 			|| !this.availableUpdate.updateFilePath && this.preparedRawUpdate !== this.availableUpdate) {
 			return false;
 		}
@@ -108,7 +146,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 	}
 
 	protected override async initialize(): Promise<void> {
-		if (this.productService.win32VersionedUpdate) {
+		if (this.productService.win32VersionedUpdate || this.usesStagedSetup) {
 			const cachePath = await this.cachePath;
 			app.setPath('appUpdate', cachePath);
 			await this.unlink(path.join(cachePath, 'session-ending.flag'));
@@ -411,7 +449,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 					progressDelayer.dispose();
 				}
 
-				if (update.sha256hash) {
+				if (update.sha256hash && !this.usesStagedSetup) {
 					this.setState({ ...State.Downloading(update, explicit, this._overwrite), verifying: true });
 					try {
 						await checksum(downloadPath, update.sha256hash);
@@ -457,8 +495,8 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		// ★ 2026-11-23：当前版本的 .exe.tmp / .tmp.meta 必须留下，否则断点续传永远拿不到半成品。
 		//   其它版本的残留照旧清理 ⇒ 缓存不会无限增长。
 		const filter = exceptVersion
-			? (one: string) => !shouldKeepPartialFile(one, this.productService.quality ?? '', exceptVersion)
-			: () => true;
+			? (one: string) => isPackageCacheFile(one) && !shouldKeepPartialFile(one, this.productService.quality ?? '', exceptVersion)
+			: isPackageCacheFile;
 
 		const cachePath = await this.cachePath;
 		const versions = await pfs.Promises.readdir(cachePath);
@@ -478,13 +516,39 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 
 		if (this.preparingInstall) { return; }
 		this.preparingInstall = true;
+		const staged = this.usesStagedSetup;
 		const availableUpdate = this.availableUpdate;
 		const update = this.state.update;
 		const explicit = this.state.explicit;
-		this.setState(State.Updating(update, explicit));
+		this.setState(staged ? { ...State.Downloading(update, explicit, this._overwrite), verifying: true } : State.Updating(update, explicit));
 		try {
-			await runBeforeUpdateInstallHooks(this.logService);
+			if (!staged) {
+				await runBeforeUpdateInstallHooks(this.logService);
+			} else {
+				const expectedHash = update.sha256hash?.toLowerCase();
+				if (!expectedHash || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+					throw new Error(localize('stagedUpdateMissingChecksum', "缺少安装包校验信息，请手动下载安装包。"));
+				}
+				try {
+					await checksum(availableUpdate.packagePath, expectedHash);
+				} catch (error) {
+					await this.unlink(availableUpdate.packagePath);
+					throw error;
+				}
+				if (!await supportsStagedSetup(availableUpdate.packagePath)) {
+					throw new Error(localize('stagedUpdateUnsupportedInstaller', "该安装包不支持后台安装，请手动下载安装包。"));
+				}
+				const basePath = path.join(await this.cachePath, 'stage-' + randomUUID());
+				availableUpdate.stage = { basePath, readyPath: basePath + '.ready', commitPath: basePath + '.commit', installerExited: false };
+				this.setState(State.Updating(update, explicit));
+			}
 		} catch (error) {
+			if (staged) {
+				this.availableUpdate = undefined;
+				this.setState(State.Idle(getUpdateType(), error instanceof Error ? error.message : String(error)));
+				return;
+			}
+			await runAfterUpdateInstallAbortHooks(this.logService);
 			if (this.availableUpdate === availableUpdate && (this.state as State).type === StateType.Updating) {
 				this.setState(State.Downloaded(update, explicit, this._overwrite));
 			}
@@ -494,53 +558,62 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		}
 		if (this.availableUpdate !== availableUpdate || (this.state as State).type !== StateType.Updating) { return; }
 
-		const cachePath = await this.cachePath;
-		const sessionEndFlagPath = path.join(cachePath, 'session-ending.flag');
-		const cancelFilePath = path.join(cachePath, `cancel.flag`);
-		await this.unlink(cancelFilePath);
+		const stage = availableUpdate.stage;
+		let child: ChildProcess;
+		let progressFilePath: string;
+		try {
+			const cachePath = await this.cachePath;
+			const sessionEndFlagPath = path.join(cachePath, 'session-ending.flag');
+			const cancelFilePath = stage ? stage.basePath + '.cancel' : path.join(cachePath, 'cancel.flag');
+			await this.unlink(cancelFilePath);
 
-		const progressFilePath = path.join(cachePath, `update-progress`);
-		await this.unlink(progressFilePath);
+			progressFilePath = stage ? stage.basePath + '.progress' : path.join(cachePath, 'update-progress');
+			await this.unlink(progressFilePath);
 
-		this.availableUpdate.updateFilePath = path.join(cachePath, `CodeSetup-${this.productService.quality}-${update.version}.flag`);
-		this.availableUpdate.cancelFilePath = cancelFilePath;
+			this.availableUpdate.updateFilePath = stage ? stage.basePath + '.update' : path.join(cachePath, `CodeSetup-${this.productService.quality}-${update.version}.flag`);
+			this.availableUpdate.cancelFilePath = cancelFilePath;
 
-		await pfs.Promises.writeFile(this.availableUpdate.updateFilePath, 'flag');
+			await pfs.Promises.writeFile(this.availableUpdate.updateFilePath, 'flag');
 
-		const child = spawn(this.availableUpdate.packagePath,
-			[
-				'/verysilent',
-				'/log',
-				`/update="${this.availableUpdate.updateFilePath}"`,
-				`/updatepid=${process.pid}`,
-				`/progress="${progressFilePath}"`,
-				`/sessionend="${sessionEndFlagPath}"`,
-				`/cancel="${cancelFilePath}"`,
-				'/nocloseapplications',
-				'/mergetasks=runcode,!desktopicon,!quicklaunchicon'
-			],
-			{
-				detached: true,
-				stdio: ['ignore', 'ignore', 'ignore'],
-				windowsVerbatimArguments: true,
-				env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' }
-			}
-		);
-
+			child = spawn(this.availableUpdate.packagePath,
+				[
+					'/verysilent',
+					...(stage ? ['/suppressmsgboxes', '/norestart', `/stageupdate="${stage.basePath}"`] : []),
+					'/log',
+					`/update="${this.availableUpdate.updateFilePath}"`,
+					`/updatepid=${process.pid}`,
+					`/progress="${progressFilePath}"`,
+					`/sessionend="${sessionEndFlagPath}"`,
+					`/cancel="${cancelFilePath}"`,
+					'/nocloseapplications',
+					'/mergetasks=runcode,!desktopicon,!quicklaunchicon'
+				],
+				{
+					detached: true,
+					stdio: ['ignore', 'ignore', 'ignore'],
+					windowsVerbatimArguments: true,
+					env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' }
+				}
+			);
+		} catch (error) {
+			await this.failInstall(availableUpdate, error instanceof Error ? error.message : String(error));
+			return;
+		}
 		// Track the process so we can cancel it if needed
 		this.availableUpdate.updateProcess = child;
 
 		child.once('error', error => {
 			if (this.availableUpdate !== availableUpdate) { return; }
-			this.availableUpdate = undefined;
 			this.logService.error('update#installer failed to start', error);
-			this.setState(State.Idle(getUpdateType(), `install: ${error.message}`));
+			void this.failInstall(availableUpdate, error.message);
 		});
 		child.once('exit', (code, signal) => {
+			if (stage) {
+				stage.installerExited = true;
+			}
 			if (this.availableUpdate !== availableUpdate || this.state.type === StateType.Restarting) { return; }
-			this.availableUpdate = undefined;
-			const failed = code !== 0 || signal !== null || (this.state as State).type === StateType.Updating;
-			this.setState(State.Idle(getUpdateType(), failed ? `install: installer exited before completion (code ${code}, signal ${signal ?? 'none'})` : undefined));
+			const failed = !!stage || code !== 0 || signal !== null || (this.state as State).type === StateType.Updating;
+			void this.failInstall(availableUpdate, failed ? `installer exited before completion (code ${code}, signal ${signal ?? 'none'})` : undefined);
 		});
 
 		// The InnoSetup installer creates the -ready mutex using the host app's
@@ -554,7 +627,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			? this.productService.win32SetupMutexName ?? this.productService.win32MutexName
 			: this.productService.win32MutexName;
 		const readyMutexName = `${setupMutexName}-ready`;
-		const mutex = await import('@vscode/windows-mutex');
+		const mutex = stage ? undefined : await import('@vscode/windows-mutex');
 
 		this.updateCancellationTokenSource?.dispose(true);
 		const cts = this.updateCancellationTokenSource = new CancellationTokenSource();
@@ -563,14 +636,15 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		let sawProgress = false;
 		const poll = async () => {
 			while (this.state.type === StateType.Updating && !token.isCancellationRequested) {
-				if (mutex.isActive(readyMutexName)) {
-					this.setState(State.Ready(update, explicit, this._overwrite));
+				const ready = stage ? await readFile(stage.readyPath, 'utf8').catch(() => '') === 'ready' : mutex?.isActive(readyMutexName);
+				if (ready && !token.isCancellationRequested && this.availableUpdate === availableUpdate && !stage?.installerExited && this.state.type === StateType.Updating) {
+					this.setState(State.Ready(update, explicit, this._overwrite, !!stage));
 					return;
 				}
 
 				try {
 					const progressContent = await readFile(progressFilePath, 'utf8');
-					if (!token.isCancellationRequested) {
+					if (!token.isCancellationRequested && this.availableUpdate === availableUpdate) {
 						const [currentStr, maxStr] = progressContent.split(',');
 						const currentProgress = parseInt(currentStr, 10);
 						const maxProgress = parseInt(maxStr, 10);
@@ -585,7 +659,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 					// Inno 在 ssPostInstall 创建 -ready mutex 后立刻删掉进度文件：
 					// 万一 mutex 名字再次漂移，这个「进度文件消失」是不依赖名字的第二信号，
 					// 避免安装器写完 100% 后 UI 一直卡到一小时超时。
-					if (sawProgress && (error as NodeJS.ErrnoException).code === 'ENOENT' && this.state.type === StateType.Updating) {
+					if (!stage && sawProgress && (error as NodeJS.ErrnoException).code === 'ENOENT' && this.state.type === StateType.Updating) {
 						this.logService.warn('update#doApplyUpdate: progress file removed before -ready mutex was observed; treating installer as ready');
 						this.setState(State.Ready(update, explicit, this._overwrite));
 						return;
@@ -599,18 +673,33 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 
 		const cancelTimeout = new ProcessTimeRunOnceScheduler(() => {
 			this.logService.warn('update#doApplyUpdate: polling timed out waiting for update to be ready');
-			this.setState(State.Idle(getUpdateType(), 'Update did not complete within expected time'));
+			void this.failInstall(availableUpdate, localize('stagedUpdateTimeout', "安装未能在预期时间内完成，请重试。"), true);
 		}, 60 * 60 * 1000);
 
 		// Poll for progress and ready mutex for 1 hour.
 		cancelTimeout.schedule();
-		poll().finally(() => {
+		void poll().catch(error => this.failInstall(availableUpdate, String(error), true)).finally(() => {
 			cancelTimeout.dispose();
 			if (this.updateCancellationTokenSource === cts) {
 				this.updateCancellationTokenSource = undefined;
 			}
 			cts.dispose();
 		});
+	}
+
+	private async failInstall(attempt: IAvailableUpdate, message: string | undefined, cancel = false): Promise<void> {
+		if (this.availableUpdate !== attempt) {
+			return;
+		}
+		if (cancel) {
+			await this.cancelPendingUpdate();
+		} else {
+			this.availableUpdate = undefined;
+			if (!attempt.stage) {
+				await runAfterUpdateInstallAbortHooks(this.logService);
+			}
+		}
+		this.setState(State.Idle(getUpdateType(), message ? `install: ${message}` : undefined));
 	}
 
 	protected override async cancelPendingUpdate(): Promise<void> {
@@ -623,7 +712,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		this.updateCancellationTokenSource = undefined;
 
 		this.logService.trace('update#cancelPendingUpdate: cancelling pending update');
-		const { updateProcess, updateFilePath, cancelFilePath } = this.availableUpdate;
+		const { updateProcess, updateFilePath, cancelFilePath, stage } = this.availableUpdate;
 
 		if (updateProcess && updateProcess.exitCode === null) {
 			// Remove all listeners to prevent the exit handler from changing state
@@ -654,6 +743,11 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		// Clean up the cancel file
 		await this.unlink(cancelFilePath);
 
+		if (stage) {
+			await this.unlink(stage.readyPath);
+		} else {
+			await runAfterUpdateInstallAbortHooks(this.logService);
+		}
 		this.availableUpdate = undefined;
 	}
 
@@ -661,6 +755,10 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		if (this.preparingInstall) { return; }
 		this.preparingInstall = true;
 		try {
+			if (this.state.type === StateType.Ready && this.availableUpdate?.stage) {
+				await this.restartStagedUpdate(this.state, this.availableUpdate.stage);
+				return;
+			}
 			if (this.state.type === StateType.Ready && this.availableUpdate && !this.availableUpdate.updateFilePath) {
 				const update = this.availableUpdate;
 				await runBeforeUpdateInstallHooks(this.logService);
@@ -669,6 +767,74 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 			}
 			await super.quitAndInstall();
 		} finally { this.preparingInstall = false; }
+	}
+
+	private async armStagedUpdate(stage: IStagedUpdate): Promise<void> {
+		// Don't reuse the previous acknowledgement after a window veto. The installer
+		// removes it only once it has released the launch barrier.
+		const oldAckDeadline = Date.now() + 5_000;
+		while (!stage.installerExited && await pfs.Promises.exists(stage.basePath + '.armed')) {
+			if (Date.now() >= oldAckDeadline) {
+				throw new Error(localize('stagedUpdateRestartStillArmed', "上一次重启准备尚未清理，请稍后重试。"));
+			}
+			await timeout(100);
+		}
+		if (stage.installerExited || this.lifecycleMainService.quitRequested) {
+			throw new Error(localize('stagedUpdateRestartUnavailable', "无法准备更新重启，请重试。"));
+		}
+		await pfs.Promises.writeFile(stage.basePath + '.restart', 'restart');
+		const deadline = Date.now() + 5_000;
+		while (!stage.installerExited && !this.lifecycleMainService.quitRequested && Date.now() < deadline) {
+			if (await readFile(stage.basePath + '.armed', 'utf8').catch(() => '') === 'armed') {
+				return;
+			}
+			await timeout(100);
+		}
+		throw new Error(localize('stagedUpdateRestartNotArmed', "安装器未能准备重启，请重试。"));
+	}
+
+	private async restartStagedUpdate(ready: Ready, stage: IStagedUpdate): Promise<void> {
+		if (this.lifecycleMainService.quitRequested) {
+			return;
+		}
+		let exiting = false;
+		try {
+			await runBeforeUpdateInstallHooks(this.logService);
+			if (this.state !== ready || this.availableUpdate?.stage !== stage || this.lifecycleMainService.quitRequested) {
+				return;
+			}
+			await this.armStagedUpdate(stage);
+			if (this.state !== ready || this.availableUpdate?.stage !== stage || this.lifecycleMainService.quitRequested) {
+				return;
+			}
+			this.setState(State.Restarting(ready.update));
+			if (await this.lifecycleMainService.quit(true)) {
+				if (stage.installerExited && this.availableUpdate) {
+					await this.failInstall(this.availableUpdate, localize('stagedInstallerExited', "安装器已退出，请重新准备更新。"));
+				} else {
+					this.setState(ready);
+				}
+				return;
+			}
+			exiting = true;
+			try {
+				if (stage.installerExited || this.availableUpdate?.stage !== stage) {
+					throw new Error('Staged installer exited before restart could be committed');
+				}
+				writeFileSync(stage.commitPath, 'commit', { flag: 'wx' });
+			} catch (error) {
+				this.logService.error('update#restartStagedUpdate: failed to authorize replacement', error);
+				app.relaunch({ args: [...process.argv.slice(1), '--update-relaunch'] });
+			}
+		} finally {
+			if (!exiting) {
+				await this.unlink(stage.basePath + '.restart');
+				if (this.state.type === StateType.Restarting) {
+					this.setState(ready);
+				}
+				await runAfterUpdateInstallAbortHooks(this.logService);
+			}
+		}
 	}
 
 	protected override doQuitAndInstall(): void {

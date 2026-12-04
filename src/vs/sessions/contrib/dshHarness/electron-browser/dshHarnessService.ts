@@ -2274,8 +2274,8 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 	}
 
 	public async installAppUpdate(): Promise<void> {
-		// 卡片「重新启动并安装」的回退路径：同样不再经过 IDE 的确认弹窗。
-		await this._channel.call<void>(DshHarnessChannelCommand.DesktopUpdateOpen, { confirm: true });
+		// 卡片「重新启动并安装」的回退路径：明确授权重启，不与「更新」共用确认标志。
+		await this._channel.call<void>(DshHarnessChannelCommand.DesktopUpdateOpen, { restart: true });
 	}
 
 	/** 算一份全量升级状态（不联网；`app` 用最近一次的结论）。 */

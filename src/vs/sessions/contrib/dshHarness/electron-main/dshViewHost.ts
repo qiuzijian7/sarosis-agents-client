@@ -19,6 +19,7 @@ import { session as electronSession, shell, webContents, WebContentsView, Browse
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../base/common/network.js';
+import { localize } from '../../../../nls.js';
 import { IAuxiliaryWindowsMainService } from '../../../../platform/auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWindowsMainService } from '../../../../platform/windows/electron-main/windows.js';
@@ -740,17 +741,17 @@ export class DshViewHost extends Disposable {
 		}
 	}
 
-	appUpdatePreparationFailed(): void {
-		const failure: IDesktopUpdateSnapshot = {
-			seq: (this._desktopUpdate?.seq ?? 0) + 1,
-			presentation: { phase: 'error', failure: 'stop-failed' },
-			app: { ...(this._desktopUpdate?.app ?? { current: '', action: 'unknown' as const }), phase: 'error', error: '会话服务未能安全停止，安装已中止' },
-		};
-		this._desktopUpdate = failure;
-		if (this._connection) {
-			this._appUpdateSuspended = false;
-			for (const slot of this._views.values()) { this._pushAppUpdateToSlot(slot, failure); }
-		} else { for (const slot of this._views.values()) { this._showHostUnavailable(slot); } }
+	cancelAppUpdate(): void {
+		if (!this._appUpdateSuspended) { return; }
+		this._appUpdateSuspended = false;
+		for (const slot of this._views.values()) {
+			slot.updateStandbyUrl = undefined;
+			// A healthy connection resumes in place. If the Host was stopped, keep the current
+			// page until setConnection reloads it; the old origin is no longer trusted.
+			if (!this._pushAppUpdateToSlot(slot, this._desktopUpdate) && slot.lastUpgrade) {
+				this.pushUpgrade(slot.id, slot.lastUpgrade);
+			}
+		}
 	}
 
 	pushDesktopUpdate(snapshot: IDesktopUpdateSnapshot): void {
@@ -969,7 +970,6 @@ export class DshViewHost extends Disposable {
 		this._authRefreshed = false;
 		if (connection) {
 			this._lastHostOrigin = connection.origin;
-			this._appUpdateSuspended = false;
 			this._hostRestarting = false;
 			this._hostRestartError = undefined;
 			this._authTimer = setInterval(() => void this._refreshAuth(), AUTH_REFRESH_INTERVAL_MS);
@@ -1433,8 +1433,7 @@ export class DshViewHost extends Disposable {
 		}
 		const seq = ++this._upgradeSeq;
 		state = this._desktopUpdate ? mergeDesktopUpdateReplica(state, this._desktopUpdate, seq) : { ...state, at: Date.now(), seq };
-		state = { ...state, app: { ...state.app, sessionServicePaused: this._appUpdateSuspended,
-			...(this._desktopUpdate?.presentation.phase === 'installing' ? { busy: 'installing' as const } : {}) } };
+		state = { ...state, app: { ...state.app, sessionServicePaused: this._appUpdateSuspended } };
 		slot.lastUpgrade = state;
 		// 安装停机期间 `_connection` 为空，但页面仍是上一次 Host 的页面 ⇒ 通知卡片照样要收到状态。
 		if (!slot.view.webContents.isDestroyed() && slot.view.webContents.mainFrame.origin === this._pageOrigin()) {
@@ -2668,6 +2667,9 @@ export class DshViewHost extends Disposable {
 		wc.ipc.handle(DSH_PROMPT_IPC_CALL, async (event, id: string, body: string) => {
 			if (!this._isTrustedSender(event)) {
 				throw new Error('dsh prompt: untrusted sender');
+			}
+			if (this._appUpdateSuspended) {
+				throw new Error(localize('updateRestartBlocksNewPrompt', "应用正在准备重启，请稍后再发送消息。"));
 			}
 			try {
 				return await promptTransport.call(id, body);

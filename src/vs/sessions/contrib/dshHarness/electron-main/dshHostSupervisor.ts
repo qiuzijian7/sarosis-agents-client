@@ -3620,10 +3620,11 @@ export class DshHostSupervisor extends Disposable {
 		if (!this._appUpdatePreparing) { this._appUpdatePrepared = false; }
 	}
 
-	public async prepareForAppUpdate(token: CancellationToken): Promise<void> {
+	public async prepareForAppUpdate(token: CancellationToken, onHostStopped?: (restore: () => Promise<IDshHostStatus | undefined>) => void): Promise<void> {
 		if (this._appUpdatePrepared) { return; }
 		if (this._appUpdatePreparing || this._starting || this._stopping || this._pluginPatchRunning || this._pluginWrites || existsSync(join(this.profileDirectory(), DSH_PLUGIN_PATCH_LOCK))) { throw new Error('tasks-unavailable: Host 正在启动、停止或更新插件'); }
 		this._appUpdatePreparing = true;
+		const generation = this._generation;
 		const child = this._child;
 		try {
 			const lease = this._leaseStore?.read();
@@ -3632,7 +3633,30 @@ export class DshHostSupervisor extends Disposable {
 				hasHost: () => this._status.state === 'running' || !!hostPid && pidAlive(hostPid),
 				ownsHost: () => this._mayStopHostForUpdate(hostPid),
 				getActivity: () => this._getActivityForUpdate(token),
-				stopHost: () => this.releaseHost(),
+				stopHost: async () => {
+					// Revalidate the exact process after the two asynchronous activity checks.
+					if (!hostPid || generation !== this._generation || this._stopping || !this._mayStopHostForUpdate(hostPid)
+						|| !pidAlive(hostPid)) {
+						throw new Error('stop-failed: Host 已变化或无法确认独占，已阻止安装');
+					}
+					const options = this._requestedOptions;
+					if (!await this._releaseHost(hostPid)) {
+						throw new Error('stop-failed: 无法确认本次已停止 Host，已阻止安装');
+					}
+					// Report a proven exit before the helper's final cancellation check. A
+					// timeout or veto after this point still needs to be able to restore it.
+					if (options) {
+						onHostStopped?.(async () => {
+							if (generation !== this._generation || options !== this._requestedOptions
+								|| this._starting || this._stopping || this._status.state !== 'stopped' || pidAlive(hostPid)) {
+								return undefined;
+							}
+							const currentLease = this._leaseStore?.read();
+							if (currentLease && pidAlive(currentLease.pid)) { return undefined; }
+							return this.start(options);
+						});
+					}
+				},
 				hostStopped: () => !hostPid || !pidAlive(hostPid),
 			}, token);
 			this._appUpdatePrepared = true;
@@ -3673,17 +3697,24 @@ export class DshHostSupervisor extends Disposable {
 	}
 
 	public async releaseHost(): Promise<void> {
+		await this._releaseHost();
+	}
+
+	/** Return true only when this operation actually stopped a known Host. */
+	private async _releaseHost(expectedPid?: number): Promise<boolean> {
 		const child = this._child;
 		const candidate = !child && this._reused ? (this._status.pid ?? this._leaseStore?.read()?.pid) : undefined;
 		const adoptedPid = typeof candidate === 'number' && pidAlive(candidate) ? candidate : undefined;
-		if (!child && adoptedPid === undefined) {
-			return;
+		if ((!child && adoptedPid === undefined)
+			|| (expectedPid !== undefined && (child?.pid ?? adoptedPid) !== expectedPid)) {
+			return false;
 		}
 		if (adoptedPid !== undefined && !this._mayStopHostForUpdate(adoptedPid)) {
 			throw new Error(localize('updateHostShared', "stop-failed: Host 被其他实例共享，请关闭其他实例后重试"));
 		}
 		this._appendLog('releaseHost: 结束 dsh Host（释放 native 模块的文件锁，供升级安装替换文件）');
-		this._setStatus({ ...this._status, state: 'stopping', bridge: 'none' });
+		const previousStatus = this._status;
+		this._setStatus({ ...previousStatus, state: 'stopping', bridge: 'none' });
 		await this._killChild();
 		if (adoptedPid !== undefined) {
 			await this._killPidTree(adoptedPid);
@@ -3696,7 +3727,11 @@ export class DshHostSupervisor extends Disposable {
 		const adoptedStillAlive = adoptedPid !== undefined && pidAlive(adoptedPid);
 		if (childAlive || adoptedStillAlive) {
 			if (childAlive) { this._child = child; }
-			this._setStatus({ ...this._status, state: 'error', error: 'stop-failed: Host 未退出，已阻止安装' });
+			if (expectedPid !== undefined && previousStatus.state === 'running' && this._connection) {
+				this._setStatus(this.bridge ? previousStatus : { ...previousStatus, bridge: 'fallback' });
+			} else {
+				this._setStatus({ ...this._status, state: 'error', error: 'stop-failed: Host 未退出，已阻止安装' });
+			}
 			throw new Error('stop-failed: Host 未退出，已阻止安装');
 		}
 		this._runDisposables.clear();
@@ -3706,6 +3741,7 @@ export class DshHostSupervisor extends Disposable {
 		this._bridge = undefined;
 		this._reused = false;
 		this._setStatus({ ...this._status, state: 'stopped', bridge: 'none', pid: undefined });
+		return expectedPid !== undefined;
 	}
 
 	/** 结束不是本进程子进程的 Host（接管来的常驻进程没有 ChildProcess 句柄）。 */

@@ -17,6 +17,7 @@ import { app, BaseWindow, dialog, nativeTheme, net, type BrowserWindow } from 'e
 import product from '../../../../platform/product/common/product.js';
 import { existsSync, promises as fsp, readFileSync } from 'fs';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { dirname, join } from '../../../../base/common/path.js';
@@ -109,18 +110,25 @@ export interface IDshHarnessChannelOptions {
 	 * 「点关闭按钮 ⇒ 应用不退」正是因为那条路径只会干等一个永不发生的 `closed`。
 	 */
 	readonly requestQuit?: (willRestart: boolean) => Promise<boolean>;
+	readonly isQuitRequested?: () => boolean;
 	/**
 	 * 「检查更新」（2026-11-24）：desktop-only 壳不加载 workbench ⇒ caption 菜单没有
 	 * `IDshHarnessService.getUpgradeState`，只能让主进程代为触发应用更新检查。
 	 * 由 `app.ts` 注入原生更新控制器；反馈统一走 dsh 通知卡片，不弹 messagebox。
 	 */
 	readonly checkForUpdates?: () => Promise<void>;
-	readonly desktopUpdates?: Pick<DshDesktopUpdateController, 'snapshot' | 'onDidChange' | 'checkForUpdates' | 'confirmUpdate' | 'retry' | 'skip'>;
+	readonly desktopUpdates?: Pick<DshDesktopUpdateController, 'snapshot' | 'onDidChange' | 'checkForUpdates' | 'confirmUpdate' | 'restartUpdate' | 'retry' | 'skip'>;
 	/** Native update service feed; preserves the installed user/system/archive target. */
 	readonly getAppUpdateFeedUrl?: () => string | undefined;
 }
 
 // ★ 2026-11-09：`readBridgeInfo()`（读伴生插件 peer 范围做「运行时升级预检」）随版本发现下线。
+
+interface IAppUpdatePreparation {
+	readonly settled: Promise<void>;
+	restoreHost?: () => Promise<IDshHostStatus | undefined>;
+	aborting?: Promise<void>;
+}
 
 export class DshHarnessChannel<TContext> extends Disposable implements IServerChannel<TContext> {
 
@@ -193,12 +201,14 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 	 * 用途（2026-10-23 "各关各的"）：关窗拦截只看"还剩几个可见窗口"，但**真退出**时
 	 * 必须整体放行，否则关不掉应用 ✗。
 	 */
-	private _appQuitting = false;
+	private _nativeQuitRequested = false;
+	private readonly _isQuitRequested: () => boolean;
 	/** 注入的"请求应用退出"（`ILifecycleMainService.quit`；见 `IDshHarnessChannelOptions.requestQuit`）。 */
 	private readonly _requestQuit: ((willRestart: boolean) => Promise<boolean>) | undefined;
 	/** desktop-only caption 菜单的「检查更新」（见 `IDshHarnessChannelOptions.checkForUpdates`）。 */
 	private readonly _checkForUpdates: (() => Promise<void>) | undefined;
 	private readonly _desktopUpdates: IDshHarnessChannelOptions['desktopUpdates'];
+	private _appUpdatePreparation: IAppUpdatePreparation | undefined;
 	private readonly _getAppUpdateFeedUrl: (() => string | undefined) | undefined;
 	/** 「最后一个界面 ⇒ 退出」这件事**只武装一次**（见 `_requestAppQuit`）。 */
 	private _quitRequested = false;
@@ -239,7 +249,10 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		this._getAppUpdateFeedUrl = options.getAppUpdateFeedUrl;
 		// 真退出时放行 IDE 主窗口的 close（否则"只隐藏"会把退出流程卡死 ✗）。
 		// `before-quit` 在关闭窗口之前触发 ⇒ 这里置位就够；用 `on`（不是 `once`）因为 quit 可能被取消后重来。
-		app.on('before-quit', () => { this._appQuitting = true; });
+		this._isQuitRequested = options.isQuitRequested ?? (() => this._nativeQuitRequested);
+		if (!options.isQuitRequested) {
+			app.on('before-quit', () => { this._nativeQuitRequested = true; });
+		}
 		// 退出流程真的往下走了（VS Code 的 will-quit）⇒ 撤掉强退兜底（见 `_requestAppQuit`）。
 		app.on('will-quit', () => { this._cancelForceQuit(); });
 		const log = (line: string) => this._logService.info(`[dshHarness] ${line}`);
@@ -432,7 +445,6 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		if (options.desktopUpdates) {
 			this._views.pushDesktopUpdate(options.desktopUpdates.snapshot);
 			this._register(options.desktopUpdates.onDidChange(snapshot => {
-				if (snapshot.presentation.phase === 'error' || snapshot.presentation.phase === 'idle') { this._supervisor.resumeAfterAppUpdate(); }
 				this._views.pushDesktopUpdate(snapshot);
 			}));
 		}
@@ -448,11 +460,13 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			if (command.method === 'desktopUpdateStatus') {
 				return { handled: true, result: this._desktopUpdates?.snapshot.presentation ?? { phase: 'error', failure: 'configuration' } };
 			}
-			// dsh 通知卡片的按钮：`open()`/「更新」/「重新启动并安装」是**已确认的动作** ⇒
-			// 直接推进下载 / 安装 / 重启，不再弹 IDE messagebox 做二次确认。
 			if (command.method === 'desktopUpdateOpen' || command.method === 'upgradeApp' || command.method === 'appUpdateInstall') {
 				if (!this._desktopUpdates) { throw new Error('更新服务不可用'); }
-				await this._desktopUpdates.confirmUpdate();
+				switch (command.method) {
+					case 'desktopUpdateOpen': await this._desktopUpdates.checkForUpdates(); break;
+					case 'upgradeApp': await this._desktopUpdates.confirmUpdate(); break;
+					case 'appUpdateInstall': await this._desktopUpdates.restartUpdate(); break;
+				}
 				return { handled: true };
 			}
 			// 「重试」：失败发生在下载/安装阶段时重做该动作，否则重新检查。
@@ -547,23 +561,48 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			...(s.status === undefined ? {} : { status: s.status }),
 			at: s.at,
 		})));
-		// ★ 2026-10-31（用户报障：「更新安装完毕后弹『要完成 VsSaros 的安装，安装程序必须重新启动您的电脑』」）：
-		//   自动安装走 `doApplyUpdate()`，它给安装包带的是 **`/nocloseapplications`** ⇒ 安装器不会去
-		//   关闭占用文件的进程 ⇒ 只要还有东西锁着 `resources/app/dsh-runtime/*/koffi.node`，Inno 就只能
-		//   排到"重启时替换"（`restartreplace`）⇒ 收尾弹那条提示。
-		//   ⇒ 这里注册一条"安装前释放"：spawn 安装包之前先结束 dsh Host
-		//     （`releaseHost()` → `taskkill /T /F` 连带 node / 终端 / MCP 子进程）。
-		//   ⚠ 注册点在主进程（platform 层只提供注册/运行，不认识 dsh）⇒ 这里是唯一持有 supervisor 的地方。
-		this._register(registerBeforeUpdateInstallHook(async token => {
-			this._views.beginAppUpdate();
-			try { await this._supervisor.prepareForAppUpdate(token); }
-			catch (error) {
-				this._views.appUpdatePreparationFailed();
-				throw error;
-			}
-		}));
+		// 仅在安装将替换运行文件时释放 Host 的 native 模块锁：新版在显式重启时准备，
+		// 旧版在启动安装器前准备。platform 决定何时进入或回滚；这里只管理会话服务。
+		this._register(registerBeforeUpdateInstallHook(
+			token => this._prepareForAppUpdate(token),
+			() => this._abortAppUpdate(),
+		));
 		// 抢先启动：与窗口/工作台启动并行（渲染进程那份预热抢不过"聊天框随布局挂载即启动"）。
 		void this._eagerPrewarm();
+	}
+
+	private _prepareForAppUpdate(token: CancellationToken): Promise<void> {
+		if (this._appUpdatePreparation) {
+			return this._appUpdatePreparation.aborting
+				? Promise.reject(new Error('stop-failed: 正在恢复会话服务，请稍后重试'))
+				: this._appUpdatePreparation.settled;
+		}
+		const preparation: IAppUpdatePreparation = {
+			settled: Promise.resolve().then(async () => {
+				this._views.beginAppUpdate();
+				await this._supervisor.prepareForAppUpdate(token, restore => { preparation.restoreHost = restore; });
+			}),
+		};
+		this._appUpdatePreparation = preparation;
+		return preparation.settled;
+	}
+
+	private async _abortAppUpdate(): Promise<void> {
+		const preparation = this._appUpdatePreparation;
+		if (!preparation) { return; }
+		// The platform timeout can abort before an in-flight Host exit finishes. Let preparation
+		// relinquish its lock and report its exact stop outcome before attempting to recover.
+		return preparation.aborting ??= preparation.settled.catch(() => undefined).then(async () => {
+			this._supervisor.resumeAfterAppUpdate();
+			try {
+				this._views.cancelAppUpdate();
+			} finally {
+				const status = await preparation.restoreHost?.();
+				if (status?.state === 'error') {
+					this._logService.warn(`[dshHarness] Host restore after update abort failed: ${status.error ?? 'unknown error'}`);
+				}
+			}
+		}).finally(() => { this._appUpdatePreparation = undefined; });
 	}
 
 	// ─── 抢先启动（主进程侧）────────────────────────────────────────────────────
@@ -821,7 +860,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		}
 		// earlyAuth 已经把 URL 行连接交给视图层；starting / 中间态的 `connection === undefined`
 		// 不能把它清掉，否则刚开始加载的页面会被切成 Host unavailable。只有明确终态才断开。
-		if (!conn && (state === 'stopped' || state === 'stopping' || state === 'error')) {
+		if (gen === this._connectionGen && !conn && (state === 'stopped' || state === 'stopping' || state === 'error')) {
 			this._views.setConnection(undefined);
 		}
 	}
@@ -1011,7 +1050,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			this._desktopCloseWatch.add(desktop);
 			desktop.once('closed', () => {
 				this._desktopCloseWatch.delete(desktop);
-				if (this._appQuitting) {
+				if (this._isQuitRequested()) {
 					return;
 				}
 				const facts = { ideVisible: this._visibleIdeWindows(), desktop: this._liveDesktopWindows() };
@@ -1077,7 +1116,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		 * ⚠ 应用真在退出（`before-quit` 之后）⇒ 什么都别做，否则关不掉。
 		 */
 		const onClose = (event: Electron.Event) => {
-			if (this._appQuitting) {
+			if (this._isQuitRequested()) {
 				return;
 			}
 			// ★★ 2026-10-24（用户口径：app 开关三条规则）—— 判据只在 `common/dshAppLifecycle.ts` 一处：
@@ -1181,7 +1220,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 	 *      扩展宿主不退出）也要能退 —— 兜底用 `app.exit(0)`（不做清理，只在真卡住时发生）。
 	 */
 	private _requestAppQuit(): void {
-		if (this._appQuitting || this._quitRequested) {
+		if (this._isQuitRequested() || this._quitRequested) {
 			return;
 		}
 		this._quitRequested = true;
@@ -1522,9 +1561,14 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			case DshHarnessChannelCommand.DesktopUpdateStatus:
 				return this._desktopUpdates?.snapshot;
 			case DshHarnessChannelCommand.DesktopUpdateOpen:
-				// IDE 内嵌视图的 fallback：`upgradeApp` / `installAppUpdate` 带 confirm，
-				// `checkAppUpdate` 不带 ⇒ 一条通道同时表达「执行动作」和「只检查」。
-				await (arg?.confirm === true ? this._desktopUpdates?.confirmUpdate() : this._desktopUpdates?.checkForUpdates());
+				// The renderer fallback carries restart intent separately from opening or advancing an update.
+				if (arg?.restart === true) {
+					await this._desktopUpdates?.restartUpdate();
+				} else if (arg?.confirm === true) {
+					await this._desktopUpdates?.confirmUpdate();
+				} else {
+					await this._desktopUpdates?.checkForUpdates();
+				}
 				return undefined;
 			case DshHarnessChannelCommand.DesktopUpdateSkip:
 				if (typeof arg?.version === 'string') { await this._desktopUpdates?.skip(arg.version); }

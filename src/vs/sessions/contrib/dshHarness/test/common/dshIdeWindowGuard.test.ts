@@ -147,7 +147,7 @@ suite('desktop 模式：IDE 主窗口不许露面（点登录也不许）', () =
 		const body = channel.slice(at, endAt);
 
 		// ① 退出中必须放行
-		assert.match(body, /if \(this\._appQuitting\) \{\s*return;\s*\}/,
+		assert.match(body, /if \(this\._isQuitRequested\(\)\) \{\s*return;\s*\}/,
 			'应用正在退出时必须直接放行（否则关不掉应用 ✗）');
 
 		// ② 判据只能来自规则表（`common/dshAppLifecycle.ts`），不许再内联一套
@@ -480,7 +480,7 @@ suite('desktop 模式：IDE 主窗口不许露面（点登录也不许）', () =
 		const q = channel.slice(qAt, channel.indexOf('\n\tprivate ', qAt + 1));
 
 		// ① 幂等：连点关闭不许叠加（真机 22 次点击 ⇒ 22 个定时器/22 次 quit ✗）
-		assert.match(q, /if \(this\._appQuitting \|\| this\._quitRequested\) \{\s*return;\s*\}/,
+		assert.match(q, /if \(this\._isQuitRequested\(\) \|\| this\._quitRequested\) \{\s*return;\s*\}/,
 			'退出请求必须幂等（连点关闭会叠加调用/定时器 ✗）');
 		assert.match(q, /this\._quitRequested = true;/, '武装后必须置位（否则下一次点击又来一遍 ✗）');
 

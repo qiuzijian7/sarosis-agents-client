@@ -126,44 +126,42 @@ export class DshDesktopUpdateController extends Disposable {
 		}
 	}
 
-	/** dsh 通知卡片「重试」：上次动作失败就重做该动作，否则重新检查一次。 */
+	/** Retry preparation or re-present the current state; retry never authorizes a restart. */
 	async retry(): Promise<void> {
 		const state = this.updateService.state;
-		if (state.type === StateType.AvailableForDownload || state.type === StateType.Downloaded || state.type === StateType.Ready) {
+		if (state.type === StateType.AvailableForDownload || state.type === StateType.Downloaded) {
 			await this.confirmUpdate();
-			return;
+		} else {
+			await this.checkForUpdates();
 		}
-		await this.checkForUpdates();
 	}
 
-	/**
-	 * dsh 通知卡片按钮（更新 / 重新启动并安装）下发的动作，**不弹二次确认**。
-	 * 已有更新就下载；已下载就安装；安装就绪就重启；空闲则重新检查一次。
-	 */
+	/** Start the download or continue installing a downloaded update, never restart. */
 	async confirmUpdate(): Promise<void> {
-		if (this.opening || this.advancing) { return; }
 		const state = this.updateService.state;
-		if (state.type === StateType.Idle) {
-			await this.checkForUpdates();
-			return;
+		if (state.type === StateType.AvailableForDownload) {
+			await this.runConfirmedAction(() => this.updateService.downloadUpdate(true));
+		} else if (state.type === StateType.Downloaded) {
+			await this.runConfirmedAction(() => this.updateService.applyUpdate());
 		}
-		if (state.type !== StateType.AvailableForDownload && state.type !== StateType.Downloaded && state.type !== StateType.Ready) {
-			this.publish(state);
-			return;
+	}
+
+	/** Only an explicit restart request may restart, and only while the native service is Ready. */
+	async restartUpdate(): Promise<void> {
+		if (this.updateService.state.type === StateType.Ready) {
+			await this.runConfirmedAction(() => this.updateService.quitAndInstall());
 		}
+	}
+
+	private async runConfirmedAction(action: () => Promise<void>): Promise<void> {
+		if (this.opening || this.advancing) { return; }
 		this.advancing = true;
 		this.active = true;
 		// 卡片按钮就是一次用户确认：后续进度/失败都算这次「手动呈现」，卡片必须可见。
 		this.manual = true;
 		this.presentationId++;
 		try {
-			if (state.type === StateType.AvailableForDownload) {
-				await this.updateService.downloadUpdate(true);
-			} else if (state.type === StateType.Downloaded) {
-				await this.updateService.applyUpdate();
-			} else {
-				await this.updateService.quitAndInstall();
-			}
+			await action();
 		} catch (error) {
 			this.showError(toErrorMessage(error));
 		} finally {

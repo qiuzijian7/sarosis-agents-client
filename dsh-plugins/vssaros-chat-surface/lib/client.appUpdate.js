@@ -79,7 +79,8 @@ window.__ModuleLoader__.load({
 					message: typeof app.error === "string" ? app.error : undefined,
 					manual: app.manual === true,
 					sessionServicePaused: app.sessionServicePaused === true,
-					busy: app.busy,
+					busy: ["checking", "downloading", "verifying", "installing", "restarting"].includes(app.busy) ? app.busy : undefined,
+					restartReady: app.restartReady === undefined ? undefined : app.restartReady === true && phase === "downloaded" && app.busy === undefined,
 					presentationId: typeof app.presentationId === "number" ? app.presentationId : undefined,
 					releaseNotes: typeof app.releaseNotes === "string" ? app.releaseNotes : undefined,
 					skippedVersion: typeof app.skippedVersion === "string" ? app.skippedVersion : undefined
@@ -98,11 +99,17 @@ window.__ModuleLoader__.load({
 			if (status.availableVersion) { return status.availableVersion === dismissedVersion; }
 			return status.phase === dismissedPhase;
 		}
+		function isWorking(status) {
+			return status.phase === "downloading" || status.busy === "restarting";
+		}
 		function headline(status) {
 			const v = status.availableVersion ? "v" + status.availableVersion : "";
+			if (status.busy === "restarting") {
+				return { title: "正在重启应用", desc: status.sessionServicePaused ? "会话服务已暂停，应用重启后恢复。" : v + " · 正在准备重启…" };
+			}
 			if (status.sessionServicePaused) {
-				if (status.phase === "downloaded") {
-					return { title: "更新已安装，等待重启", desc: "会话服务已暂停。请重新启动应用后继续聊天或切换模型。" };
+				if (status.phase === "downloaded" && status.restartReady !== false) {
+					return { title: status.restartReady === true ? "更新已安装，等待重启" : "等待更新操作", desc: "会话服务已暂停。请重新启动应用后继续聊天或切换模型。" };
 				}
 				if (status.busy === "installing") {
 					return { title: "正在安装更新", desc: "会话服务暂时停止，安装完成并重启后可继续聊天或切换模型。" };
@@ -112,11 +119,13 @@ window.__ModuleLoader__.load({
 			switch (status.phase) {
 				case "checking": return { title: "正在检查更新", desc: "当前 v" + status.currentVersion };
 				case "available": return { title: "检测到新版本 " + v, desc: v + " 已发布，同意后开始下载。" };
-				case "downloading": return {
-					title: "正在下载更新",
-					desc: status.percent === undefined ? v + " · 正在下载…" : v + " · " + Math.round(status.percent) + "%"
-				};
-				case "downloaded": return { title: "更新已就绪", desc: v + " 将在重启后生效。" };
+				case "downloading": {
+					const step = status.busy === "installing" ? "安装" : status.busy === "verifying" ? "校验" : "下载";
+					return { title: "正在" + step + "更新", desc: status.percent === undefined ? v + " · 正在" + step + "…" : v + " · " + Math.round(status.percent) + "%" };
+				}
+				case "downloaded": return status.restartReady === true
+					? { title: "更新已安装，等待重启", desc: v + " 将在重启后生效。" }
+					: { title: "更新已下载", desc: v + " · 请选择下一步操作。" };
 				case "up-to-date": return { title: "已是最新版本", desc: "当前 v" + status.currentVersion };
 				case "unsupported": return { title: "此版本不支持自动更新", desc: "请手动下载安装包覆盖安装。" };
 				case "error": return { title: "更新失败", desc: status.message || "无法检查或下载更新。" };
@@ -229,10 +238,15 @@ window.__ModuleLoader__.load({
 			try { return Promise.resolve(fn()).catch(failed); }
 			catch (error) { failed(error); return Promise.resolve(); }
 		}
-		function openUpdate(fallback) {
+		function requestUpdate(method, allowLegacyOpen = false) {
+			const b = bridge();
+			if (typeof b?.[method] === "function") { return b[method](); }
+			// Only an old snapshot may accompany an old host with no separate action bridges.
 			const carrier = window.dshDesktop;
-			return carrier && carrier.protocolVersion === 1 && typeof carrier.updates?.open === "function"
-				? carrier.updates.open() : fallback();
+			if (allowLegacyOpen && carrier?.protocolVersion === 1 && typeof carrier.updates?.open === "function") {
+				return carrier.updates.open();
+			}
+			throw new Error("更新服务不可用，请退出应用后重新打开。");
 		}
 
 		/** Both the composer and /model use the official Sessions selection service. */
@@ -287,7 +301,13 @@ window.__ModuleLoader__.load({
 				dismissedVersion = null; dismissedPhase = null; dismissedPresentationId = undefined;
 				detailOpen = true;
 			}
-			if (status.phase === "idle") { detailOpen = false; }
+			if (status.phase === "idle" || isWorking(status)) { detailOpen = false; }
+			if (status.phase === "downloaded" && status.restartReady === true
+				&& (!currentStatus || currentStatus.restartReady !== true || currentStatus.availableVersion !== status.availableVersion)) {
+				// Closing a progress notice should not suppress the new action when staging completes.
+				dismissedVersion = null; dismissedPhase = null; dismissedPresentationId = undefined;
+				detailOpen = false;
+			}
 			currentStatus = status;
 			actionError = null;
 			if (host) { host.dataset.updatePhase = status.phase; }
@@ -321,7 +341,7 @@ window.__ModuleLoader__.load({
 				while (content.firstChild) { content.removeChild(content.firstChild); }
 				return;
 			}
-			const centered = detailOpen;
+			const centered = detailOpen && !isWorking(s);
 			host.style.display = "block";
 			host.style.left = centered ? "50%" : "auto";
 			host.style.top = centered ? "50%" : "auto";
@@ -351,7 +371,7 @@ window.__ModuleLoader__.load({
 			const title = document.createElement("p");
 			title.className = "au-title";
 			title.textContent = h.title;
-			if (s.phase === "checking") {
+			if (s.phase === "checking" || s.busy === "restarting") {
 				const sp = document.createElement("span");
 				sp.className = "au-spinner";
 				title.appendChild(sp);
@@ -411,37 +431,33 @@ window.__ModuleLoader__.load({
 				if (!s.sessionServicePaused && !centered && s.phase !== "up-to-date" && s.phase !== "unsupported"
 					&& s.phase !== "error" && s.phase !== "checking") {
 					actions.appendChild(button("忽略", "au-btn au-btn-quiet", () => {
-						call(() => b && b.appUpdateSkip(s.availableVersion || s.currentVersion));
+						if (s.phase === "available") { call(() => b && b.appUpdateSkip(s.availableVersion || s.currentVersion)); }
 						dismissCurrent();
 					}));
 				}
 			};
-			if (s.phase === "available") {
+			if (s.busy === "restarting") {
+				// No new action while the native service is already restarting.
+			} else if (s.phase === "available" || s.phase === "downloaded" && s.restartReady === false) {
 				addSkip();
-				actions.appendChild(button("更新", "au-btn au-btn-primary", () => {
+				actions.appendChild(button(s.phase === "available" ? "更新" : "继续安装", "au-btn au-btn-primary", () => {
 					if (accepting) { return; }
 					accepting = true;
-					call(() => openUpdate(() => {
-						if (typeof b?.upgradeApp !== "function") { throw new Error("更新服务不可用，请退出应用后重新打开。"); }
-						return b.upgradeApp();
-					})).finally(() => { accepting = false; render(); });
+					call(() => requestUpdate("upgradeApp", s.restartReady === undefined)).finally(() => { accepting = false; render(); });
 				}, accepting));
 			} else if (s.phase === "downloading") {
 				addSkip();
 			} else if (s.phase === "downloaded") {
 				addSkip();
-				actions.appendChild(button(installing ? "正在重启…" : "重新启动并安装", "au-btn au-btn-primary", () => {
+				actions.appendChild(button(installing ? "正在重启…" : s.restartReady === true ? "重启生效" : "重新启动并安装", "au-btn au-btn-primary", () => {
 					if (installing) { return; }
 					installing = true;
-					call(() => openUpdate(() => {
-						if (typeof b?.appUpdateInstall !== "function") { throw new Error("更新服务不可用，请退出应用后重新打开。"); }
-						return b.appUpdateInstall();
-					})).finally(() => { installing = false; render(); });
+					call(() => requestUpdate("appUpdateInstall", s.restartReady === undefined)).finally(() => { installing = false; render(); });
 				}, installing));
 			} else if (centered && ["up-to-date", "error", "unsupported"].indexOf(s.phase) >= 0) {
 				if (s.phase === "error") {
 					actions.appendChild(button("重试", "au-btn au-btn-primary confirm", () => {
-						call(() => b && b.appUpdateCheck());
+						call(() => requestUpdate("appUpdateCheck"));
 					}));
 				}
 				actions.appendChild(button("确定", "au-btn au-btn-primary confirm", dismissCurrent));

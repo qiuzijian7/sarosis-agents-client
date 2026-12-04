@@ -337,11 +337,11 @@ suite('独立桌面窗口更新反馈（只用 dsh 通知卡片）', () => {
 		assert.strictEqual(f.controller.snapshot.restartReady, true);
 		assert.strictEqual(f.controller.snapshot.presentation.phase, 'ready');
 		assert.strictEqual(f.controller.snapshot.app.phase, 'downloaded');
-		await f.controller.confirmUpdate();
+		await f.controller.restartUpdate();
 		assert.deepStrictEqual(f.calls, ['download:true', 'restart']);
 	});
 
-	test('已下载状态：卡片「重新启动并安装」直接安装', async () => {
+	test('已下载状态：卡片「继续安装」执行安装、不重启', async () => {
 		const f = fixture(State.Downloaded(update, true, false));
 		await f.controller.confirmUpdate();
 		assert.deepStrictEqual(f.calls, ['apply']);

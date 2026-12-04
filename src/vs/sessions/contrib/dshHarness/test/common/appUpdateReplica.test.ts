@@ -199,6 +199,19 @@ suite('dshHarness / app 更新契约（复刻新增字段）', () => {
 		assert.strictEqual(out.app.presentationId, undefined);
 	});
 
+	test('只保留白名单 busy 和布尔就绪信号，禁止忙碌时同时声称可重启', () => {
+		const projected = (phase: string, busy: unknown, restartReady: unknown) => {
+			const app = validateUpgradeState({ ...fixture, app: { ...fixture.app, phase, busy, restartReady } })!.app;
+			return { busy: app.busy, restartReady: Reflect.get(app, 'restartReady') };
+		};
+		assert.deepStrictEqual(projected('downloading', 'verifying', false), { busy: 'verifying', restartReady: false });
+		assert.deepStrictEqual(projected('downloading', 'installing', false), { busy: 'installing', restartReady: false });
+		assert.deepStrictEqual(projected('downloaded', 'restarting', true), { busy: 'restarting', restartReady: false });
+		assert.deepStrictEqual(projected('downloaded', undefined, true), { busy: undefined, restartReady: true });
+		assert.deepStrictEqual(projected('downloaded', 'bogus', 'true'), { busy: undefined, restartReady: false });
+		assert.deepStrictEqual(projected('downloaded', undefined, undefined), { busy: undefined, restartReady: undefined });
+	});
+
 	test('老宿主推来的状态（没有任何新字段）照样能解析', () => {
 		const out = validateUpgradeState({ at: 1, app: { current: '1.0.0', action: 'uptodate' }, runtime: {}, bundled: [], assets: [] });
 		assert.ok(out);
@@ -250,8 +263,9 @@ suite('dshHarness / app 更新卡片 chunk 契约', () => {
 		const src = strip(fs.readFileSync(CHUNK, 'utf8'));
 		assert.match(src, /notes\.textContent =/);
 		assert.ok(!/notes\.innerHTML/.test(src), '更新日志来自更新源（不可信），不许 innerHTML ✗');
-		for (const m of ['appUpdateCheck', 'appUpdateSkip', 'appUpdateInstall']) {
-			assert.ok(src.includes('b.' + m + '('), `缺少桥命令 ${m} ✗`);
+		assert.match(src, /b.appUpdateSkip/);
+		for (const m of ['appUpdateCheck', 'upgradeApp', 'appUpdateInstall']) {
+			assert.ok(src.includes('requestUpdate("' + m + '"'), `缺少明确桥命令 ${m} ✗`);
 		}
 	});
 

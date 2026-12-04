@@ -73,7 +73,7 @@ suite('用户点击更新后必须后台静默安装，完成后提示重启', (
 		}
 	});
 
-	test('③ doApplyUpdate 使用隐藏后台安装参数，且 spawn 前释放文件锁', () => {
+	test('③ 新协议使用隐藏后台安装参数，暂存前不释放运行中的 Host', () => {
 		const src = stripComments(read(WIN32_UPDATE));
 		const apply = body(src, 'protected override async doApplyUpdate()');
 		for (const flag of ['/verysilent', '/update=', '/progress=', '/sessionend=', '/cancel=', '/nocloseapplications']) {
@@ -81,7 +81,9 @@ suite('用户点击更新后必须后台静默安装，完成后提示重启', (
 		}
 		const hookAt = apply.indexOf('runBeforeUpdateInstallHooks(');
 		const spawnAt = apply.indexOf('spawn(');
-		assert.ok(hookAt > 0 && spawnAt > hookAt, '释放文件锁必须早于 spawn 安装器');
+		assert.ok(hookAt > 0 && spawnAt > hookAt, '只给兼容路径保留旧钩子');
+		assert.match(apply, /if \(!staged\) \{\s*await runBeforeUpdateInstallHooks\(/);
+		assert.ok(apply.includes('/stageupdate='));
 		assert.match(apply, /detached: true/, '安装器必须 detached 后台运行');
 		assert.match(apply, /stdio: \['ignore', 'ignore', 'ignore'\]/, '安装器输出必须被忽略');
 	});
