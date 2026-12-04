@@ -5,7 +5,7 @@
 
 import { ChildProcess, execFile, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
-import { app } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { existsSync, unlinkSync, writeFileSync } from 'fs';
 import { mkdir, open, readFile, stat, unlink } from 'fs/promises';
 import { release, tmpdir } from 'os';
@@ -148,8 +148,7 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 	protected override async initialize(): Promise<void> {
 		if (this.productService.win32VersionedUpdate || this.usesStagedSetup) {
 			const cachePath = await this.cachePath;
-			app.setPath('appUpdate', cachePath);
-			await this.unlink(path.join(cachePath, 'session-ending.flag'));
+			await this.configureSessionEndSignal(cachePath);
 		}
 
 		// Send telemetry
@@ -174,6 +173,31 @@ export class Win32UpdateService extends AbstractUpdateService implements IRelaun
 		}
 
 		await super.initialize();
+	}
+
+	private async configureSessionEndSignal(cachePath: string): Promise<void> {
+		const marker = path.join(cachePath, 'session-ending.flag');
+		await this.unlink(marker);
+		try {
+			app.setPath('appUpdate', cachePath);
+		} catch (error) {
+			// Some Electron builds do not expose the native appUpdate path. Use the
+			// confirmed Windows session-end event, not a normal app quit or a query
+			// which Windows may ultimately cancel.
+			this.logService.trace('update#initialize: using the window session-end signal', error);
+			const signalSessionEnd = () => {
+				try {
+					writeFileSync(marker, 'session-ending');
+				} catch (error) {
+					this.logService.warn('update#initialize: could not write session-end signal', error);
+				}
+			};
+			const watch = (window: BrowserWindow) => { window.once('session-end', signalSessionEnd); };
+			for (const window of BrowserWindow.getAllWindows()) {
+				watch(window);
+			}
+			app.on('browser-window-created', (_event, window) => watch(window));
+		}
 	}
 
 	protected override async postInitialize(): Promise<void> {

@@ -165,3 +165,29 @@ test('ordinary startup releases the retiring EXE instead of waiting for its inst
 	assert.equal(await instance.checkInnoSetupMutex(product, logger), false);
 	assert.deepEqual(visits.slice(1), ['fixture-stage-committing', 'wait', 'fixture-stage-committing']);
 });
+
+test('flat staged update initialization survives Electron without the appUpdate path', async () => {
+	const seen = [];
+	const written = [];
+	const listeners = [];
+	let newWindow;
+	const window = () => ({ once(event, callback) { assert.equal(event, 'session-end'); listeners.push(callback); } });
+	const code = ts.transpileModule('class Parent { async initialize() { seen.push("initialized"); } } class Fixture extends Parent { ' + methods('initialize', 'configureSessionEndSignal') + ' }', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+	const Fixture = vm.runInNewContext(code + '\nFixture', {
+		seen, app: { setPath() { throw new Error('Failed to set path'); }, on(event, callback) { assert.equal(event, 'browser-window-created'); newWindow = callback; } },
+		BrowserWindow: { getAllWindows: () => [window()] }, writeFileSync: (...args) => written.push(args),
+		path: { join: (...parts) => parts.join('/') }, getWindowsRelease: async () => 'fixture', release: () => 'fixture',
+	});
+	const instance = Object.assign(new Fixture(), {
+		usesStagedSetup: true, productService: { target: 'user' }, cachePath: Promise.resolve('/cache'),
+		async unlink() {}, nativeHostMainService: { async isAdmin() { return false; } },
+		telemetryService: { publicLog2() {} }, logService: { trace() {}, warn() {} },
+	});
+	await instance.initialize();
+	assert.deepEqual(seen, ['initialized']);
+	newWindow({}, window());
+	assert.equal(listeners.length, 2);
+	assert.deepEqual(written, []);
+	listeners[1]();
+	assert.deepEqual(written, [['/cache/session-ending.flag', 'session-ending']]);
+});
