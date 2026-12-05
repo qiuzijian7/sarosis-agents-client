@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { isAbsolute, normalize, win32, posix } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 
 export const ROOT_SET_VERSION = 1;
 
@@ -65,14 +65,35 @@ export function canonicalExecutionPath(input) {
 	return windows ? withoutTrailing.replace(/\\/g, '/').toLowerCase() : withoutTrailing;
 }
 
-/** Resolve an existing physical directory; symbolic-link grants are rejected like official roots. */
+/**
+ * Resolve an existing physical directory; symbolic-link grants are rejected like official roots.
+ *
+ * Windows drive-letter and UNC paths are first-class execution-world grants: the earlier
+ * `isAbsolute` + drive-letter rejection silently dropped every second root on Windows, so
+ * multi-root workspaces never reached `sandboxPolicy.registerWritableRoot()`.
+ * A grant that resolves somewhere else than it was spelled is an alias/symlink and stays
+ * rejected, matching the official `additionalRoot()` seam.
+ */
 export function physicalRootPath(input) {
 	const value = textOf(input);
-	if (!value || !isAbsolute(value) || /^[a-z]:[\\/]/i.test(value)) { return undefined; }
+	if (!value) { return undefined; }
+	const windows = /^[a-z]:[\\/]/i.test(value) || /^[\\/]{2}[^\\/]/.test(value);
+	const dialect = windows ? win32 : posix;
+	if (!dialect.isAbsolute(value)) { return undefined; }
+	let physical;
 	try {
-		const physical = realpathSync.native(value);
-		return physical && isAbsolute(physical) && !physical.includes('\0') ? normalize(physical) : undefined;
+		physical = realpathSync.native(value);
+		if (!physical || !isAbsolute(physical) || physical.includes('\0')) { return undefined; }
+		if (!statSync(physical).isDirectory()) { return undefined; }
 	} catch { return undefined; }
+	// A symlink/junction grant stays rejected, matching the official `additionalRoot()` seam:
+	// authorizing it would silently widen the grant to whatever the link points at. Windows
+	// 8.3 short names (`QIUZIJ~1`) are ordinary directories under another spelling and are
+	// authorized normally, so `lstat` — not a path comparison — decides.
+	try {
+		if (lstatSync(value).isSymbolicLink()) { return undefined; }
+	} catch { return undefined; }
+	return normalize(physical);
 }
 
 /** Resolve a `@<root-name>:<relative/path>` file path without guessing an ambiguous root. */

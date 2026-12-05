@@ -4,8 +4,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFoundationService } from '../lib/index.js';
 import { createWorkspaceContextStore, rootSetVersionOf } from '../lib/workspaceContext.js';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
 	normalizeSessionRoots, resolveRootQualifiedPath, installRootQualifiedFs, installSessionWritableRoots,
+	physicalRootPath,
 } from '../lib/sessionRoots.js';
 
 const ROOTS = [
@@ -77,6 +81,38 @@ test('fs resolve wrapper routes @root paths through the Session root set', async
 	await assert.rejects(() => fs.resolve('@missing:x.md', { sessionId: 's1' }), /unknown workspace root/);
 	dispose();
 	assert.equal(fs.resolve, original);
+});
+
+test('physicalRootPath grants Windows drive-letter roots instead of dropping them', { skip: process.platform !== 'win32' ? 'Windows-only path semantics' : false }, () => {
+	const base = mkdtempSync(join(tmpdir(), 'session-roots-'));
+	const real = join(base, 'real');
+	mkdirSync(real);
+
+	// The regression: a drive-letter second root used to resolve to undefined, so Windows
+	// multi-root workspaces never reached registerWritableRoot(). The grant is returned as the
+	// physical directory, which may differ from the spelling only by 8.3 short-name expansion.
+	const physical = physicalRootPath(real);
+	assert.ok(physical, 'an existing drive-letter directory must be granted');
+	assert.equal(realpathSync.native(real), physical);
+	// Spelling variants of the same directory stay grants.
+	assert.equal(physicalRootPath(real.replace(/\\/g, '/')), physical);
+	assert.equal(physicalRootPath(real.toLowerCase()), physical);
+});
+
+test('physicalRootPath rejects non-grants: relative, missing, files and symlinks', { skip: process.platform !== 'win32' ? 'Windows-only path semantics' : false }, () => {
+	const base = mkdtempSync(join(tmpdir(), 'session-roots-'));
+	const real = join(base, 'real');
+	mkdirSync(real);
+	const file = join(base, 'file.txt');
+	const link = join(base, 'link');
+	symlinkSync(real, link, 'junction');
+	writeFileSync(file, 'x');
+
+	assert.equal(physicalRootPath('rel/path'), undefined);
+	assert.equal(physicalRootPath(join(base, 'missing')), undefined);
+	assert.equal(physicalRootPath(file), undefined);
+	// A symlink/junction grant would widen the authorization to its target; official roots reject it.
+	assert.equal(physicalRootPath(link), undefined);
 });
 
 test('official sandboxPolicy receives every non-primary physical root', () => {

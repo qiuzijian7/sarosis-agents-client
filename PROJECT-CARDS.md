@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F8,Q1,T12 -->
+<!-- deep-ptc:project-cards v1 next=R20,F9,Q1,T16 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=6 updated=2026-12-03T09:01:29.778Z -->
+<!-- card id=features kind=features rev=9 updated=2026-12-04T05:05:56.121Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -53,10 +53,11 @@
 - **F5** 工作区项目创建与编辑：Host 确认各根登记及 .code-workspace 落盘后才回成功；侧栏与聊天下拉订阅同一项目快照并沿用官方目录订阅。受管理项目按 ID 和版本编辑；旧 Host 项目可读回，IDE 项目保留既有投影。Windows 轻量窗失败保留/成功关闭、隔离 DSH 无刷新、重连和磁盘恢复已验证。
 - **F6** Hero 工作区 chip：从该入口创建项目时，只在 Host 返回已确认项目、且主根出现在官方目录快照后选中主根；创建失败保留原选择，其他入口不触发选中。React/JSDOM 成功与失败回归、聊天界面守卫及发布守卫通过；隔离预览安装失败，未做真机 UI 验证。
 - **F7** Hero 与已登记会话工作区 chip 优先显示关联项目名称，不把主根文件夹名当项目名；Hero 随官方选中 ID、项目名称和目录快照更新，未关联项目时保留官方标题。组件回归覆盖 test3/utils、切换、改名和回退；45 项目标测试、聊天界面守卫、发布一致性检查通过，未部署、未做真机 UI 验证。
+- **F8** Windows 用户级整包两阶段更新：隔离分支 windows-update-staged-restart，提交 f6a4dddfe54、65cb9bc1346。约 745 MB 隔离产品包下载和真实 Inno 暂存期间，聊天输入框均发消息并收流，应用与 Host PID 不变、旧载荷仍运行；真实就绪后点击「重启生效」，2.2.26338 退出，Inno 替换并自动重拉 2.2.26339，注册表和新进程核对成功。真实小型 Inno 夹具覆盖普通退出回滚、否决、系统会话结束。TypeScript、桌面构建及 28 项更新回归通过。继任夹具包不含最后追加的 Electron 兼容补丁，未核对新版再次更新；上游侧栏安装提示仍沿用旧文案。未部署。
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=11 updated=2026-12-03T09:05:02.077Z -->
+<!-- card id=tasks kind=tasks rev=15 updated=2026-12-05T09:01:59.158Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -69,3 +70,7 @@
 - **T9** [done] 从 Hero 页的工作区 chip 新建工作区成功后，chip 默认选中新建的工作区。 — Hero 创建成功后通过官方选择回调选中主根；失败保持原选择。已带回 main，44 项目标测试和两项守卫通过；未部署，隔离预览安装失败未做真机 UI 验证。 (12/03)
 - **T10** [done] 工作区 chip 显示当前工作区名称，而不是其根文件夹名。 — 工作区 chip 优先显示项目名；组件复现并验证 test3 替代 utils，切换及回退通过。带回 main；45 项目标测试和两项守卫通过，未部署。 (12/03)
 - **T11** [done] 分析当前打包 exe 开启识图功能后是否能正常使用。 — 已给出打包版识图可用性判断：装配链路通、实测默认 OVH 免费后端 4×429 导致语义识图失败，附已核验链路/运行结果/未验证边界。 (12/03)
+- **T12** [done] 实现下载和安装不打断使用、安装完毕后由用户手动重启生效的流程。 — Windows 用户级整包 3/3 实测通过：下载和 Inno 暂存期间均可发聊收流，点「重启生效」后从 2.2.26338 切换至 2.2.26339；清理了隔离副本，未部署。 (12/04)
+- **T13** [done] 将已验收的 Windows 更新改动提交并推送，合并到 main。 — 四个已验收的 Windows 更新提交快进合入 main；正常推送工蜂与 GitHub，并查证三个 main 均为 65cb9bc1346。类型检查与 38 项回归通过，未发版。 (12/04)
+- **T14** [done] 分析当前版本（本仓库打包/运行的 VsSaros + DSH 聊天框）是否支持图像生成：用户能否在聊天框里让 agent — 聊天框生图：插件链路齐备但本机 profile 未列入 bundles，当前会话无 image_generate，实测不可用 (12/04)
+- **T15** [done] 查清多根工作区下，写第二根（F:\PJDB_qiuzijian_main\S1Game\Plugins\GeSkillA — 定位并修复 Windows 多根工作区第二根不授权：physicalRootPath 拒绝盘符路径导致 S1Game 从未注册为可写根；已改源码仓库并通过单测（21 pass / 0 fail / 1 skip），未部署到运行 profile。 (12/05)
