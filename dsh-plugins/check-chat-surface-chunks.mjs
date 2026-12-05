@@ -27,7 +27,7 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const PLUGIN_DIR = path.join(HERE, 'vssaros-chat-surface');
 const LIB = path.join(PLUGIN_DIR, 'lib');
 
-execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
 
 /** 官方占位（真源：官方包里 registration 原文，行号写在这里，便于 dsh 升级后复核）。 */
 const OFFICIAL_ENTRIES = [
@@ -477,6 +477,9 @@ const knownSlots = new Set([...OFFICIAL_ENTRIES.map(o => o.slot), 'conversation.
 	'settings.section', 'settings.vssaros.channel.item',
 	'vssaros.workspaces.session.row.action', 'vssaros.workspaces.session.row.leading',
 	'vssaros.workspaces.session.row.trailing', 'vssaros.workspaces.session.row.hover',
+	// 官方行槽由 client.workspaces.js 的 mirrorSessionRowSlots 镜像到上面的私有槽；
+	// client.forgeMarkers.js 注册到源槽，随后被镜像进当前侧栏树。
+	'sidebar.session.row.trailing',
 	// `settings.launcher`：左下角账号行的官方槽（client.account.js 一直在用，之前没登记）
 	'settings.launcher']);
 for (const o of ourEntries) {
@@ -4748,6 +4751,9 @@ for (const o of ourEntries) {
 	const blank5 = (entrySrc5.match(/const BLANK_SESSION_PARTS = \[([\s\S]*?)\];/) || [])[1] || '';
 	if (!blank5.includes('"./client.worktreeChip.js"')) { bad('新 chunk 没进 BLANK_SESSION_PARTS ⇒ hero 空白屏不会装载'); }
 	if (!wsSrc5.includes('readWtChipBadge')) { bad('client.workspaces.js 没消费跨 chunk 状态（会话行标志会不出现）'); }
+	if (!wsSrc5.includes('forgeWorktreeBadgeOf(sessSnap, s.id)')) {
+		bad('官方 Forge UI 模式不写 vssarosWorktreeChip ⇒ 会话行标志必须回退读 forgeWorktree 投影');
+	}
 	if (!wsSrc5.includes('data-vssaros-wt-row-badge') || !wsSrc5.includes('vssaros-ws-wt-badge')) {
 		bad('client.workspaces.js 必须渲染带稳定锚点的会话行 worktree 标志');
 	}
@@ -4807,6 +4813,8 @@ for (const o of ourEntries) {
 		const t5 = loadChunk('client.workspaces.js', docR, makeWindowStub(docR)).exports.__test || {};
 		const got = typeof t5.readWtChipBadge === 'function' ? t5.readWtChipBadge() : null;
 		if (!got || got.name !== 'feat/temp-1234' || got.ephemeral !== true) { bad('会话行标志读不到跨 chunk 的临时 worktree 状态'); }
+		const fallback = typeof t5.forgeWorktreeBadgeOf === 'function' ? t5.forgeWorktreeBadgeOf({ byId: { 's-1': { projectionValues: { forgeWorktree: { branch: 'feat/official', path: '/repo/wt' } }, cwd: '/repo/wt' } } }, 's-1') : null;
+		if (!fallback || fallback.name !== 'feat/official' || fallback.path !== '/repo/wt') { bad('官方 Forge UI 模式下会话行标志回退读不到 forgeWorktree 投影'); }
 	} catch (e) { bad('readWtChipBadge 行为断言异常：' + String((e && e.message) || e)); }
 
 	if (!problems.some((p) => p.startsWith('worktreeChip：'))) {

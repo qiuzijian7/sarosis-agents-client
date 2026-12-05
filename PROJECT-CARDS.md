@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F9,Q1,T16 -->
+<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T21 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=9 updated=2026-12-04T05:05:56.121Z -->
+<!-- card id=features kind=features rev=10 updated=2026-12-05T11:45:41.560Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -54,10 +54,11 @@
 - **F6** Hero 工作区 chip：从该入口创建项目时，只在 Host 返回已确认项目、且主根出现在官方目录快照后选中主根；创建失败保留原选择，其他入口不触发选中。React/JSDOM 成功与失败回归、聊天界面守卫及发布守卫通过；隔离预览安装失败，未做真机 UI 验证。
 - **F7** Hero 与已登记会话工作区 chip 优先显示关联项目名称，不把主根文件夹名当项目名；Hero 随官方选中 ID、项目名称和目录快照更新，未关联项目时保留官方标题。组件回归覆盖 test3/utils、切换、改名和回退；45 项目标测试、聊天界面守卫、发布一致性检查通过，未部署、未做真机 UI 验证。
 - **F8** Windows 用户级整包两阶段更新：隔离分支 windows-update-staged-restart，提交 f6a4dddfe54、65cb9bc1346。约 745 MB 隔离产品包下载和真实 Inno 暂存期间，聊天输入框均发消息并收流，应用与 Host PID 不变、旧载荷仍运行；真实就绪后点击「重启生效」，2.2.26338 退出，Inno 替换并自动重拉 2.2.26339，注册表和新进程核对成功。真实小型 Inno 夹具覆盖普通退出回滚、否决、系统会话结束。TypeScript、桌面构建及 28 项更新回归通过。继任夹具包不含最后追加的 Electron 兼容补丁，未核对新版再次更新；上游侧栏安装提示仍沿用旧文案。未部署。
+- **F9** 官方 Forge 标记图标补位：client.forgeMarkers.js 在官方 forge 贡献缺席时复刻行尾 worktree 分支图标/变更请求图标与会话头部按钮；client.workspaces.js 的 worktree 行 badge 回退读 forgeWorktree 投影；守卫、4 项新回归及相关既有测试通过，未部署。
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=15 updated=2026-12-05T09:01:59.158Z -->
+<!-- card id=tasks kind=tasks rev=20 updated=2026-12-05T11:45:51.196Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -74,3 +75,8 @@
 - **T13** [done] 将已验收的 Windows 更新改动提交并推送，合并到 main。 — 四个已验收的 Windows 更新提交快进合入 main；正常推送工蜂与 GitHub，并查证三个 main 均为 65cb9bc1346。类型检查与 38 项回归通过，未发版。 (12/04)
 - **T14** [done] 分析当前版本（本仓库打包/运行的 VsSaros + DSH 聊天框）是否支持图像生成：用户能否在聊天框里让 agent — 聊天框生图：插件链路齐备但本机 profile 未列入 bundles，当前会话无 image_generate，实测不可用 (12/04)
 - **T15** [done] 查清多根工作区下，写第二根（F:\PJDB_qiuzijian_main\S1Game\Plugins\GeSkillA — 定位并修复 Windows 多根工作区第二根不授权：physicalRootPath 拒绝盘符路径导致 S1Game 从未注册为可写根；已改源码仓库并通过单测（21 pass / 0 fail / 1 skip），未部署到运行 profile。 (12/05)
+- **T16** [done] 把多根工作区 Windows 第二根授权的修复提交并推送到远端。 — 多根工作区 Windows 第二根授权修复已提交并推送：main 739da743fdf，工蜂与 GitHub 均已更新，远端核对一致；未部署到运行 profile。 (12/05)
+- **T17** [done] 分析 DSH 源码：有审批（approval）等待的会话，左侧栏的会话 item UI 没有任何表现，找出原因并给出处理 — 定位审批对象→字符串归约缺口，交付真实链路、离线/jsdom 复现、修复方案与验证路径；未改代码/未部署 (12/05)
+- **T18** [done] 修复上轮定位的审批对象→字符串归约缺口（toSessionNode 读 .kind），重建 lib/client.ses — 修复审批状态归约、重建生成物、补回归、全守卫通过、提交并推送工蜂与 GitHub（39c0cfbe8af）；未部署 (12/05)
+- **T19** [done] 修复 bug：左侧工作区中的会话 item UI，点击锚点后没有置顶；并分析根因 — 定位为运行 profile 插件版本滞后（0.2.475 无置顶分组），已用 dsh-plugin-deploy 同步 0.2.496 并刷新 rev；置顶区出现、守卫与文件一致性通过；按用户选择未重启 Host (12/05)
+- **T20** [done] 分析 DSH 源码中「会话 item UI 的标记显示」和「聊天框的图标显示」逻辑，找出 worktree 工作区版本缺 — 分析 DSH 官方标记图标显示逻辑并复刻：新增 forge 补位 chunk、行 badge 回退、4 项回归与守卫通过 (12/05)

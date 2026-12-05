@@ -232,6 +232,19 @@ window.__ModuleLoader__.load({
 				return v && typeof v === "object" && v.name ? v : null;
 			} catch { return null; }
 		}
+		/** 官方 Forge UI 模式不再写 vssarosWorktreeChip ⇒ 行 badge 回退到会话投影的 forgeWorktree。 */
+		function forgeWorktreeBadgeOf(list, sessionId) {
+			try {
+				const byId = list && list.byId ? list.byId[sessionId] : null;
+				const values = (byId && byId.projectionValues)
+					|| (list && list.projectionsBySession && list.projectionsBySession[sessionId] && list.projectionsBySession[sessionId].values)
+					|| null;
+				const w = values && values.forgeWorktree;
+				if (!w || typeof w !== "object") { return null; }
+				const name = (typeof w.branch === "string" && w.branch.trim()) || (typeof w.path === "string" && w.path.split(/[\\/]/).filter(Boolean).pop()) || "";
+				return name ? { name, path: typeof w.path === "string" ? w.path : (byId && byId.cwd) || "", ephemeral: false } : null;
+			} catch { return null; }
+		}
 
 		// ══════════ 侧栏「会话 / Bots」页签（2026-11-02，Bots 工作台重构）══════════
 		//
@@ -4463,7 +4476,7 @@ window.__ModuleLoader__.load({
 						const wsText = s.workspaceLabel + (s.rootName && !s.isPrimaryRoot ? " · " + s.rootName : "");
 						decorations.push(react.createElement("span", { key: "pws", style: S.pinnedWsTag, title: wsText }, wsText));
 					}
-					const wtChip = s.isCurrent ? readWtChipBadge() : null;
+					const wtChip = s.isCurrent ? (readWtChipBadge() || forgeWorktreeBadgeOf(sessSnap, s.id)) : forgeWorktreeBadgeOf(sessSnap, s.id);
 					if (wtChip) {
 						decorations.push(react.createElement("span", {
 							key: "wt", className: "vssaros-ws-wt-badge", "data-vssaros-wt-row-badge": "1",
@@ -6499,7 +6512,7 @@ window.__ModuleLoader__.load({
 			// ★ 2026-10-30 会话行状态灯：四态判据 / 待回答条数（守卫真机断言，两处口径不许漂）
 			sessionStatusOf, pendingQuestionsOf, RING_LABEL,
 			nextKeyIndex,
-			readWtChipBadge,
+			readWtChipBadge, forgeWorktreeBadgeOf,
 			badgeNumOf, tabBadgeCounts, visibleSessionIdsOf,
 			SESSION_ORDER_KEY, toIdSet, normalizeOrderMap, sortBySavedOrder, orderGroupSessions, moveWithin, canDrop,
 			SESSION_PAGE_SIZE, visibleSessions,
