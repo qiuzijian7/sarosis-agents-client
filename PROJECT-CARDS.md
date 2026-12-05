@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T21 -->
+<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T37 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -58,7 +58,7 @@
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=20 updated=2026-12-05T11:45:51.196Z -->
+<!-- card id=tasks kind=tasks rev=36 updated=2026-12-05T15:29:44.289Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -80,3 +80,19 @@
 - **T18** [done] 修复上轮定位的审批对象→字符串归约缺口（toSessionNode 读 .kind），重建 lib/client.ses — 修复审批状态归约、重建生成物、补回归、全守卫通过、提交并推送工蜂与 GitHub（39c0cfbe8af）；未部署 (12/05)
 - **T19** [done] 修复 bug：左侧工作区中的会话 item UI，点击锚点后没有置顶；并分析根因 — 定位为运行 profile 插件版本滞后（0.2.475 无置顶分组），已用 dsh-plugin-deploy 同步 0.2.496 并刷新 rev；置顶区出现、守卫与文件一致性通过；按用户选择未重启 Host (12/05)
 - **T20** [done] 分析 DSH 源码中「会话 item UI 的标记显示」和「聊天框的图标显示」逻辑，找出 worktree 工作区版本缺 — 分析 DSH 官方标记图标显示逻辑并复刻：新增 forge 补位 chunk、行 badge 回退、4 项回归与守卫通过 (12/05)
+- **T21** [done] 把当前工作区改动提交并推送到远端 — 提交 3101d01baa2（Forge 标记补位+回归+项目卡+hook 版本号）并推送工蜂/GitHub，两端 main 与本地一致 (12/05)
+- **T22** [done] 查清 pjdb_main 工作区的 GeSkill 编辑器 UI 会话为什么仍弹访问权限 UI。 — 查清 GeSkill 会话弹权限：workbench-master 创建执行会话只传单个 cwd、不携带根集合，foundation 多根注册从未被调用；与上一轮 Windows 第二根修复无关（该修复已生效）。 (12/05)
+- **T23** [done] 修复 workbench-master 创建执行会话时只传单个 cwd、不携带工作区根集合，导致 foundation — 修复 workbench-master 执行会话不带根集合：ensureSession 后调 foundation 绑定全部工作区根；新增 4 项回归测试，typecheck + 667 测试全过；未部署（profile 装 0.6.4，源码 0.6.3）。 (12/05)
+- **T24** [done] 分析「当前工作区插件失效」的原因，给出有证据的结论。 — workbench-master 插件失效根因：插件于 22:01:37 重新部署，但 DSH Host（PID 53072）启动于 21:39:59 且未重启，内存里跑的是旧代码；插件本身已正确登记在 bundles，与本轮源码改动无关。 (12/05)
+- **T25** [done] 查清为什么升级 IDE 后没有使用最新版本的 workbench-master 插件（运行 profile 是 0.6. — 查清升级 IDE 不更新 workbench-master 的原因：它不随 IDE 打包，profile 依赖指向本机 worktree 的 0.6.4 tgz；升级 IDE 只更新指向 IDE 安装目录的那些插件。 (12/05)
+- **T26** [done] 查清 worktree（fix-master-right-sidebar-063）上的修改是否已提交和推送。 — worktree 0.6.4 侧栏改动已提交 f32d276 并推送；main 多根修复 86090b9 提交后 --no-ff 合并得 809350a 并推送，远端一致；合并后 typecheck + 669 测试全过。 (12/05)
+- **T27** [done] 把 workbench-master 仓库的 origin 改成 SSH URL，使以后直接 git push 就能用。 — workbench-master 仓库 origin 已改为 SSH URL（仅该仓库，未动全局配置）；main 与 worktree 实测裸 git push 均成功，worktree 上游跟踪已修好。 (12/05)
+- **T28** [done] 分析本工作区（sarosis-agents-client）几个会话今天的改动在升级 IDE 后为何全部未生效（升级前生效 — 今天三个改动升级 IDE 后未生效的根因：IDE 目录与源码一致（未被覆盖），但运行 profile 的 chat-surface 仍是 0.2.475 旧版、缺 forgeMarkers.js；修法是用 dsh-plugin-deploy 同步 profile。 (12/05)
+- **T29** [done] 给出「源码 → IDE 安装包 → 运行 profile」三层产物不一致问题的根本解决方案，避免以后每次升级 IDE 后 — 给出三层产物不一致的根治方案：根因是 profile 里的插件是实体拷贝、升级 IDE 不重装；方案含 dsh-plugin-deploy 同步、升级后自动校验守卫、以及改用 IDE 目录直连三种路径与各自代价。 (12/05)
+- **T30** [done] 改的是运行环境的加载方式，必须先在虚拟 DSH 验证通过，再应用到当前 profile；不得直接改活动 profile。 — 盘点今天 3 个提交：foundation 多根修复已生效；chat-surface 的两项改动（侧栏审批状态、Forge 标记补位）均未生效，因运行 profile 仍是 0.2.475 旧版且缺 forgeMarkers.js。 (12/05)
+- **T31** [done] 给出完整操作流程的步骤分解，并逐方案说明该流程如何变化、仍需人工做什么、有什么未验证风险。 — 把修复方案放回完整操作流程对比：发现 IDE 的 profile-seed 用 tgz 依赖（自带 0.2.497），而活动 profile 是 file: 指向 IDE 目录——升级 IDE 不会覆盖已有 profile，故 B 方案需额外注意 seed 语义。 (12/05)
+- **T32** [done] 找到 seed.json / generatorRevision / fingerprints 的消费代码，给出升级时是 — 澄清 B 方案关键未验证点：seed.json 运行时不读、installedReconcile 刻意只读、marketplace 唯一 writeFile 只写临时目录——升级 IDE 不会改写已有 profile 依赖声明，B 不会被改回；剩余风险仅 IDE 换路径导致 junction 失效。 (12/05)
+- **T33** [done] 兜底脚本只检测与重建 junction，不改依赖声明；同步走 dsh-plugin-deploy，不手工改 profil — GeSkill 会话仍需审批的根因：运行 profile 的 workbench-master 0.6.4 不含多根修复（grep bindWorkspaceRoots 无命中），源码 main 有但从未构建部署；Host 已重启（PID 35496）故非缓存问题。 (12/05)
+- **T34** [done] 重启 DSH Host 会中断所有会话，需用户确认后才执行；构建与部署可先做。 — workbench-master 多根修复已构建打包并部署到运行 profile（依赖改指向 main/dist 新 tgz，pnpm install 后 profile 含 bindWorkspaceRoots）；install 冲掉了 chat-surface 已补同步回 0.2.497；Host 未重启（用户选择自行决定）。 (12/05)
+- **T35** [done] 分析 codebase（代码图谱）是否生效 — 实测判定 codebase 生效：workspace 落点 + treesitter 真解析 + 保鲜监听，结构/符号/依赖/追踪/变更查询全通过；已给出 20000 上限与近似口径边界 (12/05)
+- **T36** [done] 把左侧栏的「置顶」会话 UI 移到会话/bots tab 栏上方，作为固定在左侧栏的区域（切换 tab 不消失） — 置顶区已固定到会话/Bots页签上方；守卫、回归与反向突变验证通过 (12/05)

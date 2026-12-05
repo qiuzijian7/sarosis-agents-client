@@ -2588,7 +2588,8 @@ window.__ModuleLoader__.load({
 				headT: { flex: "1 1 auto", fontSize: 12.5 },
 				iconBtn: { background: "none", border: "none", color: "inherit", cursor: "pointer", padding: "2px 4px", borderRadius: 4, fontSize: 12, lineHeight: 1 },
 				list: { flex: "1 1 auto", minHeight: 0, overflowY: "auto" },
-				pinnedZone: { margin: "4px 4px 6px", padding: "2px 2px 4px", borderRadius: 10, border: "1px dashed var(--dsw-alias-border-l2, #383838)", background: "var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.04))" },
+				// 固定在页签条上方（flex:0 0 auto + 自身限高滚动）⇒ 切页签不消失、会话树滚动不带着它跑。
+				pinnedZone: { flex: "0 0 auto", maxHeight: "34vh", overflowY: "auto", margin: "6px 8px 0", padding: "2px 2px 4px", borderRadius: 10, border: "1px dashed var(--dsw-alias-border-l2, #383838)", background: "var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.04))" },
 				pinnedSec: { display: "flex", alignItems: "center", gap: 6, padding: "7px 8px 3px", fontSize: 11, fontWeight: 600, color: "var(--dsw-alias-brand-primary-new-colorprimary-new-color, #4176e6)" },
 				pinnedSecCt: { fontWeight: 500, color: "var(--dsw-alias-label-tertiary, #737373)" },
 				pinnedWsTag: { flex: "0 0 auto", fontSize: 9.5, lineHeight: "15px", padding: "0 6px", borderRadius: 4, border: "1px solid var(--dsw-alias-border-l2, #383838)", color: "var(--dsw-alias-label-tertiary, #737373)", maxWidth: 96, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
@@ -5934,11 +5935,6 @@ window.__ModuleLoader__.load({
 							onClick: () => Promise.resolve(workbenchService.showWorkspace(w.workspaceId, activeWorkbench)).catch(e => say('重新显示失败：' + errText(e), 'error')),
 						}, w.title || w.path || w.workspaceId))) : null,
 					react.createElement("div", { style: S.list, "data-vssaros-session-list": q ? "search" : viewOptions.groupBy },
-						// ★ 顶部「置顶」分组（codex 同款）：跨工作区聚合，原分组已在 partitionPinnedRows 里去重
-						pinnedSplit.pinned.length > 0 ? react.createElement("div", { key: "pinned", "data-vssaros-pinned-zone": "1", style: S.pinnedZone },
-							react.createElement("div", { style: S.pinnedSec }, "📌 " + vt("pinnedSection"),
-								react.createElement("span", { style: S.pinnedSecCt }, String(pinnedSplit.pinned.length))),
-							pinnedSplit.pinned.map((s) => react.createElement("div", { key: s.id }, renderSessions({ kind: "list", key: "pinned", sessions: [s] })))) : null,
 						shown.length === 0 && pinnedSplit.pinned.length === 0 ? react.createElement("div", { style: { padding: "10px 8px", fontSize: 12, color: "var(--dsw-alias-label-tertiary, #737373)" } }, activeWorkbench ? '尚无本工作台会话，可在 AI 助手中选择工作区开始。' : "暂无工作区") : null,
 						shown.map((row) => {
 							if (row.kind === "list") { return react.createElement("div", { key: row.key }, renderSessions(row)); }
@@ -6256,8 +6252,15 @@ window.__ModuleLoader__.load({
 							}, "复制标题"));
 					})(),
 				);
-				// 外层：页签条常驻，两个页签**互斥渲染**（在 Bots 页签时不渲染工作区树 ⇒ 不白跑）。
+				// ★ 置顶区固定在侧栏页签条**上方**：不受「会话 / Bots」切换和会话列表滚动影响。
+				// 与 sessionsPane 共用同一份 partitionPinnedRows / renderSessions ⇒ 去重、置顶序、行内菜单与拖拽口径不变。
+				const pinnedZone = pinnedSplit.pinned.length > 0 ? react.createElement("div", { "data-vssaros-pinned-zone": "1", style: S.pinnedZone },
+					react.createElement("div", { style: S.pinnedSec }, "📌 " + vt("pinnedSection"),
+						react.createElement("span", { style: S.pinnedSecCt }, String(pinnedSplit.pinned.length))),
+					pinnedSplit.pinned.map((s) => react.createElement("div", { key: s.id }, renderSessions({ kind: "list", key: "pinned", sessions: [s] })))) : null;
+				// 外层：置顶区 + 页签条常驻，两个页签**互斥渲染**（在 Bots 页签时不渲染工作区树 ⇒ 不白跑）。
 				return react.createElement("div", { style: { display: "flex", flexDirection: "column", minHeight: 0, flex: "1 1 auto" } },
+					pinnedZone,
 					tabBar,
 					view === "bots" ? botsPane() : sessionsPane);
 			}

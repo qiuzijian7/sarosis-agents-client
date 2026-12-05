@@ -2704,6 +2704,23 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			problems.push('client.workspaces.js: tabBar 不许再渲染/追加「+ 新建会话」按钮（2026-11-13 用户要求移除）✗');
 		}
 	}
+	// ★ 2026-12-05（用户要求「置顶 UI 在会话/Bots 页签条的上方，固定在左侧栏」）：
+	//   ① pinnedZone 必须是外层 return 的**第一个子节点**（在 tabBar 之前）⇒ 切页签不消失；
+	//   ② 不许再嵌回会话列表滚动容器（切 Bots 会连它一起卸载）；
+	//   ③ 固定区自身 flex:0 0 auto + 限高滚动（置顶多条时不把页签挤出视口）。
+	{
+		const zoneAt = ws.indexOf("const pinnedZone = pinnedSplit.pinned.length > 0");
+		const returnAt = ws.indexOf("// 外层：置顶区 + 页签条常驻");
+		const anchorAt = ws.indexOf("data-vssaros-pinned-zone");
+		if (zoneAt < 0 || returnAt < 0 || zoneAt > returnAt || anchorAt < 0 || anchorAt < zoneAt) {
+			problems.push("client.workspaces.js: 置顶区必须作为外层固定区定义在页签条之前（在会话列表滚动容器之外）✗");
+		} else if (!/pinnedZone,\s*tabBar,/.test(ws.slice(returnAt))) {
+			problems.push("client.workspaces.js: 外层 return 必须是 pinnedZone 在 tabBar 之前（切页签仍显示）✗");
+		}
+		if (!/pinnedZone: \{[^}]*flex: \"0 0 auto\"[^}]*maxHeight/.test(ws)) {
+			problems.push("client.workspaces.js: 置顶区样式必须 flex:0 0 auto + 限高滚动（固定区不挤走页签）✗");
+		}
+	}
 	// 负对照：旧链路（归档 → 删盘）不许回来
 	if (/archiveSession\(sid\)\)\s*\.then\(wipe/.test(ws)) {
 		problems.push('client.workspaces.js: 删除又改回「先归档再删盘」了 ⇒ 会污染「已归档」列表 ✗（2026-11-02）');

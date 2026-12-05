@@ -331,6 +331,27 @@ test('obsolete diagnostic creation event does not call a client refresh', async 
 	assert.equal(f.refreshes(), 0);
 });
 
+test('pinned zone stays above the sidebar tabs and survives switching to Bots', async t => {
+	const record = project();
+	const f = await mount(t, {
+		ide: [{ id: 'saved-group', name: 'Old label', roots: record.roots, codeWorkspacePath: record.codeWorkspacePath }],
+		items: [{ workspaceId: 'one', path: record.roots[0].path, sessionIds: ['pinned', 'recent'] }],
+		sessions: { pinned: { title: 'A pinned session', updatedAt: 2 }, recent: { title: 'B most recent session', updatedAt: 3 } },
+		pinned: ['pinned'],
+	});
+	const zone = f.find('[data-vssaros-pinned-zone]');
+	const tabs = f.find('[data-vssaros-sidebar-tabs]');
+	assert.ok(zone && tabs, '置顶区与会话/Bots 页签条都要渲染');
+	assert.ok(zone.compareDocumentPosition(tabs) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, '置顶区必须在页签条上方');
+	assert.equal(zone.closest('[data-vssaros-session-list]'), null, '置顶区不许再嵌在会话列表的滚动容器里');
+	assert.equal(zone.querySelectorAll('[data-test-session="pinned"]').length, 1, '置顶会话只出现一次');
+	await f.click('[data-vssaros-sidebar-tab="bots"]');
+	assert.equal(f.find('[data-vssaros-sidebar-tab="bots"]').getAttribute('aria-selected'), 'true');
+	assert.equal(f.find('[data-vssaros-pinned-zone] [data-test-session="pinned"]').textContent.includes('A pinned session') || f.find('[data-vssaros-pinned-zone]').textContent.includes('📌'), true, '切到 Bots 后固定置顶区仍显示');
+	await f.click('[data-vssaros-sidebar-tab="sessions"]');
+	assert.ok(f.find('[data-vssaros-pinned-zone]'), '切回会话页签后置顶区仍显示');
+});
+
 test('live managed metadata keeps session pins, manual order, and search joined to the original group', async t => {
 	const record = project();
 	const f = await mount(t, {
