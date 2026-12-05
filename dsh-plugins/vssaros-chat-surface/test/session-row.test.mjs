@@ -40,7 +40,9 @@ function loadChunk(name) {
 const rowModule = loadChunk('client.sessionRow.js');
 loadChunk('client.conversationHeader.js');
 const workspaces = loadChunk('client.workspaces.js');
-const dictionary = JSON.parse(readFileSync(new URL('../../../dsh-runtime/0.2.2-rc.2/node_modules/@deepseek-ai/dsh-client-ui-workspace/locale/zh.json', import.meta.url), 'utf8'));
+const bundled = JSON.parse(readFileSync(new URL('../../dsh-compat.json', import.meta.url), 'utf8')).bundled;
+const officialWorkspace = new URL(`../../../dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh-client-ui-workspace/`, import.meta.url);
+const dictionary = JSON.parse(readFileSync(new URL('locale/zh.json', officialWorkspace), 'utf8'));
 const t = (key, args = {}) => Object.entries(args).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), dictionary[key] ?? key);
 const listeners = new Set();
 const emit = () => { for (const listener of listeners) { listener(); } };
@@ -231,7 +233,7 @@ test('添加工作区：取消、创建失败、导航失败后只重试打开',
 
 test('官方行适配保留本地列表与操作', async context => {
 	try {
-		assert.equal(state.officialSessionRowVersion, '0.2.2-rc.2');
+		assert.equal(state.officialSessionRowVersion, bundled);
 		assert.deepEqual(Object.keys(spec.children).sort(), ['vssaros.workspaces.session.row.action', 'vssaros.workspaces.session.row.hover', 'vssaros.workspaces.session.row.leading', 'vssaros.workspaces.session.row.trailing']);
 		assert.equal(state.workspacesReplaced, true);
 		assert.equal(state.workspacesError, undefined);
@@ -310,6 +312,13 @@ test('官方行适配保留本地列表与操作', async context => {
 			byId: { child: { running: true } }, projectionsBySession: { 'session-2': { values: { subagentCatalog: [{ id: 'child' }] } } },
 		}, new Map());
 		assert.equal(node.runningSubagentCount, 1);
+		// uiSession.sessionStatus 发布的是 PendingApproval 等对象（.kind）；旧字符串形态仍兼容。
+		const pendingRow = { id: 'session-3', title: '待审批', at: 1 };
+		const emptyList = { byId: {}, projectionsBySession: {} };
+		const officialStatus = new Map([['session-3', { running: true, pendingInteraction: { kind: 'approval', key: 'approval:1', sessionId: 'session-3' }, completionUnread: false }]]);
+		assert.equal(rowModule.toSessionNode(pendingRow, emptyList, officialStatus).pendingInteraction, 'approval');
+		assert.equal(rowModule.toSessionNode(pendingRow, emptyList, new Map([['session-3', { pendingInteraction: 'plan-review' }]])).pendingInteraction, 'plan-review');
+		assert.equal(rowModule.toSessionNode(pendingRow, emptyList, new Map([['session-3', { pendingInteraction: { kind: 'other' } }]])).pendingInteraction, undefined);
 		await mouse(document.querySelector('[data-vssaros-more-sessions]'), 'click');
 		assert.equal(document.querySelectorAll('[data-session-item]').length, 25);
 		const transfer = { setData() {}, effectAllowed: '', dropEffect: '' };
@@ -334,7 +343,7 @@ test('官方行适配保留本地列表与操作', async context => {
 		assert.ok(document.querySelector('[data-vssaros-official-session-row]').textContent.includes('dsh-sidebar-paint-inset'));
 		loadChunk('client.sessionRow.js');
 		assert.equal(document.querySelectorAll('[data-vssaros-official-session-row]').length, 1);
-		const menuBuild = await build({ entryPoints: [new URL('../../../dsh-runtime/0.2.2-rc.2/node_modules/@deepseek-ai/dsh-client-ui-workspace/src/client/session-actions/context-menus.tsx', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')], bundle: true, write: false, platform: 'node', format: 'cjs' });
+		const menuBuild = await build({ entryPoints: [new URL('src/client/session-actions/context-menus.tsx', officialWorkspace).pathname.replace(/^\/(\w:)/, '$1')], bundle: true, write: false, platform: 'node', format: 'cjs' });
 		const module = { exports: {} };
 		new Function('module', 'exports', menuBuild.outputFiles[0].text)(module, module.exports);
 		module.exports.registerSessionMenus(ctx, { pinSession: ctx.uiWorkspace.pinSession, forkSession: ctx.uiWorkspace.forkSession });

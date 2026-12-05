@@ -8,10 +8,17 @@ import css from './sessionRow.module.css';
 
 export const OFFICIAL_VERSION = __DSH_SESSION_ROW_VERSION__;
 
+/** 官方 tree.ts 的 visiblePendingKind：把 domain-owned 交互对象归约成侧栏行的字符串形态。 */
+function visiblePendingKind(kind) {
+	return kind === 'approval' || kind === 'plan-review' || kind === 'question' ? kind : undefined;
+}
+
 export function toSessionNode(row, list, statuses) {
 	const summary = list.byId?.[row.id] ?? {};
 	const status = statuses.get(row.id);
 	const pending = status?.pendingInteraction;
+	// uiSession.sessionStatus 里是 PendingApproval 等对象（.kind）；旧的字符串形态继续兼容。
+	const pendingInteraction = visiblePendingKind(typeof pending === 'string' ? pending : pending?.kind);
 	return {
 		id: row.id,
 		title: row.title,
@@ -21,7 +28,7 @@ export function toSessionNode(row, list, statuses) {
 		updatedAt: row.at,
 		cwd: summary.cwd || undefined,
 		running: status?.running ?? summary.running ?? row.status === 'running',
-		pendingInteraction: pending === 'approval' || pending === 'plan-review' || pending === 'question' ? pending : undefined,
+		pendingInteraction,
 		completed: status?.completionUnread === true,
 		runningSubagentCount: list.projectionsBySession?.[row.id]?.values.subagentCatalog?.reduce(
 			(count, child) => count + ((statuses.get(child.id)?.running ?? list.byId?.[child.id]?.running) === true ? 1 : 0), 0,
