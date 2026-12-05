@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T37 -->
+<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T38 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -58,7 +58,7 @@
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=36 updated=2026-12-05T15:29:44.289Z -->
+<!-- card id=tasks kind=tasks rev=37 updated=2026-12-05T15:34:02.401Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -96,3 +96,4 @@
 - **T34** [done] 重启 DSH Host 会中断所有会话，需用户确认后才执行；构建与部署可先做。 — workbench-master 多根修复已构建打包并部署到运行 profile（依赖改指向 main/dist 新 tgz，pnpm install 后 profile 含 bindWorkspaceRoots）；install 冲掉了 chat-surface 已补同步回 0.2.497；Host 未重启（用户选择自行决定）。 (12/05)
 - **T35** [done] 分析 codebase（代码图谱）是否生效 — 实测判定 codebase 生效：workspace 落点 + treesitter 真解析 + 保鲜监听，结构/符号/依赖/追踪/变更查询全通过；已给出 20000 上限与近似口径边界 (12/05)
 - **T36** [done] 把左侧栏的「置顶」会话 UI 移到会话/bots tab 栏上方，作为固定在左侧栏的区域（切换 tab 不消失） — 置顶区已固定到会话/Bots页签上方；守卫、回归与反向突变验证通过 (12/05)
+- **T37** [done] 给出该会话仍需审批的真实原因（带证据），区分「未重启」「会话未重建」「根集合为空」等可能。 — GeSkill 会话仍需审批的根因：Host（PID 35496，23:05:42 启动）早于部署（23:14:31）8.8 分钟，内存里跑的是旧版 workbench-master；磁盘上两处修复都已在 profile 里。 (12/05)
