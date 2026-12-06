@@ -27,10 +27,9 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const PLUGIN_DIR = path.join(HERE, 'vssaros-chat-surface');
 const LIB = path.join(PLUGIN_DIR, 'lib');
 
-// ⚠ 2026-12-06：client-registration.test.mjs 的 fixture 仍按旧 loader 写 staticModules: {react}，
-// 与仓库已 bundled 的 0.2.3-alpha.4（要求注册数组）不兼容 ⇒ options.staticModules is not iterable 基线失败。
-// 该文件与本守卫的 chunk 接线断言无关，暂不进内嵌单测列表，避免守卫主体整体空跑（单独修复需适配 mainRealm.script）。
-execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
+// client-registration.test.mjs 用真实 bundled 的 ClientModuleSystem 验 chunk 注册与装载；
+// 2026-12-06 升级 0.2.3-alpha.4 后已适配 registration 数组与 parseBootManifest wire。
+execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
 
 /** 官方占位（真源：官方包里 registration 原文，行号写在这里，便于 dsh 升级后复核）。 */
 const OFFICIAL_ENTRIES = [

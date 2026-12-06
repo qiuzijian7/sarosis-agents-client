@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { registerPageRouteOnce as loop } from '../vssaros-loop/lib/index.js';
 import { registerPageRouteOnce as marketplace } from '../vssaros-marketplace/lib/index.js';
@@ -82,8 +84,11 @@ test('three actual page effects use the guard; tools and optional injections sta
 	}
 });
 
-test('helper works with the actual rc.5 WebServer register/disposer without opening a port', async () => {
-	const { WebServer } = await import('../../dsh-runtime/0.2.2-rc.5/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js');
+test('helper works with the actual bundled WebServer register/disposer without opening a port', async () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+	const { bundled } = JSON.parse(readFileSync(path.join(root, 'dsh-plugins/dsh-compat.json'), 'utf8'));
+	const webServerModule = path.join(root, `dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js`);
+	const { WebServer } = await import(pathToFileURL(webServerModule).href);
 	const webServer = { exact: new Map(), prefixes: new Map(), register: WebServer.prototype.register };
 	const a = loop({ webServer }, route(() => 'host'));
 	const b = loop({ webServer }, route(() => 'persona'));

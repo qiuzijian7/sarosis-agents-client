@@ -16,16 +16,18 @@ const owner = '@vssaros/dsh-chat-surface';
 const chunks = ['client.promptTransport.js', 'client.interactionRecovery.js', 'client.submissionControls.js', 'client.modelAccounts.js', 'client.account.js', 'client.appUpdate.js'];
 const { bundled } = JSON.parse(fs.readFileSync(path.join(ROOT, 'dsh-plugins/dsh-compat.json'), 'utf8'));
 const runtimeRoot = process.env.DSH_RUNTIME_ROOT || path.join(ROOT, `dsh-runtime/${bundled}`);
-const result = await build({ entryPoints: [path.join(runtimeRoot, 'node_modules/@deepseek-ai/dsh-client-modules/src/client/system.ts')], bundle: true, format: 'esm', platform: 'browser', write: false });
-const { ClientModuleSystem } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
+const result = await build({ entryPoints: [path.join(runtimeRoot, 'node_modules/@deepseek-ai/dsh-client-modules/src/client/index.ts')], bundle: true, format: 'esm', platform: 'browser', write: false });
+const { ClientModuleSystem, parseBootManifest } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
+const entryUrl = `/??${owner}/client.js&rev=test-rev`;
+const boot = { rev: 'test-rev', entries: [{ id: owner, rev: 'test-rev', url: entryUrl, external: ['react'], inject: [] }], batches: [{ phase: 'application', url: entryUrl, rev: 'test-rev', entries: [owner] }] };
 
 function fixture(mutate = value => value) {
 	const window = {};
 	const requests = [];
 	const target = { mode: 'queue', pendingQueue: [] };
 	const system = new ClientModuleSystem({
-		manifest: { version: 1, modules: [{ id: owner, rev: 'test-rev', url: `/??${owner}/client.js&rev=test-rev`, external: ['react'], inject: [] }] },
-		staticModules: { react: React },
+		manifest: parseBootManifest(boot),
+		staticModules: [{ id: 'react', factory: () => ({ ...React }) }],
 		bootstrapModule: { id: '@deepseek-ai/dsh-client-modules', exports: {} },
 		registrationTarget: target,
 		loadBundle: async url => {

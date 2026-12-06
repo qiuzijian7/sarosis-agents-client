@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F12,Q1,T57 -->
+<!-- deep-ptc:project-cards v1 next=R20,F13,Q1 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=12 updated=2026-12-06T00:45:38.522Z -->
+<!-- card id=features kind=features rev=13 updated=2026-12-06T12:36:26.949Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -57,10 +57,11 @@
 - **F9** 官方 Forge 标记图标补位：client.forgeMarkers.js 在官方 forge 贡献缺席时复刻行尾 worktree 分支图标/变更请求图标与会话头部按钮；client.workspaces.js 的 worktree 行 badge 回退读 forgeWorktree 投影；守卫、4 项新回归及相关既有测试通过，未部署。
 - **F10** F10 修复 Host 意外退出导致的 dsh 侧白屏：dshViewHost._showHostUnavailable 删除「无 pageSurface ⇒ about:blank」分支，聊天页与插件页统一加载 unavailablePageUrl 本地状态页；hostUnavailable 标记保持 setConnection 恢复自动重载，_checkPageAlive 在 !connection 时跳过体检避免看门狗误判。同步改 common/dshViewHostUnavailable.ts 注释与 dshViewHostUnavailable.test.ts 接线守卫（新增 2 项断言）。验证：改动前后 compile-check-ts-native 均 exit 0；目标单测 13 passing；反向突变（改回 about:blank）守卫按预期变红；check-desktop-caption-menu 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
 - **F11** F11 任务要求重启 Host 时显示重启状态页：dshHarnessChannel 加 _hostWasRunning 标志，在 supervisor 状态进入 starting 且曾运行过时自动调用 _views.beginHostRestart()，覆盖显式重启命令与 Host 意外退出后被自动重拉；beginHostRestart 加幂等；error 且重启中由 showHostRestartError 显示原因，setConnection 恢复时自动重载。dshViewHostUnavailable.test.ts 新增 2 项接线断言。验证：改动前后 compile-check-ts-native exit 0；目标单测 13 passing；反向突变（移除 starting 挂钩）守卫按预期变红；caption 守卫 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
+- **F12** F12 Build #359 打包门禁 4 个回归失败修复（runtime 0.2.3-alpha.4 升级后测试/守卫同步）：pack-optimization.test.mjs 补 patchDshSessionSurface vm 桩；page-route-owners.test.mjs 按 dsh-compat.json 的 bundled 动态定位 WebServer；client-registration.test.mjs 用 registration 数组 + parseBootManifest wire；check-chat-surface-chunks.mjs 把该测试加回内嵌单测列表。验证：generate-exe.ps1:63 完整清单 230 项 pass 229 / fail 0 / skip 1 / EXIT=0；守卫 EXIT=0；#64 反向突变按预期变红。首次并发跑出现 #124 EBUSY（Inno 编译后 exe 瞬时锁）与改动无关，无并发重跑全绿。未改生产代码，未部署。
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=56 updated=2026-12-06T11:07:42.478Z -->
+<!-- card id=tasks kind=tasks rev=58 updated=2026-12-06T11:39:47.543Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -118,3 +119,5 @@
 - **T54** [done] 修复运行 profile 的 chat-surface 回退问题，避免下次升级 IDE 后重启时置顶 UI 再次丢失 — 运行 profile lock 已重算自洽、真机 GUI 置顶区恢复；源码新增启动期漂移检测+随包 pnpm --lockfile-only 重算与 4 项回归，typecheck 与 27 项单测全绿，未重启 Host (12/06)
 - **T55** [done] 说明如何从根本上解决置顶 UI 在升级后、重启时复发的问题。 — 给出产品级根治方案：随包产物单一真源、兼容旧 profile 的事务迁移、安装后统一对账和真实 Windows N→N+1 发版门禁；未实施或发布。 (12/06)
 - **T56** [done] 查清 session-feee9475-5afb-4774-85dc-296da4ab5a43 在 worktree 中 — 查明该会话 worktree 图标缺失根因：create_worktree 与官方 Forge 投影体系不相交，附会话日志、源码 file:line 与 GUI DOM 实证 (12/06)
+- **T57** [done] 修复 worktree 图标不显示：让会话行的 badge 与补位图标在 forgeWorktree 为空时回退读官方 — 修复 worktree 图标：两处渲染入口回退读 row.projections.values.worktree.created[]，单测/守卫/离线复现/真机 GUI 全验收 (12/06)
+- **T58** [done] 提交当前改动、push 到远端、merge 到 main — 两个提交推送到工蜂与 GitHub 的 main；本地/工蜂/GitHub 三方 main 均为 7cce15eb2b0，工作区干净，类型检查与守卫通过，无需额外 merge（本就在 main） (12/06)
