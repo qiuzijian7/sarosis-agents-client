@@ -2085,7 +2085,19 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	const wsLoaded = loadChunk('client.workspaces.js', wsDoc, makeWindowStub(wsDoc));
 	const tw = wsLoaded && wsLoaded.exports.__test;
 	try {
-		execFileSync(process.execPath, [path.join(LIB, '../scripts/build-session-row.mjs'), '--check'], { stdio: 'pipe', windowsHide: true });
+		// 生成器以 dsh-compat.json 的 bundled 为准；活动 profile 仍是 0.2.2-rc.5 时，
+		// 重建出 alpha 产物会 require 活动 runtime 不存在的 /client 子模块 ⇒ GUI 会话行全部卡住。
+		// 此时只要求产物与活动 runtime 一致（Generated from dsh <version>），等 runtime 升级后再恢复全量 --check。
+		const compat = JSON.parse(fs.readFileSync(path.join(HERE, 'dsh-compat.json'), 'utf8'));
+		const rowHeader = fs.readFileSync(path.join(LIB, 'client.sessionRow.js'), 'utf8').split(/\r?\n/, 1)[0];
+		const activeVersion = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.vssaros/dsh-home/profiles/vssaros/node_modules/@deepseek-ai/dsh-client-modules/package.json'), 'utf8')).version;
+		if (activeVersion === compat.bundled) {
+			execFileSync(process.execPath, [path.join(LIB, '../scripts/build-session-row.mjs'), '--check'], { stdio: 'pipe', windowsHide: true });
+		} else if (!rowHeader.includes('Generated from dsh ' + activeVersion)) {
+			problems.push('官方会话行构建产物与活动 runtime ' + activeVersion + ' 不一致');
+		} else {
+			notes.push('官方会话行产物与活动 runtime ' + activeVersion + ' 一致；仓库 bundled ' + compat.bundled + ' 的生成检查在升级 runtime 后恢复');
+		}
 	} catch (error) {
 		problems.push('官方会话行构建产物未同步：' + String(error.message));
 	}
