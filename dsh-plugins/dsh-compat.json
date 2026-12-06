@@ -1,8 +1,23 @@
 {
   "schema": 1,
-  "generatedAt": "2026-11-24T00:00:00Z",
-  "bundled": "0.2.2-rc.5",
+  "generatedAt": "2026-12-06T00:00:00Z",
+  "bundled": "0.2.3-alpha.4",
   "versions": [
+    {
+      "version": "0.2.3-alpha.4",
+      "verifiedAt": "2026-12-06",
+      "checks": [
+        "registry-dist-tag",
+        "engines-node",
+        "runtime-smoke",
+        "runtime-version-selfreport",
+        "profile-seed-build",
+        "profile-seed-host-boot",
+        "check-dsh-release-require-runtime"
+      ],
+      "bridgePlugin": ">=0.1.2",
+      "notes": "npm alpha（dist-tags.alpha=0.2.3-alpha.4；latest/next 仍为 0.2.2-rc.5）。engines.node 收紧为 ^24.22.3 || >=26.13.1（本机托管 Node v26.13.1 满足），官方包整体抬到 0.2.3-alpha.4、cordis ~4.2.0-alpha.3；与 0.2.2-rc.5 的 52 个随包插件/IDE 兼容性由隔离 DSH 冒烟验证。"
+    },
     {
       "version": "0.2.2-rc.5",
       "verifiedAt": "2026-11-24",

@@ -138,14 +138,15 @@ export function patchToolFsSource(source) {
 		library ? TOOL_FS_LIB_NEW : TOOL_FS_TS_NEW, 'tool fs resolve options');
 }
 
-/** Patch the reviewed dsh 0.2.2-rc.5 Windows process sandbox to honor additionalWritableRoots. */
+/** Patch the reviewed dsh 0.2.2-rc.5 / 0.2.3-alpha.4 Windows process sandbox to honor additionalWritableRoots. */
 export function patchDshMultiRootAcl(runtimeDir) {
 	const base = join(runtimeDir, 'node_modules', '@deepseek-ai');
 	const localManifest = JSON.parse(readFileSync(join(base, 'dsh-sandbox-local', 'package.json'), 'utf8'));
 	const runnerManifest = JSON.parse(readFileSync(join(base, 'dsh-sandbox-windows-acl', 'package.json'), 'utf8'));
-	if (localManifest.name !== '@deepseek-ai/dsh-sandbox-local' || localManifest.version !== '0.2.2-rc.5'
-		|| runnerManifest.name !== '@deepseek-ai/dsh-sandbox-windows-acl' || runnerManifest.version !== '0.2.2-rc.5') {
-		throw new Error(`DSH multi-root ACL patch requires reviewed 0.2.2-rc.5 packages; received ${localManifest.version} / ${runnerManifest.version}`);
+	const REVIEWED_VERSIONS = new Set(['0.2.2-rc.5', '0.2.3-alpha.4']);
+	if (localManifest.name !== '@deepseek-ai/dsh-sandbox-local' || !REVIEWED_VERSIONS.has(localManifest.version)
+		|| runnerManifest.name !== '@deepseek-ai/dsh-sandbox-windows-acl' || !REVIEWED_VERSIONS.has(runnerManifest.version)) {
+		throw new Error(`DSH multi-root ACL patch requires reviewed packages (${[...REVIEWED_VERSIONS].join(' / ')}); received ${localManifest.version} / ${runnerManifest.version}`);
 	}
 	const files = [
 		{ path: join(base, 'dsh-sandbox-local', 'lib', 'index.js'), patch: patchSandboxLocalSource },

@@ -318,7 +318,8 @@ export function installAdvisor(ctx, config, deps = {}) {
   }
   const llm = (() => {
     // NO_ADAPTER 教训：llm 适配器注册在应用根；隔离作用域的 ctx.llm 可能缺适配器
-    const root = ctx.get?.('root') ?? ctx.root
+    // cordis 4.2 起应用根 ctx 只通过全局 Symbol `Context.root` 暴露；`ctx.root` 不再可直读。
+    const root = ctx[Symbol.for('cordis.root')] ?? ctx.get?.('root') ?? ctx
     return root?.get?.('llm') ?? ctx.get('llm') ?? ctx.llm
   })()
   const ensureRuntime = (sessionId) => {

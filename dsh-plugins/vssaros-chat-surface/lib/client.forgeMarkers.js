@@ -82,10 +82,29 @@ window.__ModuleLoader__.load({
 			if (snapshot.checksRollup === "failure" || snapshot.reviewDecision === "changes-requested" || snapshot.mergeability === "conflicting") { return "blocked"; }
 			return "open";
 		}
-		/** session-list.ts:49 同口径：forgeWorktree + 未 dismissed 的 forgeChangeRequests，按紧急度排。 */
-		function forgeFacts(values, states) {
+		/** 与官方 worktree.ts:78 的 within 同口径：path 是 root 或位于 root 之内。 */
+		function withinWorktree(root, path) {
+			const n = p => String(p).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+			const r = n(root), c = n(path);
+			return !!r && !!c && (c === r || c.startsWith(r + "\\"));
+		}
+		/** 官方 worktree 投影（created[]）里当前 cwd 所在、且属于本会话的那条 checkout。取最新一条。 */
+		function worktreeProjectionOf(values, cwd) {
+			const created = values && Array.isArray(values.worktree) ? values.worktree : [];
+			for (let i = created.length - 1; i >= 0; i--) {
+				const entry = created[i];
+				const w = entry && entry.worktree;
+				if (!w || typeof w !== "object" || entry.owned === false || typeof w.path !== "string" || !w.path) { continue; }
+				if (typeof cwd === "string" && cwd && !withinWorktree(w.path, cwd)) { continue; }
+				return w;
+			}
+			return null;
+		}
+		/** session-list.ts:49 同口径：forgeWorktree + 未 dismissed 的 forgeChangeRequests，按紧急度排；
+		 *  forgeWorktree 缺席时回退官方 worktree 投影（create_worktree 只写这一条）。 */
+		function forgeFacts(values, states, cwd) {
 			const byUrl = states instanceof Map ? states : new Map(Object.entries(states || {}));
-			const worktree = values && values.forgeWorktree ? values.forgeWorktree : null;
+			const worktree = values && values.forgeWorktree ? values.forgeWorktree : worktreeProjectionOf(values, cwd);
 			const bindings = values && Array.isArray(values.forgeChangeRequests) ? values.forgeChangeRequests : [];
 			const changeRequests = bindings.filter(b => b && !b.dismissed && typeof b.url === "string")
 				.map(b => ({ url: b.url, state: byUrl.get(b.url), tone: toneOf(byUrl.get(b.url)) }))
@@ -182,6 +201,7 @@ window.__ModuleLoader__.load({
 			const list = snapshotOf(useSessions, state => state && state.byId ? state.byId[sessionId] : undefined);
 			if (!list) { return null; }
 			if (list.projectionValues) { return list.projectionValues; }
+			if (list.projections && list.projections.values) { return list.projections.values; }
 			const projections = snapshotOf(useSessions, state => state && state.projectionsBySession ? state.projectionsBySession[sessionId] : undefined);
 			return projections && projections.values ? projections.values : null;
 		}
@@ -199,8 +219,10 @@ window.__ModuleLoader__.load({
 			const useSessions = props && props.useSessions;
 			const useStates = props && props.useStates;
 			const values = sessionValues(useSessions, sessionId);
+			const cwd = (values && typeof values.workingDirectory === "string" && values.workingDirectory)
+				|| snapshotOf(useSessions, state => state && state.byId ? state.byId[sessionId] && state.byId[sessionId].cwd : undefined) || "";
 			const states = snapshotOf(useStates, snapshot => snapshot && snapshot.state ? snapshot.state : null) || new Map();
-			const facts = forgeFacts(values, states);
+			const facts = forgeFacts(values, states, cwd);
 			const top = facts.changeRequests[0];
 			const checks = top ? rowChecks(top) : undefined;
 			if (!facts.worktree && !top) { return null; }
@@ -276,7 +298,7 @@ window.__ModuleLoader__.load({
 			if (typeof ctx.effect === "function") { ctx.effect(() => () => { stopStates(); stopPanel(); }); }
 		}
 		exports.install = install;
-		exports.__test = { forgeFacts, toneOf, rowChecks, stateLine, ROW_SLOT, HEADER_SLOT, ROW_ID, HEADER_ID, RowMarkers, HeaderMarker, hasOfficialForge };
+		exports.__test = { forgeFacts, toneOf, rowChecks, stateLine, withinWorktree, worktreeProjectionOf, ROW_SLOT, HEADER_SLOT, ROW_ID, HEADER_ID, RowMarkers, HeaderMarker, hasOfficialForge };
 		return module.exports;
 	}
 });

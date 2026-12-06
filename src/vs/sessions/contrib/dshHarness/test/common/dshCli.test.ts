@@ -194,25 +194,25 @@ suite('dshHarness / CLI contract', () => {
 		assert.ok(!isSameOrigin('not a url', 'http://127.0.0.1:1'));
 	});
 
-	test('Node version gate: >=24.9.0', () => {
-		for (const ok of ['v24.9.0', 'v24.11.1', '24.22.3', 'v25.1.0', '26.0.0']) {
+	test('Node version gate: >=24.22.3 <25.0.0 || >=26.13.1', () => {
+		for (const ok of ['v24.22.3', 'v24.30.0', 'v26.13.1', 'v27.0.0']) {
 			assert.ok(isSupportedNodeVersion(ok), ok);
 		}
-		for (const bad of ['v24.8.9', 'v24.0.0', 'v22.19.0', 'v22.22.1', 'v23.5.0', 'v20.11.0', 'garbage']) {
+		for (const bad of ['v24.9.0', 'v24.22.2', 'v25.1.0', 'v26.0.0', 'v22.22.1', 'garbage']) {
 			assert.ok(!isSupportedNodeVersion(bad), bad);
 		}
 	});
 
-	test('★ Node 门槛可传入 0.2.3 的复合范围（升 dsh 不必改调用方）', () => {
-		assert.strictEqual(DSH_NODE_REQUIREMENT, '>=24.9.0');
-		const req = '>=24.22.3 <25.0.0 || >=26.13.1';
-		for (const ok of ['v24.22.3', 'v24.30.0', 'v26.13.1', 'v27.0.0']) {
+	test('★ Node 门槛可传入 0.2.2 的简单范围（升 dsh 不必改调用方）', () => {
+		assert.strictEqual(DSH_NODE_REQUIREMENT, '>=24.22.3 <25.0.0 || >=26.13.1');
+		const req = '>=24.9.0';
+		for (const ok of ['v24.9.0', 'v24.22.3', 'v25.1.0', '26.0.0']) {
 			assert.ok(isSupportedNodeVersion(ok, req), ok);
 		}
-		for (const bad of ['v24.9.0', 'v24.22.2', 'v25.1.0', 'v26.0.0', 'garbage']) {
+		for (const bad of ['v24.8.9', 'v22.19.0', 'garbage']) {
 			assert.ok(!isSupportedNodeVersion(bad, req), bad);
 		}
-		assert.ok(isSupportedNodeVersion('v24.9.0', DSH_NODE_REQUIREMENT));
+		assert.ok(isSupportedNodeVersion('v26.13.1', DSH_NODE_REQUIREMENT));
 	});
 
 	test('semver ordering incl. prereleases', () => {

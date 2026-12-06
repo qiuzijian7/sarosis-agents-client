@@ -23,7 +23,7 @@ import { createWriteStream, existsSync, promises as fsp } from 'fs';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { join } from '../../../../base/common/path.js';
 import { extract } from '../../../../base/node/zip.js';
-import { isSupportedNodeVersion } from '../common/dshCli.js';
+import { DSH_NODE_REQUIREMENT, isSupportedNodeVersion } from '../common/dshCli.js';
 import { DEFAULT_NODE_MIRROR, INodeDistEntry, joinUrl, managedNodeLayout, nodeArchiveFor, parseShasums, selectNodeVersion } from '../common/dshNodeDist.js';
 import { copyDirectoryConcurrently } from './dshConcurrentCopy.js';
 
@@ -226,7 +226,7 @@ export async function installManagedNode(opts: INodeInstallOptions): Promise<INo
 	const version = selectNodeVersion(index, platform, arch, opts.version);
 	if (!version) {
 		throw new Error(opts.version
-			? `镜像中没有 Node ${opts.version} 的 ${platform}-${arch} 便携包，或该版本低于 dsh 要求（>=24.9.0）`
+			? `镜像中没有 Node ${opts.version} 的 ${platform}-${arch} 便携包，或该版本不满足 dsh 要求（${DSH_NODE_REQUIREMENT}）`
 			: `镜像中找不到满足 dsh 要求的 ${platform}-${arch} LTS 便携包`);
 	}
 	const archive = nodeArchiveFor(version, platform, arch);

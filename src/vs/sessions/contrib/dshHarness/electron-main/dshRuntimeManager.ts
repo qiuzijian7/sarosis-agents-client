@@ -30,7 +30,7 @@ import { DshRuntimeProbeCache } from './dshRuntimeProbeCache.js';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { delimiter, dirname, join, resolve } from '../../../../base/common/path.js';
-import { isRuntimeVersionDir, isSupportedNodeVersion } from '../common/dshCli.js';
+import { DSH_NODE_REQUIREMENT, isRuntimeVersionDir, isSupportedNodeVersion } from '../common/dshCli.js';
 import { DshErrorCode, IDshRuntimeInfo } from '../common/dshHarness.js';
 import { runtimeInstallMissing } from '../common/dshRuntimeInstall.js';
 import { FetchLike, installManagedNode, INodeInstallResult, managedNodePath } from './dshNodeInstaller.js';
@@ -226,7 +226,7 @@ function hasPnpmOnPath(pathValue: string): boolean {
  * 启动与安装路径共用同一工具，缺 pin 或包不完整时保留诊断，不把错误版本当成已验证。
  *
  * shim 用 **Host 自己的 `node.path`** 跑 ⇒ 用户机器不需要装 node（dshNodeInstaller 会托管
- * 一个 ≥24.9.0 的 Node，满足 pnpm 11 的 ≥22.13 门槛）✓。
+ * 一个满足 ≥24.22.3 <25.0.0 || >=26.13.1 的 Node，满足 pnpm 11 的 ≥22.13 门槛）✓。
  *
  * ⚠ 与文件顶部"不能用 Electron 跑 dsh"不矛盾：dsh 需要 `node-addon-require-builtin`；
  *   pnpm 是纯 JS，不碰那个能力 ✓。
@@ -387,12 +387,12 @@ export class DshRuntimeManager {
 				continue;
 			}
 			if (!isSupportedNodeVersion(version)) {
-				rejected.push(`${c.path}: ${version} 低于 dsh 要求（>=24.9.0）`);
+				rejected.push(`${c.path}: ${version} 不满足 dsh 要求（${DSH_NODE_REQUIREMENT}）`);
 				continue;
 			}
 			return { path: execPath?.trim() || c.path, version, source: c.source };
 		}
-		throw new DshRuntimeError('node-missing', `找不到可用的 Node：${rejected.join('；')}。可执行「DSH: 安装托管 Node」，或在设置 sessions.dshHarness.nodePath 中指定 Node >=24.9.0。`);
+		throw new DshRuntimeError('node-missing', `找不到可用的 Node：${rejected.join('；')}。可执行「DSH: 安装托管 Node」，或在设置 sessions.dshHarness.nodePath 中指定满足 ${DSH_NODE_REQUIREMENT} 的 Node。`);
 	}
 
 	/** 下载并安装托管便携 Node（`<managedRoot>/node/`）。 */

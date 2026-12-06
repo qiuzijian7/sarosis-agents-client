@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F12,Q1,T48 -->
+<!-- deep-ptc:project-cards v1 next=R20,F12,Q1,T57 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -60,7 +60,7 @@
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=47 updated=2026-12-06T02:23:30.459Z -->
+<!-- card id=tasks kind=tasks rev=56 updated=2026-12-06T11:07:42.478Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -109,3 +109,12 @@
 - **T45** [done] 分析「重启还是白屏」的最新日志，定位根因并给出带证据的结论 — 定位「重启还是白屏」：F10/F11 修复只在工作区源码，安装版 out/main.js（12/5 20:17 旧产物）仍把聊天页清成 about:blank 且无 _hostWasRunning 挂钩；Host 重启不替换 IDE 主进程代码，故 09:46 强杀后空窗期仍白屏。日志/进程/安装版代码三方证据齐备。 (12/06)
 - **T46** [done] 分析开源 DSH 源码中 VS Code/desktop 的部署流程，并对比本项目的差异 — 对比开源 DSH Desktop 部署流程与本项目：上游把打包/签名/发布/灰度拆成独立人工授权链路（apps/desktop packaging/publishing/desktop-publisher 文档），Desktop 是 Electron 壳+独占 desktop profile；本项目是 VS Code fork 自带 dshHarness，用 .ci/package-win-exe (12/06)
 - **T47** [done] 判断直接把修改部署到安装版 resources/app/out 是否合理，并说明 dsh 源码中如何处理安装代码更新 — 判定直接改安装版 out 只适合临时验证：out 属安装包资产、checksums 不含 main.js 故短期能跑，但绕过发布守卫/签名、下次整包升级会覆盖。上游 dsh 把签名后不可变的安装代码（app.asar/dsh + integrity sealing）与按版本/指纹协调的可变 profile 分开治理；内核 out/main.js 无热更通道，只能整包发版。 (12/06)
+- **T48** [done] 开始修复：把已完成的 F10/F11 白屏修复落地到运行中的 VsSaros，使重启/强杀场景不再白屏 — 按用户批准 A 方案把 F10/F11 补丁精确写入安装版 out/main.js 并重启 IDE；两轮强杀实测：断线显示本地占位页/重启状态页而非白屏，且数秒内自动重载恢复。类型检查、13 项单测、node --check 均通过；当前运行版页面正常。属本机热修，下次整包升级会被覆盖。 (12/06)
+- **T49** [done] 分析 dsh 侧左下角「账户信息 UI」丢失的原因，给出带证据的结论 — 定位左下角账户信息 UI 丢失：运行 profile 的 chat-surface 被回退到 0.2.475 实体拷贝，账号 chunk 仍走旧延迟批，GUI 实证跑的是旧版 (12/06)
+- **T50** [done] 分析左侧栏「置顶」会话 UI 丢失的原因，给出有证据的结论 — 定位置顶 UI 丢失为运行 profile 的 chat-surface 被 pnpm 按 lock 回退到 0.2.475；源码与 IDE 目录均含置顶区，Host 未重载非主因；未改代码/未部署/未重启 (12/06)
+- **T51** [done] 升级 dsh runtime 到最新版本 — 仓库内 bundled 升到 0.2.3-alpha.4 并完成 prepack/守卫/隔离 Host+GUI 验证；发现 cordis 4.2 下随包插件不兼容，未部署运行版 (12/06)
+- **T52** [done] 修复 dsh 侧左下角「账户信息 UI」丢失：把运行 profile 的 chat-surface 同步到已验收的 0. — 用 dsh-plugin-deploy --changed 把 chat-surface 0.2.499 同步到运行 profile；真机 GUI 已显示 vssaros 账号入口、rev=5e3fb85e18c6，未重启 Host (12/06)
+- **T53** [done] 修复 0.2.3-alpha.4 runtime 下隔离 DSH 启动时随包插件的报错 — 修复 alpha runtime 下 4 类插件报错（surface 导出/root 访问/tool registry 竞态/bridge 静态 inject），bump 4 个插件版本并重建种子；隔离 DSH 四类报错清零、Web GUI HTTP 200、守卫与类型检查全绿，未部署运行版 (12/06)
+- **T54** [done] 修复运行 profile 的 chat-surface 回退问题，避免下次升级 IDE 后重启时置顶 UI 再次丢失 — 运行 profile lock 已重算自洽、真机 GUI 置顶区恢复；源码新增启动期漂移检测+随包 pnpm --lockfile-only 重算与 4 项回归，typecheck 与 27 项单测全绿，未重启 Host (12/06)
+- **T55** [done] 说明如何从根本上解决置顶 UI 在升级后、重启时复发的问题。 — 给出产品级根治方案：随包产物单一真源、兼容旧 profile 的事务迁移、安装后统一对账和真实 Windows N→N+1 发版门禁；未实施或发布。 (12/06)
+- **T56** [done] 查清 session-feee9475-5afb-4774-85dc-296da4ab5a43 在 worktree 中 — 查明该会话 worktree 图标缺失根因：create_worktree 与官方 Forge 投影体系不相交，附会话日志、源码 file:line 与 GUI DOM 实证 (12/06)

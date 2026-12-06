@@ -317,3 +317,48 @@ export function profileSeedDirFor(runtimeRoot: string | undefined, dshVersion: s
 	const dir = join(runtimeRoot, dshVersion, 'profile-seed', 'profiles', profile);
 	return existsSync(join(dir, 'package.json')) ? dir : undefined;
 }
+
+/**
+ * 检测 `pnpm-lock.yaml` 的 importer 漂移: specifier/version 必须与 package.json 的实际 spec 一致.
+ *
+ * 真机 (2026-12-06): `_writeBundledPluginDeps` 只改 package.json, 不碰 lock. 于是
+ * specifier 指向 IDE 源码目录、version 却仍是旧 tgz; 之后任何 `dsh plugin add` /
+ * `pnpm install --frozen-lockfile` 都按旧 version 把 0.2.475 实体拷贝铺回 node_modules,
+ * 顶部置顶分组随之消失, 且升级/重启反复复现.
+ *
+ * 只检测 importers 段随包白名单包的 version 行; 修复交给随包 pnpm --lockfile-only
+ * (手写 YAML 会与 pnpm 的 packages/snapshots/directory resolution 口径不一致).
+ */
+export async function detectBundledLockDrift(profileDir: string): Promise<string[]> {
+	let dependencies: Record<string, string>;
+	let lockText: string;
+	try {
+		dependencies = (JSON.parse(await fsp.readFile(join(profileDir, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> }).dependencies ?? {};
+		lockText = await fsp.readFile(join(profileDir, 'pnpm-lock.yaml'), 'utf8');
+	} catch {
+		return []; // 新 profile / 无 lock: 交给既有安装链
+	}
+	const drift: string[] = [];
+	let section = '';
+	let current: string | undefined;
+	for (const line of lockText.split('\n')) {
+		const top = /^([a-zA-Z]+):\s*$/.exec(line);
+		if (top) { section = top[1]; current = undefined; continue; }
+		if (section !== 'importers') { continue; }
+		const nameMatch = /^ {6}'([^']+)':\s*$/.exec(line);
+		if (nameMatch) {
+			const name = nameMatch[1];
+			current = dependencies[name] !== undefined && isBundledRepoPluginName(name) ? name : undefined;
+			continue;
+		}
+		const m = /^ {8}version: (.*)$/.exec(line);
+		if (!m || !current) { continue; }
+		const value = m[1].replace(/^['"]|['"]$/g, '');
+		// pnpm 会把 version 写成带 peer 后缀的形态（`.tgz(@scope/peer@…)`）;
+		// 剥掉后缀再比，只有真的指向另一份 tarball/目录才算漂移。
+		const normalized = value.split('(')[0];
+		if (normalized !== dependencies[current] && /\.tgz($|\()/.test(value)) { drift.push(current); }
+		current = undefined;
+	}
+	return drift;
+}

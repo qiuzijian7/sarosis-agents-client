@@ -254,14 +254,36 @@ window.__ModuleLoader__.load({
 				return v && typeof v === "object" && v.name ? v : null;
 			} catch { return null; }
 		}
-		/** 官方 Forge UI 模式不再写 vssarosWorktreeChip ⇒ 行 badge 回退到会话投影的 forgeWorktree。 */
+		/** 与官方 worktree.ts:78 的 within 同口径：path 是 root 或位于 root 之内。 */
+		function withinWorktree(root, path) {
+			const n = (p) => String(p).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+			const r = n(root), c = n(path);
+			return !!r && !!c && (c === r || c.startsWith(r + "\\"));
+		}
+		/** 官方 worktree 投影（created[]）里当前 cwd 所在、且属于本会话的那条 checkout。取最新一条。 */
+		function worktreeProjectionOf(values, cwd) {
+			const created = values && Array.isArray(values.worktree) ? values.worktree : [];
+			for (let i = created.length - 1; i >= 0; i--) {
+				const entry = created[i];
+				const w = entry && entry.worktree;
+				if (!w || typeof w !== "object" || entry.owned === false || typeof w.path !== "string" || !w.path) { continue; }
+				if (typeof cwd === "string" && cwd && !withinWorktree(w.path, cwd)) { continue; }
+				return w;
+			}
+			return null;
+		}
+		/** 官方 Forge UI 模式不再写 vssarosWorktreeChip ⇒ 行 badge 优先读 forgeWorktree，缺席时回退 worktree 投影。 */
 		function forgeWorktreeBadgeOf(list, sessionId) {
 			try {
 				const byId = list && list.byId ? list.byId[sessionId] : null;
 				const values = (byId && byId.projectionValues)
+					|| (byId && byId.projections && byId.projections.values)
 					|| (list && list.projectionsBySession && list.projectionsBySession[sessionId] && list.projectionsBySession[sessionId].values)
 					|| null;
-				const w = values && values.forgeWorktree;
+				const cwd = (values && typeof values.workingDirectory === "string" && values.workingDirectory)
+					|| (byId && typeof byId.cwd === "string" ? byId.cwd : "");
+				const w = (values && values.forgeWorktree && typeof values.forgeWorktree === "object")
+					? values.forgeWorktree : worktreeProjectionOf(values, cwd);
 				if (!w || typeof w !== "object") { return null; }
 				const name = (typeof w.branch === "string" && w.branch.trim()) || (typeof w.path === "string" && w.path.split(/[\\/]/).filter(Boolean).pop()) || "";
 				return name ? { name, path: typeof w.path === "string" ? w.path : (byId && byId.cwd) || "", ephemeral: false } : null;
@@ -6548,7 +6570,7 @@ window.__ModuleLoader__.load({
 			// ★ 2026-10-30 会话行状态灯：四态判据 / 待回答条数（守卫真机断言，两处口径不许漂）
 			sessionStatusOf, pendingQuestionsOf, RING_LABEL,
 			nextKeyIndex,
-			readWtChipBadge, forgeWorktreeBadgeOf,
+			readWtChipBadge, forgeWorktreeBadgeOf, withinWorktree, worktreeProjectionOf,
 			badgeNumOf, tabBadgeCounts, visibleSessionIdsOf,
 			SESSION_ORDER_KEY, toIdSet, normalizeOrderMap, sortBySavedOrder, orderGroupSessions, moveWithin, canDrop,
 			SESSION_PAGE_SIZE, visibleSessions,

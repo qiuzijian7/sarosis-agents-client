@@ -272,7 +272,9 @@ export async function apply(ctx, config) {
 		let ready;
 		try { ready = ctx.get?.('appReady'); } catch { /* 旧组合无 appReady */ }
 		return subscribeStartupReconcile({
-			root: ctx.root ?? ctx, dataRoot, ready,
+			// cordis 4.2 起应用根 ctx 只通过全局 Symbol `Context.root` 暴露；
+			// 直接读 `ctx.root` 在插件作用域会抛 `cannot get property "root" without inject`。
+			root: ctx[Symbol.for('cordis.root')] ?? ctx, dataRoot, ready,
 			onReport: report => { if (state.dataRoot === dataRoot) { state.reconcileReport = report; } },
 		});
 	}, 'vssaros-marketplace: installed ledger reconcile');

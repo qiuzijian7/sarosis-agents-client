@@ -86,6 +86,21 @@ test('复刻口径与官方 status/session-list 一致：tone、紧急度、dism
 	assert.equal(t.stateLine(facts.changeRequests[0]), '需要处理 · 检查失败');
 });
 
+test('forgeWorktree 缺席时回退官方 worktree 投影，且离开工作树后不残留', () => {
+	const created = [{ worktree: { path: '/repo/wt', branch: 'chat-surface-artifact-upgrade', baseCommit: 'abc', repositoryRoot: '/repo' }, owned: true }];
+	const inside = { worktree: created };
+	assert.equal(t.worktreeProjectionOf(inside, '/repo/wt').branch, 'chat-surface-artifact-upgrade');
+	assert.equal(t.worktreeProjectionOf(inside, '/repo/wt/src').branch, 'chat-surface-artifact-upgrade');
+	assert.equal(t.worktreeProjectionOf(inside, '/repo/main'), null);
+	assert.equal(t.worktreeProjectionOf({ worktree: [{ worktree: created[0].worktree, owned: false }] }, '/repo/wt'), null);
+	assert.equal(t.forgeFacts(inside, new Map(), '/repo/wt').worktree.branch, 'chat-surface-artifact-upgrade');
+	assert.equal(t.forgeFacts(inside, new Map(), '/repo/main').worktree, null);
+	const official = { forgeWorktree: { branch: 'forge/branch', path: '/repo/forge-wt' }, worktree: created };
+	assert.equal(t.forgeFacts(official, new Map(), '/repo/forge-wt').worktree.branch, 'forge/branch');
+	assert.equal(t.withinWorktree('G:\\repo\\wt', 'G:\\repo\\wt\\src'), true);
+	assert.equal(t.withinWorktree('G:\\repo\\wt', 'G:\\repo\\wt2'), false);
+});
+
 test('行标记组件按 forgeFacts 渲染 worktree 分支与最急变更图标', async () => {
 	const useSessions = selector => selector({ byId: { 's-1': { projectionValues: {
 		forgeWorktree: { branch: 'feature/x', path: '/repo/wt' },
@@ -102,6 +117,12 @@ test('行标记组件按 forgeFacts 渲染 worktree 分支与最急变更图标'
 	await dispose();
 	dispose = await render(React.createElement(t.RowMarkers, { sessionId: 's-2', useSessions: () => null, useStates: () => null }));
 	assert.equal(document.getElementById('root').innerHTML, '');
+	await dispose();
+	dispose = await render(React.createElement(t.RowMarkers, { sessionId: 's-3', useSessions: selector => selector({ byId: { 's-3': {
+		projections: { values: { worktree: [{ worktree: { path: '/repo/wt', branch: 'chat-surface-artifact-upgrade' }, owned: true }], workingDirectory: '/repo/wt' } },
+		cwd: '/repo/main',
+	} } }), useStates: () => null }));
+	assert.ok(document.getElementById('root').querySelector('[data-forge-row-worktree]'));
 	await dispose();
 });
 

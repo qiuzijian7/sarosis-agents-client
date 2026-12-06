@@ -29,8 +29,9 @@ export function patchDshProfileMovesSource(source) {
 export function patchDshProfileMoves(runtimeDir) {
 	const packageDir = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-app-boot');
 	const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-	if (manifest.name !== '@deepseek-ai/dsh-app-boot' || manifest.version !== '0.2.2-rc.5') {
-		throw new Error(`DSH profile move patch requires reviewed dsh-app-boot 0.2.2-rc.5; received ${manifest.name}@${manifest.version}`);
+	const REVIEWED_VERSIONS = new Set(['0.2.2-rc.5', '0.2.3-alpha.4']);
+	if (manifest.name !== '@deepseek-ai/dsh-app-boot' || !REVIEWED_VERSIONS.has(manifest.version)) {
+		throw new Error(`DSH profile move patch requires reviewed dsh-app-boot (${[...REVIEWED_VERSIONS].join(' / ')}); received ${manifest.name}@${manifest.version}`);
 	}
 	const path = join(packageDir, 'lib', 'index.js');
 	const source = readFileSync(path, 'utf8');

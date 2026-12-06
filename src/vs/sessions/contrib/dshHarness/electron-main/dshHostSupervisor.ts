@@ -63,7 +63,7 @@ import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
 import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
 import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
 import { repairBundledPluginFiles, repairProfileDeps } from './dshProfileDepsRepair.js';
-import { copyProfileSeed, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
+import { detectBundledLockDrift, copyProfileSeed, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
 import { createSharedProfile, isSharedProfile, isSharedSeedInRuntimeTree, materializeSharedProfile, removeProfileSafely, sharedProfileEnabled, unlinkSharedNodeModules } from './dshSharedProfile.js';
 import { DshRuntimeError, DshRuntimeManager, injectBundledPnpm, IResolvedDsh, IResolvedNode, sanitizedEnv } from './dshRuntimeManager.js';
 import { IDshHealthReport, IHostActivity, summarizeHealth } from '../common/dshUpgrade.js';
@@ -1636,6 +1636,14 @@ export class DshHostSupervisor extends Disposable {
 				}
 				plugins.length = 0;
 				plugins.push(...deduped);
+			}
+			// ★ 2026-12-06：启动同步只写 package.json，lock 的 version 可能仍指旧 tgz；
+			// 任何后续 pnpm install 会按它把旧实体拷贝铺回 node_modules（置顶区消失）。
+			// 在插件计划之前检测漂移，交给随包 pnpm 用 --lockfile-only 重算（不装包）。
+			const lockDrift = await detectBundledLockDrift(this._profileDir(profile, env));
+			if (lockDrift.length) {
+				this._appendLog(`bundled plugin sync: pnpm-lock drift in ${lockDrift.length} bundled spec(s): ${lockDrift.join(', ')}`);
+				await this._refreshProfileLockfile(node, dsh, profile, env);
 			}
 			trace.mark('plugin-plan.begin');
 			const wants: { name: string; dir: string; label: string; bundled: string; installed?: string; fingerprint?: string }[] = [];
@@ -3292,6 +3300,26 @@ export class DshHostSupervisor extends Disposable {
 	 *        从 `<appPath>` 起最多向上 5 级逐级试 `<dir>/dsh-runtime` ⇒ 能命中仓库根 ✓。
 	 *   所有候选都要求 `package.json` 存在才返回 ⇒ 半成品种子不会被误用。
 	 */
+	/**
+	 * 用随包 pnpm 重算 lockfile（只解依赖树、不装包）: 修 importer 漂移后让
+	 * `packages`/`snapshots`/`directory` resolution 与 package.json 自洽。
+	 * 失败只记日志，既有安装链继续兜底。
+	 */
+	private async _refreshProfileLockfile(node: IResolvedNode, _dsh: IResolvedDsh, profile: string, env: NodeJS.ProcessEnv): Promise<void> {
+		try {
+			const resources = (process as unknown as { resourcesPath?: string }).resourcesPath;
+			const pnpm = resources ? join(resources, 'app', 'tools', 'pnpm', 'bin', 'pnpm.cjs') : '';
+			if (!pnpm || !existsSync(pnpm)) {
+				this._appendLog('bundled plugin sync: bundled pnpm missing, skip lockfile refresh');
+				return;
+			}
+			const profileDir = this._profileDir(profile, env);
+			await this._runDshChecked(node, [pnpm, 'install', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts', '--dir', profileDir], env, 120_000);
+			this._appendLog('bundled plugin sync: pnpm-lock refreshed from package.json (no packages installed)');
+		} catch (e) {
+			this._appendLog(`bundled plugin sync: pnpm-lock refresh failed, legacy install path will handle it: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+		}
+	}
 	/**
 	 * 用 `dsh-plugins` 当前源码直接修好用户 profile 的同版本内容漂移。
 	 *

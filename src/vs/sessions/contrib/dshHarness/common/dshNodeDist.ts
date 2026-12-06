@@ -8,7 +8,7 @@
  * 计算归档文件名、解析 `SHASUMS256.txt`。不含 I/O。
  *
  * P0-2：VsSaros 自带的 Electron 39 不能以 RunAsNode 运行 dsh，所以 Node 必须独立；
- * dsh 0.2.2-rc.2 起要求 Node >=24.9.0（与上游 engines.node 对齐）。
+ * dsh 0.2.2-rc.2 起要求 Node >=24.9.0；bundled 0.2.3-alpha.4 起收紧为 >=24.22.3 <25.0.0 || >=26.13.1。
  */
 
 import { compareSemver, isSupportedNodeVersion } from './dshCli.js';

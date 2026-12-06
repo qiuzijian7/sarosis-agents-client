@@ -8,7 +8,7 @@
  * npm dist-tags + VsSaros 兼容清单 → 按通道给出候选版本、预检结果与推荐版本。不含 I/O。
  */
 
-import { compareSemver, isRuntimeVersionDir, isSupportedNodeVersion, parseSemver } from './dshCli.js';
+import { compareSemver, DSH_NODE_REQUIREMENT, isRuntimeVersionDir, isSupportedNodeVersion, parseSemver } from './dshCli.js';
 
 export type DshUpdateChannel = 'stable' | 'preview' | 'locked';
 
@@ -214,7 +214,7 @@ export function discoverUpdates(input: IDshUpdateInput): IDshUpdateDiscovery {
 			}
 		}
 		if (input.nodeVersion && !isSupportedNodeVersion(input.nodeVersion)) {
-			problems.push(`Node ${input.nodeVersion} 低于 dsh 要求（>=24.9.0）`);
+			problems.push(`Node ${input.nodeVersion} 不满足 dsh 要求（${DSH_NODE_REQUIREMENT}）`);
 		}
 		return {
 			version,

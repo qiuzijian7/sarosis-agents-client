@@ -36,6 +36,7 @@ import { SEED_GENERATOR_REVISION, archiveSeedPlugin, pluginEntryFingerprint, rel
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
+import { patchDshSessionSurface } from './saros/patch-dsh-session-surface.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
@@ -244,6 +245,7 @@ if (existsSync(bin) && !force) {
 		patchPiAiUsage(target);
 		patchDshProfileMoves(target);
 		patchDshMultiRootAcl(target);
+		patchDshSessionSurface(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
 		process.exit(0);
@@ -281,6 +283,7 @@ if (actual !== version) {
 patchPiAiUsage(target);
 patchDshProfileMoves(target);
 patchDshMultiRootAcl(target);
+patchDshSessionSurface(target);
 prune(target);
 console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
 

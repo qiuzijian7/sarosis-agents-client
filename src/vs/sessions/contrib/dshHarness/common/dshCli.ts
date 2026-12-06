@@ -273,11 +273,12 @@ export function compareSemver(a: string, b: string): number {
  * dsh 运行时对 Node 的要求（**单一常量**；升 dsh 时只改这里 + `dsh-compat.json` 对应条目的 notes）。
  * · 0.2.2 系列（含 bundled `0.2.2-rc.5`）：`>=24.9.0`
  * · 0.2.3-alpha.2 起上游为 `^24.22.3 || >=26.13.1` ⇒ 写成 `>=24.22.3 <25.0.0 || >=26.13.1`
+ *   （bundled `0.2.3-alpha.4` 起采用此门槛）
  *
  * ★ 2026-11-24：门槛从「写死在函数体里的 major/minor 判断」改成可传入的范围表达式，
  *   升级到 0.2.3 时不必再翻遍调用方，改这一个常量即可。
  */
-export const DSH_NODE_REQUIREMENT = '>=24.9.0';
+export const DSH_NODE_REQUIREMENT = '>=24.22.3 <25.0.0 || >=26.13.1';
 
 /** 支持 `>=a <b || >=c` 形式的范围；无法解析的子句按「不满足」处理（保守）。 */
 export function isSupportedNodeVersion(raw: string, requirement: string = DSH_NODE_REQUIREMENT): boolean {

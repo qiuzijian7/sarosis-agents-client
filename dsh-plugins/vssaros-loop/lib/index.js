@@ -379,9 +379,15 @@ export function apply(ctx, config = {}) {
 	}));
 
 	ctx.effect(() => {
-		const missing = EXPECTED_TOOLS.filter(tool => !ctx.tools.get(tool));
-		if (missing.length) {
-			log.warn(`[loop] 有工具没注册上：${missing.join(', ')}`);
+		// 仅诊断：cordis 4.2 的根域 tool registry 可能晚于本行 apply 提交，
+		// 此时 `ctx.tools.get` 会抛 ToolRegistryUnavailableError；自检不该让插件激活失败。
+		try {
+			const missing = EXPECTED_TOOLS.filter(tool => !ctx.tools.get(tool));
+			if (missing.length) {
+				log.warn(`[loop] 有工具没注册上：${missing.join(', ')}`);
+			}
+		} catch (e) {
+			log.warn(`[loop] 工具自检暂不可用（工具根尚未就绪：${String(e?.message ?? e).slice(0, 80)}）`);
 		}
 		return undefined;
 	});

@@ -17,8 +17,12 @@ export const name = 'vssaros-ide';
 /**
  * 必需服务：`tools` 注册工具；`vssarosBridge` 是控制桥给兄弟插件的出站原语
  * （由伴生插件 @vssaros/dsh-bridge `ctx.provide`，见桥的 `callIDE`）。
+ *
+ * ⚠ cordis 4.2 起静态 inject 缺服务会让整行 pending（不再只是延迟回调）；桥在独立 bundle 层、
+ * 可能晚于本行激活 ⇒ 改成动态 `ctx.inject(['vssarosBridge'], …)`：桥不在时不 pending，
+ * provide 后回调自动触发注册（与 vssaros-workflow 的同一套做法）。
  */
-export const inject = ['tools', 'vssarosBridge'];
+export const inject = ['tools'];
 
 /** 反向请求里的调用方标识：VsSaros 侧据此查"这个插件声明了哪些能力"。 */
 const PLUGIN_ID = '@vssaros/dsh-ide';
@@ -583,19 +587,21 @@ export function apply(ctx, config = {}) {
 	// R13（preset plane）：`hostHalf: true` ⇒ 这次挂载**不注册工具**（同一个包在 host plane 与 preset
 	// plane 各挂一次 ✓，工具只该由 preset 那次提供）；缺省 ⇒ 与从前完全一样 ✓（详见 codebase 顶部那段注释）。
 	const hostHalf = config.hostHalf === true;
-	const bridge = ctx.vssarosBridge;
-	ctx.effect(() => {
+	// 桥可选：动态 inject 拿到桥后才注册工具，桥卸载时一并撤掉。
+	ctx.inject(['vssarosBridge'], scope => {
+		if (hostHalf) { return undefined; }
 		// 一个 effect 管两份注册：卸载时由 Cordis 调这个组合 disposer，工具一起撤掉。
 		// ⚠ 本模块**只**注册"只能在 IDE 里做"的那几族（diagnostics / selection / openFile / reveal /
 		//   showDiff / canvas / mindmap）。`browser` 与 `unreal_*` 已整族退役给 Host 侧插件
 		//   （`@vssaros/dsh-browser` / `@vssaros/dsh-unreal`，见 README 4.73 Step 3）——**不要**在这里加回，
 		//   同名工具两处注册会让整条 entry 失效（不是后者覆盖）。
-		if (hostHalf) { return undefined; }
-		const disposers = toolDefinitions(bridge, config).map(definition => ctx.tools.register(definition));
-		return () => {
-			for (const dispose of disposers) {
-				dispose();
-			}
-		};
+		return scope.effect(() => {
+			const disposers = toolDefinitions(scope.vssarosBridge, config).map(definition => ctx.tools.register(definition));
+			return () => {
+				for (const dispose of disposers) {
+					dispose();
+				}
+			};
+		});
 	});
 }

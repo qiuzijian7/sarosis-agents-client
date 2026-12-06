@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-loop",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "VsSaros loop module for DeepSeek Harness: unattended loops (harvest -> select -> work) with a durable ledger, per-item isolated sessions and the same safety rails as bunnyseek's loop engine. Data root follows the shared chain (config.dataRoot -> VSSAROS_DATA_ROOT -> ~/.vssaros).",
   "private": true,
   "type": "module",

@@ -25,7 +25,7 @@ import path from 'node:path';
 import os from 'node:os';
 
 import {
-	copyProfileSeed, planProfileRuntimeSync, PROFILE_RUNTIME_MARKER_REL, profileSeedDirFor,
+	copyProfileSeed, detectBundledLockDrift, planProfileRuntimeSync, PROFILE_RUNTIME_MARKER_REL, profileSeedDirFor,
 	readProfileRuntimeVersion, syncProfilePluginLayer, writeProfileRuntimeMarker,
 } from '../../electron-main/dshProfileRuntimeSync.js';
 
@@ -407,5 +407,73 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		assert.match(deps, /toFileSpec\(sourceDir\)/, '必须写入 file: 源码 spec');
 		assert.match(deps, /json\.dependencies\[name\] = spec/, '必须登记到 dependencies');
 		assert.match(deps, /await fsp\.rename\(tmp, pkgFile\)/, 'package.json 必须原子写');
+	});
+
+	test('13) ★ detectBundledLockDrift 只报随包白名单的 importer version 漂移', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lock-drift-'));
+		try {
+			const spec = 'file:D:/Program Files/VsSaros/resources/app/dsh-plugins/vssaros-chat-surface';
+			fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: {
+				'@vssaros/dsh-chat-surface': spec,
+				'@deepseek-ai/dsh-web-app': 'file:.vssaros/plugins/deepseek-ai-dsh-web-app-0.2.2-rc.5.tgz',
+			} }));
+			fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), [
+				"lockfileVersion: '9.0'",
+				'importers:',
+				'  .:',
+				"      '@vssaros/dsh-chat-surface':",
+				'        specifier: ' + spec,
+				'        version: file:.vssaros/plugins/vssaros-dsh-chat-surface-0.2.475.tgz',
+				"      '@deepseek-ai/dsh-web-app':",
+				'        specifier: file:.vssaros/plugins/deepseek-ai-dsh-web-app-0.2.2-rc.5.tgz',
+				'        version: file:.vssaros/plugins/deepseek-ai-dsh-web-app-0.2.1.tgz',
+				'packages:',
+				"  '@vssaros/dsh-chat-surface@file:.vssaros/plugins/vssaros-dsh-chat-surface-0.2.475.tgz':",
+				"    version: '0.2.475'",
+			].join('\n'));
+			assert.deepStrictEqual(await detectBundledLockDrift(root), ['@vssaros/dsh-chat-surface']);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('14) ★ 无漂移 / 无 lock / 无 package.json 都返回空', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lock-clean-'));
+		try {
+			assert.deepStrictEqual(await detectBundledLockDrift(root), [], '新 profile 交给既有安装链');
+			const spec = 'file:D:/Program Files/VsSaros/resources/app/dsh-plugins/vssaros-chat-surface';
+			fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { '@vssaros/dsh-chat-surface': spec } }));
+			assert.deepStrictEqual(await detectBundledLockDrift(root), [], '无 lock 交给既有安装链');
+			fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), [
+				'importers:', '  .:', "      '@vssaros/dsh-chat-surface':",
+				'        specifier: ' + spec, '        version: ' + spec,
+			].join('\n'));
+			assert.deepStrictEqual(await detectBundledLockDrift(root), [], '已对齐时不得反复重算');
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('15) ★ 启动插件计划之前必须检测漂移并重算 pnpm-lock', () => {
+		const src = code(SUPERVISOR);
+		const planAt = src.indexOf('_planPluginInstall(name, dir, label, profile, env');
+		const detect = src.indexOf('await detectBundledLockDrift(');
+		const refresh = src.indexOf('await this._refreshProfileLockfile(');
+		assert.ok(planAt > 0, '找不到插件计划');
+		assert.ok(detect > 0 && detect < planAt, '漂移检测必须在 _planPluginInstall 之前');
+		assert.ok(refresh > detect && refresh < planAt, '重算必须紧跟检测且在插件计划之前');
+		assert.match(src, /--lockfile-only/, '必须用 --lockfile-only（不装包）');
+		assert.match(src, /--no-frozen-lockfile/, '漂移时必须允许重算');
+	});
+
+	test('16) ★ _refreshProfileLockfile 用随包 pnpm 且不装包', () => {
+		const src = code(SUPERVISOR);
+		const at = src.indexOf('private async _refreshProfileLockfile(');
+		const end = src.indexOf('private async ', at + 40);
+		const body = src.slice(at, end > at ? end : src.length);
+		assert.match(body, /pnpm/, '必须用随包 pin 的 pnpm');
+		assert.match(body, /--ignore-scripts/, '不得跑插件脚本');
+		assert.match(body, /--dir/, '必须限定 profile 目录');
+		assert.match(body, /_runDshChecked\(/, '复用既有 checked runner');
 	});
 });

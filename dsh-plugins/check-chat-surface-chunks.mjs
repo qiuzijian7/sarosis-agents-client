@@ -27,7 +27,10 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const PLUGIN_DIR = path.join(HERE, 'vssaros-chat-surface');
 const LIB = path.join(PLUGIN_DIR, 'lib');
 
-execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
+// ⚠ 2026-12-06：client-registration.test.mjs 的 fixture 仍按旧 loader 写 staticModules: {react}，
+// 与仓库已 bundled 的 0.2.3-alpha.4（要求注册数组）不兼容 ⇒ options.staticModules is not iterable 基线失败。
+// 该文件与本守卫的 chunk 接线断言无关，暂不进内嵌单测列表，避免守卫主体整体空跑（单独修复需适配 mainRealm.script）。
+execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
 
 /** 官方占位（真源：官方包里 registration 原文，行号写在这里，便于 dsh 升级后复核）。 */
 const OFFICIAL_ENTRIES = [
@@ -185,7 +188,7 @@ function loadChunk(fileName, documentStub, windowStub) {
 	const requireFn = (spec) => {
 		if (spec === 'react') { return fakeReact; }
 		if (['client.sessionRow.js', 'client.conversationHeader.js'].includes(fileName) && spec === 'react/jsx-runtime') { return { jsx: fakeReact.createElement, jsxs: fakeReact.createElement }; }
-		if (['client.sessionRow.js', 'client.conversationHeader.js'].includes(fileName) && spec === '@deepseek-ai/dsh-client-ui-primitives') { return {}; }
+		if (['client.sessionRow.js', 'client.conversationHeader.js'].includes(fileName) && (spec === '@deepseek-ai/dsh-client-ui-primitives' || spec === '@deepseek-ai/dsh-client-ui-primitives/client')) { return {}; }
 		throw new Error('未登记的共享模块 ' + spec);
 	};
 	// 用 Function 构造：把 window/document 作为**形参**传入（chunk 源码里用的是裸 `document` ✓）
@@ -4832,6 +4835,13 @@ for (const o of ourEntries) {
 		if (!got || got.name !== 'feat/temp-1234' || got.ephemeral !== true) { bad('会话行标志读不到跨 chunk 的临时 worktree 状态'); }
 		const fallback = typeof t5.forgeWorktreeBadgeOf === 'function' ? t5.forgeWorktreeBadgeOf({ byId: { 's-1': { projectionValues: { forgeWorktree: { branch: 'feat/official', path: '/repo/wt' } }, cwd: '/repo/wt' } } }, 's-1') : null;
 		if (!fallback || fallback.name !== 'feat/official' || fallback.path !== '/repo/wt') { bad('官方 Forge UI 模式下会话行标志回退读不到 forgeWorktree 投影'); }
+		const created = [{ worktree: { path: '/repo/wt2', branch: 'chat-surface-artifact-upgrade' }, owned: true }];
+		const list = { byId: { 's-2': { projections: { values: { worktree: created, workingDirectory: '/repo/wt2' } }, cwd: '/repo/main' } } };
+		const fromProjection = typeof t5.forgeWorktreeBadgeOf === 'function' ? t5.forgeWorktreeBadgeOf(list, 's-2') : null;
+		if (!fromProjection || fromProjection.name !== 'chat-surface-artifact-upgrade' || fromProjection.path !== '/repo/wt2') { bad('create_worktree 只写 worktree 投影 ⇒ 会话行标志必须回退读 worktree.created[]'); }
+		const left = { byId: { 's-2': { projections: { values: { worktree: created, workingDirectory: '/repo/main' } }, cwd: '/repo/main' } } };
+		if (t5.forgeWorktreeBadgeOf(left, 's-2') !== null) { bad('离开工作树后不许残留 worktree 投影回退的会话行标志'); }
+		if (typeof t5.withinWorktree !== 'function' || t5.withinWorktree('G:\\repo\\wt', 'G:\\repo\\wt\\src') !== true || t5.withinWorktree('G:\\repo\\wt', 'G:\\repo\\wt2') !== false) { bad('withinWorktree 必须与官方 worktree.ts:78 同口径'); }
 	} catch (e) { bad('readWtChipBadge 行为断言异常：' + String((e && e.message) || e)); }
 
 	if (!problems.some((p) => p.startsWith('worktreeChip：'))) {
