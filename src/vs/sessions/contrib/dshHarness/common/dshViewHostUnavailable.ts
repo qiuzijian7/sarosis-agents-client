@@ -21,8 +21,9 @@
  * 这页的**前提**就是 Host 不在。任何需要 Host 提供资源的方案（静态页、插件路由）在
  * 这个场景下必然同样失败 ⇒ 只能自带内容。`data:` 不经过网络、不受 CSP/分区 cookie 影响。
  *
- * 普通掉线时只给**插件页**（`slot.pageSurface` 有值）用；聊天页保持 `about:blank`——
- * 它有自己的白屏看门狗与 `DSH_PAGE_IPC_REBIND` 重绑逻辑，换页面会把那套状态机搅乱。
+ * 普通掉线时**所有视图**都用（2026-12-06 起）：聊天页原来保持 `about:blank`，但 Host
+ * 意外退出后的冷启动期就是纯白窗口；这张 `data:` 页不带 chat-surface 脚本，而看门狗在
+ * `!connection` 时跳过体检 ⇒ 不会搅乱 `DSH_PAGE_IPC_REBIND` 状态机。
  * 用户主动「重启 Harness」是另一条路径：见 {@link hostRestartingPageHtml} 的停机状态页。
  */
 
@@ -117,7 +118,7 @@ export function unavailablePageUrl(options: IUnavailablePageOptions = {}): strin
  * `stopping → setConnection(undefined)` 会把非插件页整片清成 about:blank，而 Host
  * 冷启动实测 13.7~16.4s；这段时间主窗口是**原生 WebContentsView**（启动面板早已移除、
  * DOM 覆盖层被盖住）⇒ 用户看到的就是没有任何说明的纯白，日志里只有一行
- * `→ about:blank：Host 连接已消失`。about:blank 还属于"加载成功"，不会触发任何
+ * `→ about:blank：Host 连接已消失`（现已改为走本占位页）。about:blank 还属于"加载成功"，不会触发任何
  * did-fail-load / 401 重试链。
  *
  * 这张页把"正在重启 / 会自动恢复 / 长时间不动去哪看日志"写在屏幕上，且带一个稳定

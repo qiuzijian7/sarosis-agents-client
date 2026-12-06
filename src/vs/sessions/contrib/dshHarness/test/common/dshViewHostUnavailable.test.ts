@@ -10,8 +10,9 @@
  *   ① **纯逻辑**：生成的 `data:` 页面里有"谁不在 / 怎么恢复 / 不是插件报错"三句话，且路由做
  *      HTML 转义（`route` 是外部输入，未来可能来自配置）；
  *   ② **接线**：`dshViewHost._load` 在 `!conn` 时**不能**再静默 `return`（那是"整片纯白 +
- *      IDE 日志零痕迹"的病根），必须走 `_showHostUnavailable`；`setConnection` 的断线分支也不许
- *      各自复制一份 `about:blank`。electron-main 文件跑不了单测 ⇒ 用源码扫描钉住接线。
+ *      IDE 日志零痕迹"的病根），必须走 `_showHostUnavailable`；断线出口（含聊天页）不许再
+ *      `loadURL('about:blank')` —— 2026-12-06 真机 5 次 Host 意外退出 ⇒ dsh 侧白屏就是这条路径。
+ *      electron-main 文件跑不了单测 ⇒ 用源码扫描钉住接线。
  *
  * 反向突变：把 `_load` 的 `!conn` 分支改回 `return`，第 ① 条接线断言必须变红。
  */
@@ -101,15 +102,30 @@ suite('dshHarness / Host 未运行占位页', () => {
 			);
 		});
 
-		test('★ 接线守卫：插件页用占位页；非插件页仍 about:blank', () => {
-			assert.ok(
-				/if \(!slot\.pageSurface\) \{[\s\S]{0,200}about:blank/.test(source),
-				'没有 pageSurface 的视图要保持 about:blank（聊天页有自己的看门狗与 REBIND 状态机）',
-			);
+		test('★ 接线守卫：所有视图都加载占位页（聊天页不再 about:blank）', () => {
 			assert.ok(
 				/unavailablePageUrl\(\{ route: slot\.route \}\)/.test(source),
-				'插件页必须加载占位页 URL',
+				'断线出口必须加载占位页 URL',
 			);
+			const unavailable = source.match(/private _showHostUnavailable\(slot: IViewSlot\): void \{[\s\S]*?\n\t\}/);
+			assert.ok(unavailable, '读不到 _showHostUnavailable 方法体——守卫不能空跑');
+			assert.ok(
+				!unavailable[0].includes('→ about:blank：Host 连接已消失'),
+				'断线主路径不许再把视图清成 about:blank（仅允许 data: URL 加载失败时的末级兜底）',
+			);
+			assert.ok(
+				unavailable[0].includes('unavailablePageUrl({ route: slot.route })'),
+				'_showHostUnavailable 必须加载占位页 URL',
+			);
+			assert.ok(
+				!unavailable[0].includes('if (!slot.pageSurface)'),
+				'聊天页（无 pageSurface）不再单独走 about:blank 分支',
+			);
+		});
+
+		test('★ 反向突变：看门狗在断线时跳过体检（占位页不会触发白屏重载循环）', () => {
+			assert.match(source, /!slot\.visible \|\| !this\._connection \|\| this\._hostRestarting/,
+				'没有连接时必须跳过 _checkPageAlive，否则 data: 占位页会被误判为白屏');
 		});
 
 		test('setConnection 断线分支委托同一出口（不各复制一份 about:blank）', () => {
@@ -132,6 +148,9 @@ suite('dshHarness / Host 未运行占位页', () => {
 			assert.match(channel, /case 'restart':[\s\S]{0,500}this\._views\.beginHostRestart\(\)/, 'caption 重启命令必须在 stop 前切状态页');
 			assert.match(channel, /case DshHarnessChannelCommand\.BeginHostRestart:[\s\S]{0,160}this\._views\.beginHostRestart\(\)/, 'IDE 侧重启通道必须接上');
 			assert.match(channel, /status\.state === 'error' && status\.error[\s\S]{0,200}showHostRestartError/, '重启失败原因必须回传给视图');
+			assert.match(channel, /status\.state === 'starting' && this\._hostWasRunning[\s\S]{0,160}this\._views\.beginHostRestart\(\)/,
+				'supervisor 进入 starting 且曾运行过就必须切重启状态页（覆盖 Host 意外退出后被自动重拉）');
+			assert.match(channel, /this\._hostWasRunning = true/, '首次 running 要记录标志，重启态才有依据');
 			assert.match(channel, /catch \(error\) \{[\s\S]{0,160}this\._views\.cancelHostRestart\(\)/, '重启请求异常时不能把状态页永久留在屏幕上');
 			assert.match(source, /cancelHostRestart\(\): void/, 'viewHost 必须有撤销重启状态的出口');
 			assert.match(source, /!this\._connection \|\| this\._hostRestarting/, '停机期间不许让白屏看门狗抢先重载状态页');

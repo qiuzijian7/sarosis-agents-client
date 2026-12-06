@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F10,Q1,T38 -->
+<!-- deep-ptc:project-cards v1 next=R20,F12,Q1,T48 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=10 updated=2026-12-05T11:45:41.560Z -->
+<!-- card id=features kind=features rev=12 updated=2026-12-06T00:45:38.522Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -55,10 +55,12 @@
 - **F7** Hero 与已登记会话工作区 chip 优先显示关联项目名称，不把主根文件夹名当项目名；Hero 随官方选中 ID、项目名称和目录快照更新，未关联项目时保留官方标题。组件回归覆盖 test3/utils、切换、改名和回退；45 项目标测试、聊天界面守卫、发布一致性检查通过，未部署、未做真机 UI 验证。
 - **F8** Windows 用户级整包两阶段更新：隔离分支 windows-update-staged-restart，提交 f6a4dddfe54、65cb9bc1346。约 745 MB 隔离产品包下载和真实 Inno 暂存期间，聊天输入框均发消息并收流，应用与 Host PID 不变、旧载荷仍运行；真实就绪后点击「重启生效」，2.2.26338 退出，Inno 替换并自动重拉 2.2.26339，注册表和新进程核对成功。真实小型 Inno 夹具覆盖普通退出回滚、否决、系统会话结束。TypeScript、桌面构建及 28 项更新回归通过。继任夹具包不含最后追加的 Electron 兼容补丁，未核对新版再次更新；上游侧栏安装提示仍沿用旧文案。未部署。
 - **F9** 官方 Forge 标记图标补位：client.forgeMarkers.js 在官方 forge 贡献缺席时复刻行尾 worktree 分支图标/变更请求图标与会话头部按钮；client.workspaces.js 的 worktree 行 badge 回退读 forgeWorktree 投影；守卫、4 项新回归及相关既有测试通过，未部署。
+- **F10** F10 修复 Host 意外退出导致的 dsh 侧白屏：dshViewHost._showHostUnavailable 删除「无 pageSurface ⇒ about:blank」分支，聊天页与插件页统一加载 unavailablePageUrl 本地状态页；hostUnavailable 标记保持 setConnection 恢复自动重载，_checkPageAlive 在 !connection 时跳过体检避免看门狗误判。同步改 common/dshViewHostUnavailable.ts 注释与 dshViewHostUnavailable.test.ts 接线守卫（新增 2 项断言）。验证：改动前后 compile-check-ts-native 均 exit 0；目标单测 13 passing；反向突变（改回 about:blank）守卫按预期变红；check-desktop-caption-menu 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
+- **F11** F11 任务要求重启 Host 时显示重启状态页：dshHarnessChannel 加 _hostWasRunning 标志，在 supervisor 状态进入 starting 且曾运行过时自动调用 _views.beginHostRestart()，覆盖显式重启命令与 Host 意外退出后被自动重拉；beginHostRestart 加幂等；error 且重启中由 showHostRestartError 显示原因，setConnection 恢复时自动重载。dshViewHostUnavailable.test.ts 新增 2 项接线断言。验证：改动前后 compile-check-ts-native exit 0；目标单测 13 passing；反向突变（移除 starting 挂钩）守卫按预期变红；caption 守卫 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
 
 
 ## Completed tasks / 已完成任务
-<!-- card id=tasks kind=tasks rev=37 updated=2026-12-05T15:34:02.401Z -->
+<!-- card id=tasks kind=tasks rev=47 updated=2026-12-06T02:23:30.459Z -->
 
 - **T1** [done] 默认采用深度 PTC 模式（Deep PTC）作为工作方式，除非用户另有指示 (12/03)
 - **T2** [done] 优化左侧栏「工作区」中的会话 item：点击会话项的锚点（置顶）按钮后，该会话要在工作区上显示，参考 Codex 的置顶 — 移除置顶分组说明文字（pinnedHint 中英文案/样式/渲染节点），置顶区标题、会话行、去重、搜索态与数据层口径保持不变；node --check、chunk 守卫、jsdom DOM 验证通过。 (12/03)
@@ -97,3 +99,13 @@
 - **T35** [done] 分析 codebase（代码图谱）是否生效 — 实测判定 codebase 生效：workspace 落点 + treesitter 真解析 + 保鲜监听，结构/符号/依赖/追踪/变更查询全通过；已给出 20000 上限与近似口径边界 (12/05)
 - **T36** [done] 把左侧栏的「置顶」会话 UI 移到会话/bots tab 栏上方，作为固定在左侧栏的区域（切换 tab 不消失） — 置顶区已固定到会话/Bots页签上方；守卫、回归与反向突变验证通过 (12/05)
 - **T37** [done] 给出该会话仍需审批的真实原因（带证据），区分「未重启」「会话未重建」「根集合为空」等可能。 — GeSkill 会话仍需审批的根因：Host（PID 35496，23:05:42 启动）早于部署（23:14:31）8.8 分钟，内存里跑的是旧版 workbench-master；磁盘上两处修复都已在 profile 里。 (12/05)
+- **T38** [done] 分析「分析执行过程中，dsh 侧白屏，重启才能恢复」的根因，给出带证据的结论 — 定位白屏根因为分析会话 5 次 Stop-Process -Force 强杀 DSH Host，视图被清成 about:blank，仅新 Host 连接可重载恢复；日志与源码证据齐备，未验证项已标注。 (12/06)
+- **T39** [done] 修复「分析执行过程中 dsh 侧白屏、重启才能恢复」的问题（承接上轮根因结论） — 修复 Host 意外退出时 dsh 侧白屏：聊天页与插件页统一显示本地占位页并保留自动重载；类型检查前后通过、目标单测 13 passing、反向突变守卫按预期变红、caption 守卫 11 项通过；真机端到端未测。 (12/06)
+- **T40** [done] 回答「host 为什么会被强杀」：还原 5 次 Stop-Process -Force 的动机与决策链，给出带证据的结论 — 还原 Host 被强杀的动机：用户批准「改 active profile 插件源码、重启 Host 后长期生效」后，会话为加载 5 轮 codebase 补丁，在 dsh.restart 桥探测返回 -32601、IDE 命令/CLI 不可达后，自主用 Stop-Process -Force 触发 supervisor 自动重拉；证据为会话日志逐行 + IDE 日志，已标注未核实项。 (12/06)
+- **T41** [done] 让「任务本身要求重启 Host」时显示重启状态页（Harness 正在重启），而不是空白/通用占位页 — 任务要求重启 Host 时改为显示「Harness 正在重启」状态页：dshHarnessChannel 按 supervisor starting + _hostWasRunning 自动进入重启态，覆盖显式重启与自动重拉；类型检查、13 项单测、反向突变与 caption 守卫均通过，真机端到端未测。 (12/06)
+- **T42** [done] 定位删除链路（IPC/Host 回执/订阅刷新）的真实缺口，给出带 file:line 的根因；若可修则改完跑相关守卫与 — 定位「移除工作区不生效/UI不更新」根因：delete 只摘 dsh 登记，IDE 记录仍在→buildSidebar 重建分组行，仅靠 wsRemoved localStorage 本地隐藏兜底；删除/通知/订阅链路本身均正常。 (12/06)
+- **T43** [done] 分析开源 DSH 中如何处理「由任务出发的 restart host」，给出带 file:line 证据的链路结论 — 分析开源 DSH 0.2.2-rc.5 处理「由任务出发的 restart host」：官方无该 API，只有 plugin_manager 的 restart-required 提示与 HMR fullReload → loader.exit()；CLI/桥均无 restart 方法。已给出 file:line 链路并区分 fork 定制与官方机制，未拉上游最新代码核对。 (12/06)
+- **T44** [done] 复用既有模式（工作台分支的 ids 计算），不改工作台模式的 hiddenWorkspaces 语义；不动置顶区布局与数 — 修复移除工作区不生效：多根行按全部根路径删除所有 dsh 登记，本地隐藏键覆盖 group/flat 且工作台模式也生效；守卫、回归测试、离线复现全通过，已同步运行 profile。 (12/06)
+- **T45** [done] 分析「重启还是白屏」的最新日志，定位根因并给出带证据的结论 — 定位「重启还是白屏」：F10/F11 修复只在工作区源码，安装版 out/main.js（12/5 20:17 旧产物）仍把聊天页清成 about:blank 且无 _hostWasRunning 挂钩；Host 重启不替换 IDE 主进程代码，故 09:46 强杀后空窗期仍白屏。日志/进程/安装版代码三方证据齐备。 (12/06)
+- **T46** [done] 分析开源 DSH 源码中 VS Code/desktop 的部署流程，并对比本项目的差异 — 对比开源 DSH Desktop 部署流程与本项目：上游把打包/签名/发布/灰度拆成独立人工授权链路（apps/desktop packaging/publishing/desktop-publisher 文档），Desktop 是 Electron 壳+独占 desktop profile；本项目是 VS Code fork 自带 dshHarness，用 .ci/package-win-exe (12/06)
+- **T47** [done] 判断直接把修改部署到安装版 resources/app/out 是否合理，并说明 dsh 源码中如何处理安装代码更新 — 判定直接改安装版 out 只适合临时验证：out 属安装包资产、checksums 不含 main.js 故短期能跑，但绕过发布守卫/签名、下次整包升级会覆盖。上游 dsh 把签名后不可变的安装代码（app.asar/dsh + integrity sealing）与按版本/指纹协调的可变 profile 分开治理；内核 out/main.js 无热更通道，只能整包发版。 (12/06)

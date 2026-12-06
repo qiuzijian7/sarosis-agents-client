@@ -140,6 +140,8 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 	/** 已应用的插件补丁（版本覆盖真源）；构造时读一次，启动清单与界面清单都用它。 */
 	private _pluginOverrides: readonly IDshPluginOverride[];
 	private _pluginPatchStarted = false;
+	/** Host 至少成功运行过一次：用来区分「首次冷启动」与「跑着跑着重启/被重拉」。 */
+	private _hostWasRunning = false;
 	private readonly _pluginActivation: DshPluginActivationStore;
 	private readonly _fetch: FetchLike;
 	private readonly _onDidChangeStatus = this._register(new Emitter<IDshHostStatus>());
@@ -514,13 +516,21 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		this._register(this._supervisor.onDidChangeStatus(status => {
 			void this._applyConnection();
 			this._onDidChangeStatus.fire(status);
-			// 重启后 Host 没起来 ⇒ 本地状态页不能一直转圈；把 supervisor 的原因留在页面上。
+			// ★ 2026-12-06（任务要求重启 Host 时该显示重启页，而不是空白/通用占位）：
+			//   supervisor 进入 starting 就说明「后台服务正在重启／被重拉」，无论这个重启是
+			//   IDE 显式命令、还是 Host 意外退出后被自动拉起；曾成功运行过 ⇒ 不是首次冷启动。
+			//   这一刻就把视图切到本地重启状态页，避免冷启动那十几秒没有说明的纯白窗口。
+			if (status.state === 'starting' && this._hostWasRunning) {
+				this._views.beginHostRestart();
+			}
+			// 重启后 Host 没起来 ⇒ 状态页不能一直转圈；把 supervisor 的原因留在页面上。
 			if (status.state === 'error' && status.error) {
 				this._views.showHostRestartError(status.error);
 			}
 			// 等 Host 首次 running 再应用补丁：`installPluginSpec` 依赖 profile 已初始化，
 			// 且此时不会与启动阶段的伴生插件安装互相踩依赖树。
 			if (!this._pluginPatchStarted && status.state === 'running') {
+				this._hostWasRunning = true;
 				this._pluginPatchStarted = true;
 				void this._pluginPatches.start().then(result => {
 					if (result.ok && result.applied) {

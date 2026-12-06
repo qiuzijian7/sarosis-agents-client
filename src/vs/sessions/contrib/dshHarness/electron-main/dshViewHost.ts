@@ -672,10 +672,14 @@ export class DshViewHost extends Disposable {
 	private _upgradeSeq = 0;
 
 	/**
-	 * 桌面 caption「重启 Harness」等**预期会恢复**的停机入口。
-	 * 必须在 supervisor 进入 stopping 之前调用，否则通用断线分支已经把页面清成 about:blank。
+	 * 桌面 caption「重启 Harness」等**预期会恢复**的停机入口；也由通道在 supervisor
+	 * 进入 starting 时调用（Host 被自动重拉同样是"正在重启"）。幂等：显式重启命令
+	 * 已置位时不再重复加载同一张状态页，但启动失败后再重拉会重新显示"正在重启"。
 	 */
 	beginHostRestart(): void {
+		if (this._hostRestarting && !this._hostRestartError) {
+			return;
+		}
 		this._hostRestarting = true;
 		this._hostRestartError = undefined;
 		for (const slot of this._views.values()) {
@@ -1912,14 +1916,18 @@ export class DshViewHost extends Disposable {
 	 * 此时用带 token 的认证 URL 再试一次（token 交换同样落到该路由上）。
 	 */
 	/**
-	 * **Host 不可用时的统一出口**：更新停机显示本地状态页；普通插件页加载占位，其它视图保持原行为。
+	 * **Host 不可用时的统一出口**：更新停机显示本地状态页；其余视图一律加载带说明的本地占位页。
 	 *
 	 * 为什么不能再"静默 about:blank"（2026-10-20 真机报障）：`about:blank` 属于加载**成功** ⇒
-	 * `did-fail-load` 不触发、有界重试不启动、白屏看门狗只管聊天页 ⇒ 插件页得到"整片纯白 +
+	 * `did-fail-load` 不触发、有界重试不启动、白屏看门狗只管聊天页 ⇒ 得到"整片纯白 +
 	 * IDE 日志零痕迹"，用户无法区分"没数据"与"页面根本没加载"。占位页把原因与恢复方式写在页面上。
 	 *
-	 * ⚠ 占位页只给 `pageSurface` 有值的视图：聊天页有白屏看门狗与 `DSH_PAGE_IPC_REBIND` 状态机，
-	 *   换成 data: 页面会把那套逻辑搅乱（见 `common/dshViewHostUnavailable.ts` 头注释）。
+	 * ★ 2026-12-06（真机 5 次 `Host exited unexpectedly (code 4294967295)` ⇒ dsh 侧白屏）：
+	 *   **意外退出**走的是这条普通断线出口，不是 `beginHostRestart` 的重启状态页；
+	 *   聊天页（`pageSurface` 为空）原来被清成 about:blank，那十几秒冷启动就是纯白。
+	 *   现在聊天页也加载同一张本地占位页；它是 `data:` 页、不带 chat-surface 脚本，
+	 *   而 `_checkPageAlive` 在 `!this._connection` 时直接跳过体检 ⇒ 不会搅乱看门狗状态机；
+	 *   `hostUnavailable` 标记保证新连接建立后由 `setConnection` 自动重载回 Host 页面。
 	 */
 	private _showHostUnavailable(slot: IViewSlot): void {
 		const wc = slot.view.webContents;
@@ -1948,15 +1956,9 @@ export class DshViewHost extends Disposable {
 			});
 			return;
 		}
-		if (!slot.pageSurface) {
-			this._logService.info(`[dshHarness] view ${slot.id} → about:blank：Host 连接已消失（该视图不使用占位页）`);
-			void wc.loadURL('about:blank').catch(() => undefined);
-			slot.hostUnavailable = true;
-			return;
-		}
 		this._logService.info(
-			`[dshHarness] view ${slot.id} (${slot.pageSurface}) → 占位页：Host 连接已消失，`
-			+ '插件页暂时不可用（不是页面/数据的问题；Host 恢复后会自动重载）',
+			`[dshHarness] view ${slot.id}${slot.pageSurface ? ` (${slot.pageSurface})` : ''} → 占位页：Host 连接已消失，`
+			+ '页面暂时不可用（不是页面/数据的问题；Host 恢复后会自动重载）',
 		);
 		void wc.loadURL(unavailablePageUrl({ route: slot.route })).catch(e => {
 			// data: URL 都加载不了 ⇒ webContents 本身有问题；退回 about:blank，至少不留一个卡住的旧页

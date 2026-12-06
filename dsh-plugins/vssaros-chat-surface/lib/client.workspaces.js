@@ -127,6 +127,28 @@ window.__ModuleLoader__.load({
 			const n = (p) => String(p).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 			return n(a) === n(b);
 		}
+		/**
+		 * 一条 IDE 记录（多根）在 dsh 侧登记的全部 workspaceId。
+		 * 与 buildSidebar 认领 members 同口径：任意一个根路径匹配即算该工作区。
+		 */
+		function workspaceIdsOfRecord(record, items) {
+			const roots = (record && Array.isArray(record.roots)) ? record.roots : [];
+			return ((items || []))
+				.filter(w => w && w.workspaceId && roots.some(root => samePath(root.path, w.path)))
+				.map(w => String(w.workspaceId));
+		}
+
+		/**
+		 * 本地隐藏集合（localStorage）里一行的键：group 按 IDE 记录 id，flat 按 workspaceId。
+		 * 渲染侧判据同形：`wsRemoved.indexOf(r.record.id) >= 0` ⇒ 命中即隐藏（守卫 2026-11-02 钉住）。
+		 */
+		function hiddenWorkspaceKey(row) {
+			if (!row) { return ""; }
+			if (row.kind === "group" && row.record && row.record.id) { return String(row.record.id); }
+			if (row.kind === "flat" && row.workspaceId) { return "ws:" + String(row.workspaceId); }
+			return "";
+		}
+
 		function baseName(p) {
 			const s = String(p || "").replace(/[\\/]+$/, "");
 			const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
@@ -3686,9 +3708,15 @@ window.__ModuleLoader__.load({
 					orderMap, viewOptions,
 					deletedIds,
 					});
-					// ★ 本地隐藏刚移除过的工作区行（IDE 记录还在，dsh 登记已摘 ⇒ 否则行会留着但变成 0 会话）
-					if (activeWorkbench || !wsRemoved.length) { return all; }
-					return all.filter((r) => !(r && r.kind === "group" && r.record && wsRemoved.indexOf(r.record.id) >= 0));
+					// ★ 本地隐藏刚移除过的工作区行（IDE 记录还在，dsh 登记已摘 ⇒ 否则行会留着但变成 0 会话）。
+					//   group 行按 IDE 记录 id 记、flat 行按 "ws:<workspaceId>" 记 ⇒ 两种行都要能消失；
+					//   工作台模式同样适用（hiddenWorkspaces 是另一套按 owner 的持久化，两者取并集）。
+					if (!wsRemoved.length) { return all; }
+					return all.filter((r) => {
+						if (!r) { return true; }
+						const hiddenKey = hiddenWorkspaceKey(r);
+						return hiddenKey ? wsRemoved.indexOf(hiddenKey) < 0 : true;
+					});
 					}, [wsSnap, records, sessSnap, currentId, officialTick, orderMap, wsRemoved, deletedIds, viewOptions, workbenchScope]);
 
 				// 当前会话 cwd 所在根的路径（详情卡绿框 + 会话根标签用）。
@@ -3773,6 +3801,11 @@ window.__ModuleLoader__.load({
 				 * ⚠ 多根工作区的 `key` 是 `rec:<IDE 记录 id>`，要先用 `workspaceIdOf` 反查 dsh 的
 				 *   workspaceId；flat 行直接用自带的 `row.workspaceId`。
 				 */
+				/** 一行（IDE 记录 / flat 条目）对应的全部 dsh workspaceId —— 与 buildSidebar 认领 members 同口径。 */
+				const workspaceIdsOfRow = (row) => row.kind === "flat"
+					? (row.workspaceId ? [String(row.workspaceId)] : [])
+					: workspaceIdsOfRecord(row.record, (wsSnap && wsSnap.items) || []);
+
 				const removeWorkspace = (key) => {
 					// ⚠⚠ 这里收到的 `key` 是**折叠键**（渲染时 `const key = row.record.id` /
 					//   `"flat:" + row.label`），而 `rows[].key` 是**分组键**（`rec:<id>` / `ws:<wsId>`）
@@ -3783,25 +3816,27 @@ window.__ModuleLoader__.load({
 					if (!row) { say("找不到这个工作区（列表可能已刷新）", "error"); return; }
 					const wsId = row.kind === "flat" ? String(row.workspaceId || "") : workspaceIdOf(row.record);
 					const name = row.kind === "flat" ? row.label : (row.record && row.record.name) || key;
+					const ids = workspaceIdsOfRow(row);
 					if (activeWorkbench) {
-						const ids = row.kind === 'flat' ? [row.workspaceId] : ((wsSnap && wsSnap.items) || [])
-							.filter(w => row.record.roots.some(root => samePath(root.path, w.path))).map(w => w.workspaceId);
 						Promise.resolve(workbenchService.hideWorkspaces(ids, activeWorkbench)).then(
 							() => say('已从当前工作台隐藏「' + name + '」（其他工作台、会话和文件不变）', 'note'),
 							e => say('隐藏工作区失败：' + errText(e), 'error'),
 						);
 						return;
 					}
-					if (!wsId) {
+					// ★ 多根工作区：IDE 记录的一条 group 行会认领**多条** dsh 登记（每个根一条）。
+					//   只 delete 单个 `wsId` 会留着其它根 ⇒ IDE 记录仍在 ⇒ buildSidebar 又把这行画回来
+					//   （真机症状「移除了但 UI 没更新」）⇒ 必须把 ids 全部摘掉。
+					const removeIds = ids.length ? ids : (wsId ? [wsId] : []);
+					const localKey = hiddenWorkspaceKey(row);
+					const hideLocal = () => {
+						if (localKey) { setWsRemoved((prev) => (prev.indexOf(localKey) >= 0 ? prev : prev.concat([localKey]))); }
+					};
+					if (!removeIds.length) {
 						// dsh 侧本来就没登记（比如之前已摘过），但 **IDE 记录还在** ⇒ 用户想要的
 						// 其实是"让这行消失" ⇒ 直接从列表隐藏（重载可恢复）。
-						if (row.kind === "group" && row.record && row.record.id) {
-							const rid = row.record.id;
-							setWsRemoved((prev) => (prev.indexOf(rid) >= 0 ? prev : prev.concat([rid])));
-							say("已隐藏「" + name + "」", "note");
-						} else {
-							say("「" + name + "」还没在 dsh 侧登记过，无需移除", "note");
-						}
+						hideLocal();
+						say(localKey ? "已隐藏「" + name + "」" : "「" + name + "」还没在 dsh 侧登记过，无需移除", "note");
 						return;
 					}
 					let svc = null;
@@ -3810,19 +3845,16 @@ window.__ModuleLoader__.load({
 						say("当前宿主不支持移除工作区（workspaces.delete 不可用）", "error");
 						return;
 					}
-					const rid = (row.kind === "group" && row.record && row.record.id) ? row.record.id : "";
-					if (rid) {
-						setWsRemoved((prev) => (prev.indexOf(rid) >= 0 ? prev : prev.concat([rid])));
-					}
+					hideLocal();
 					say("正在移除工作区「" + name + "」…", "note");
-					void Promise.resolve(svc.delete(wsId)).then(
+					void Promise.all(removeIds.map((id) => Promise.resolve(svc.delete(id)))).then(
 						() => {
-							try { wsLog("workspace-removed", { wsId, name }); } catch { /* 诊断 */ }
+							try { wsLog("workspace-removed", { wsId: removeIds.length === 1 ? removeIds[0] : removeIds, name }); } catch { /* 诊断 */ }
 							say("已移除「" + name + "」（会话与文件保留）", "note");
 						},
 						(e) => {
 							// 回滚：删除失败 ⇒ 把行放回来，别让用户以为"删掉了"
-							if (rid) { setWsRemoved((prev) => prev.filter((x) => x !== rid)); }
+							if (localKey) { setWsRemoved((prev) => prev.filter((x) => x !== localKey)); }
 							say("移除工作区失败：" + errText(e), "error");
 						},
 					);
@@ -6501,6 +6533,7 @@ window.__ModuleLoader__.load({
 		// 仅测试用：分组收敛 / 路径比较 / 时间文案的纯逻辑（插件装载只读 install）。
 		exports.__test = {
 			samePath, baseName, parseRecords, timeLabel, buildSidebar, rootOfSession, nextCollapsed, pickCurrentSessionId,
+			workspaceIdsOfRecord, hiddenWorkspaceKey,
 			partitionPinnedRows,
 			WORKSPACE_VIEW_KEY, normalizeWorkspaceView, projectWorkspaceRows, deriveWorkspaceSearch, sanitizeSearchQuery, adoptWorkspace, SEARCH_DELAY_MS, SEARCH_QUERY_LIMIT, SEARCH_RESULT_LIMIT,
 			SESSION_ROW_SLOTS, mirrorSessionRowSlots,

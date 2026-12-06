@@ -200,3 +200,32 @@ test('左栏多根分组按工作台归属过滤，隐藏只裁剪所属根，�
 			workbench: { active: A, state: { sessionBindings: {}, hiddenWorkspaces: {} } } }), []);
 	} finally { await f.close(); }
 });
+
+test('移除工作区：多根记录摘掉全部 dsh 登记，本地隐藏对 group/flat 行都生效', () => {
+	const { buildSidebar, workspaceIdsOfRecord, hiddenWorkspaceKey } = loadModule('../lib/client.workspaces.js').__test;
+	const record = { id: 'rec-1', name: '多根项目', roots: [
+		{ path: '/repo/a', name: '主根', isPrimary: true },
+		{ path: '/repo/b', name: '副根', isPrimary: false },
+	] };
+	const items = [
+		{ workspaceId: 'ws-a', path: '/repo/a', sessionIds: ['s1'] },
+		{ workspaceId: 'ws-b', path: '/repo/b', sessionIds: ['s2'] },
+		{ workspaceId: 'ws-c', path: '/repo/c', sessionIds: ['s3'] },
+	];
+	const byId = { s1: {}, s2: {}, s3: {} };
+	// ① 一条 IDE 记录认领其全部根对应的登记（不能只摘主根或第一个）
+	assert.deepEqual(workspaceIdsOfRecord(record, items), ['ws-a', 'ws-b']);
+	assert.deepEqual(workspaceIdsOfRecord(record, []), []);
+	// ② 本地隐藏键：group 按 IDE 记录 id、flat 按 ws:<id>
+	assert.equal(hiddenWorkspaceKey({ kind: 'group', record }), 'rec-1');
+	assert.equal(hiddenWorkspaceKey({ kind: 'flat', workspaceId: 'ws-a' }), 'ws:ws-a');
+	// ③ 删掉全部登记后 IDE 记录仍在 ⇒ buildSidebar 仍会重建分组行，靠本地隐藏让它消失
+	const before = buildSidebar({ workspaces: items, records: [record], sessionsById: byId });
+	assert.deepEqual(before.map(r => r.key), ['rec:rec-1', 'ws:ws-c']);
+	const after = buildSidebar({ workspaces: items.filter(w => w.workspaceId !== 'ws-a' && w.workspaceId !== 'ws-b'), records: [record], sessionsById: byId });
+	assert.deepEqual(after.map(r => r.key), ['rec:rec-1', 'ws:ws-c']);
+	const hidden = ['rec-1'];
+	assert.deepEqual(after.filter(r => hidden.indexOf(hiddenWorkspaceKey(r)) < 0).map(r => r.key), ['ws:ws-c']);
+	// ④ flat 行也能被本地隐藏（键为 ws:<workspaceId>）
+	assert.deepEqual(after.filter(r => ['ws:ws-c'].indexOf(hiddenWorkspaceKey(r)) < 0).map(r => r.key), ['rec:rec-1']);
+});
