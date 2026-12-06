@@ -553,8 +553,12 @@ export function apply(ctx, config = {}) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: 'prefix',
 		path: '/x/vssaros-bridge',
-		handler: (req, res) => {
-			const rejected = ctx.connection.requestRejection(req);
+		auth: 'required',
+		handler: (req, res, peer) => {
+			// Older WebServers delegate authorization to the route. Current ones pass an admitted Peer.
+			const rejected = typeof ctx.connection.requestRejection === 'function'
+				? ctx.connection.requestRejection(req)
+				: peer ? undefined : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain' });
 				res.end(String(rejected));
@@ -875,14 +879,39 @@ export function apply(ctx, config = {}) {
 		}
 	};
 	reverseReady = true;
-	const hello = () => {
-		const origin = `http://127.0.0.1:${ctx.webServer.port}`;
+	const hello = async () => {
+		const { port, host: bind } = ctx.webServer;
+		const origin = `http://127.0.0.1:${port}`;
+		const base = new URL('/', origin);
+		let authUrl;
+		if (typeof ctx.connection.authenticatedUrl === 'function') {
+			authUrl = ctx.connection.authenticatedUrl(base.href);
+		} else {
+			// Newer dsh exposes the URL via a WebServer event. Wait for the async provider only if it hasn't registered yet.
+			const findEntryUrl = () => {
+				const entries = [];
+				ctx.emit(ctx.webServer, 'webserver/entry-url', base.href, entries);
+				return entries.find(entry => {
+					const url = URL.parse(entry.url);
+					return url?.origin === base.origin && url.pathname === base.pathname
+						&& url.searchParams.getAll('token').length === 1 && !!url.searchParams.get('token');
+				})?.url;
+			};
+			authUrl = findEntryUrl();
+			if (!authUrl) {
+				await ctx.get('loader')?.await();
+				authUrl = findEntryUrl();
+			}
+		}
+		if (!authUrl) {
+			return undefined;
+		}
 		return {
 			bridgeVersion: BRIDGE_VERSION,
 			pluginVersion,
 			node: process.version,
 			pid: process.pid,
-			host: { port: ctx.webServer.port, bind: ctx.webServer.host, origin, authUrl: ctx.connection.authenticatedUrl(origin + '/') },
+			host: { port, bind, origin, authUrl },
 		};
 	};
 
@@ -954,24 +983,29 @@ export function apply(ctx, config = {}) {
 							socket.end();
 							break;
 						}
-						registered = { instanceId: String(req.params.instanceId ?? 'unknown'), windows: req.params.windows ?? [] };
-						clients.set(socket, registered);
-						// 看门狗目标随每次注册更新（见上方"拥有者失联自退"的注释）：**只在给了路径时才替换** ✗
-						// —— 接管/Host 不由 VsSaros 托管时是不给路径的，那时把已有目标清掉就等于看门狗静默失效 ✗。
-						if (typeof req.params.ownerRecord === 'string' && req.params.ownerRecord) {
-						if (ownerRecordPath !== req.params.ownerRecord) {
-							console.log(`[vssaros-bridge] owner watchdog → ${req.params.ownerRecord}`);
-						}
-						ownerRecordPath = req.params.ownerRecord;
-					}
-						noteClients();
-						send({ id: req.id, result: hello() });
-						// 有 IDE 客户端了 ⇒ 可以拿计费代理地址 ⇒ 立刻同步一次 CodeBuddy 路由（也顺带在主进程登记代理路由：
-						// 主进程的路由表只在内存里，App 重启后不登记一次，走代理的请求会 502 ✗）。
-						void codebuddy.syncRoute('client-register').catch(() => undefined);
-						// ★ 2026-11-04：客户端此刻才连上，之前路由写入时的刷新事件没人订阅 ⇒ 补发一次，
-						//   让刚挂载的 ModelCatalogDirectory 重拉目录（否则停在空快照，聊天框看不到模型）。
-						notifyModelDirectory('client-register');
+						void hello().catch(() => undefined).then(result => {
+							if (socket.destroyed || socket.writableEnded) {
+								return;
+							}
+							if (!result) {
+								send({ id: req.id, error: { code: -32000, message: 'dsh did not supply an authenticated web entry URL' } });
+								return;
+							}
+							registered = { instanceId: String(req.params.instanceId ?? 'unknown'), windows: req.params.windows ?? [] };
+							clients.set(socket, registered);
+							// 接管 Host 时只在新客户端给出拥有者记录路径时才替换看门狗目标。
+							if (typeof req.params.ownerRecord === 'string' && req.params.ownerRecord) {
+								if (ownerRecordPath !== req.params.ownerRecord) {
+									console.log(`[vssaros-bridge] owner watchdog → ${req.params.ownerRecord}`);
+								}
+								ownerRecordPath = req.params.ownerRecord;
+							}
+							noteClients();
+							send({ id: req.id, result });
+							// 客户端接入后登记 CodeBuddy 计费代理路由，并为刚挂载的模型目录补发刷新事件。
+							void codebuddy.syncRoute('client-register').catch(() => undefined);
+							notifyModelDirectory('client-register');
+						});
 						break;
 					}
 					case 'host.ping':
