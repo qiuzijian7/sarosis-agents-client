@@ -165,6 +165,31 @@ function makeService(over = {}) {
 }
 
 try {
+	{
+		const credentials = fakeCredentials({ [ACCESS_REF]: TOKEN_A });
+		const settings = fakeSettings();
+		const fetchImpl = fakeFetch([['/v3/config', (url, init) => {
+			if (url !== 'https://copilot.tencent.com/v3/config' || init.method !== 'GET' || init.headers['X-User-Id'] !== 'user-123') {
+				throw new Error('模型发现必须使用 CodeBuddy 目录和身份头');
+			}
+			return init.headers.Authorization === `Bearer ${TOKEN_B}` ? res(200, CONFIG_JSON) : res(403, {});
+		}]]);
+		const svc = makeService({ credentials, settings, fetchImpl });
+		const baseURL = 'https://copilot.tencent.com/v2';
+		const discovery = await svc.discoverModels(baseURL, TOKEN_B);
+		if (discovery.status !== 200 || discovery.models?.map(model => model.id).join(',') !== 'hy3,deepseek-v4,missing-meta,hy4'
+			|| discovery.models[3]?.contextWindow !== 256000 || discovery.models[3]?.maxTokens !== 16384) {
+			fail('设置页模型发现：账号目录筛选、顺序或模型容量错误');
+		}
+		if ((await svc.discoverModels(baseURL, TOKEN_A)).status !== 403 || (await svc.discoverModels(baseURL)).status !== 401
+			|| (await svc.discoverModels('https://other.invalid/v2', TOKEN_B)).status !== 404
+			|| fetchImpl.calls.length !== 2 || settings.mutations.length !== 0 || credentials.store.get(ACCESS_REF) !== TOKEN_A
+			|| leaksToken(discovery, [TOKEN_A, TOKEN_B])) {
+			fail('设置页模型发现：应保留认证错误且不修改设置或凭据');
+		}
+		if (!problems.length) { ok('设置页模型发现：账号目录筛选、模型容量和凭据隔离'); }
+	}
+
 	// ── ① 浏览器登录全链路 ─────────────────────────────────────────────────
 	{
 		const credentials = fakeCredentials();
@@ -513,7 +538,7 @@ try {
 		if (cb.CODEBUDDY_ROUTE !== 'vssaros-codebuddy' || cb.CODEBUDDY_CREDENTIAL_REF !== 'VSSAROS_CODEBUDDY_KEY') {
 			fail(`⑨ 路由名/凭据名与 IDE 侧派生不一致：${cb.CODEBUDDY_ROUTE} / ${cb.CODEBUDDY_CREDENTIAL_REF}`);
 		}
-		for (const method of ['codebuddy.status', 'codebuddy.import']) {
+		for (const method of ['codebuddy.status', 'codebuddy.discoverModels', 'codebuddy.import']) {
 			if (!proto.includes(`'${method}'`)) { fail(`⑨ 协议 DshBridgeMethod 缺 '${method}' ✗`); }
 			if (!indexSrc.includes(`case '${method}':`)) { fail(`⑨ 桥插件缺 case '${method}' ✗`); }
 		}

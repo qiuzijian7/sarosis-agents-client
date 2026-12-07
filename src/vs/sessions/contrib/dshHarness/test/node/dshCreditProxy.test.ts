@@ -134,7 +134,7 @@ suite('dshHarness / dshCreditProxy（跨进程稳定 ⇒ providers.sync 幂等�
  * 代理 abort 上游读取 ⇒ `reader.read()` 抛 ⇒ 写在循环之后的 `_record` 不执行，且 catch 里不留日志。
  * 这里用假上游复现：发完带 credit 的 usage 末块后**不关连接**，客户端读到末块即 abort。
  */
-suite('dshHarness / dshCreditProxy（客户端提前断开也要记样本）', function () {
+suite('dshHarness / dshCreditProxy（HTTP 转发与积分采样）', function () {
 	this.timeout(20_000);
 
 	const live: Array<{ dispose(): void }> = [];
@@ -179,6 +179,39 @@ suite('dshHarness / dshCreditProxy（客户端提前断开也要记样本）', f
 			await new Promise(r => setTimeout(r, 20));
 		}
 	}
+
+	test('CodeBuddy GET /models 返回账号目录，其他路由的 /models 继续转发', async () => {
+		const gw = await fakeGateway(10);
+		const models = [{ id: 'hy4std', name: 'Hy4', contextWindow: 256000 }];
+		const tokens: string[] = [];
+		const p = new DshCreditProxy({
+			onSample: () => undefined,
+			discoverCodeBuddyModels: async (baseURL, token) => {
+				assert.strictEqual(baseURL, gw.base);
+				tokens.push(token);
+				return token === 'account-token' ? { status: 200, models } : { status: 403 };
+			},
+		});
+		live.push(p);
+		const codeBuddy = await p.routeBaseURL('vssaros-codebuddy', gw.base);
+		const other = await p.routeBaseURL('vssaros-ollama', gw.base);
+		const listing = await fetch(`${codeBuddy}/models`, { headers: { authorization: 'Bearer account-token' } });
+		assert.strictEqual(listing.status, 200);
+		assert.deepStrictEqual(await listing.json(), { object: 'list', data: models });
+		const denied = await fetch(`${codeBuddy}/models`, { headers: { authorization: 'Bearer rejected-token' } });
+		assert.strictEqual(denied.status, 403);
+		await denied.text();
+		const missingKey = await fetch(`${codeBuddy}/models`);
+		assert.strictEqual(missingKey.status, 401);
+		await missingKey.text();
+		assert.deepStrictEqual(tokens, ['account-token', 'rejected-token']);
+		assert.strictEqual(p.recentSamples.length, 0);
+		assert.strictEqual(gw.requests(), 0);
+
+		const forwarded = await fetch(`${other}/models`);
+		await forwarded.text();
+		assert.strictEqual(gw.requests(), 1);
+	});
 
 	test('★ 读到 usage 末块后客户端 abort（pi-ai 的真实行为）⇒ 仍记下样本与 credit', async () => {
 		const gw = await fakeGateway(3_000);

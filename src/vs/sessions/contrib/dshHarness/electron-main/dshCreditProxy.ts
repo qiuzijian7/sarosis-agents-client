@@ -49,6 +49,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import type { IBridgeCodeBuddyDiscoveryResult } from '../common/dshBridgeProtocol.js';
 
 /** 一次上游响应抓到的计费样本。 */
 export interface IDshCreditSample {
@@ -83,6 +84,7 @@ const MAX_SAMPLES = 200;
 /** {@link DshCreditProxy} 的构造参数（2026-10-15 起收敛成对象：`onSample` 之外加了稳定性两件套）。 */
 export interface IDshCreditProxyOptions {
 	readonly onSample: (sample: IDshCreditSample) => void;
+	readonly discoverCodeBuddyModels?: (baseURL: string, accessToken: string) => Promise<IBridgeCodeBuddyDiscoveryResult>;
 	/**
 	 * 用户数据根（`~/.vssaros[-dev]`）。给了它 ⇒ secret 持久化 + 固定端口优先 ⇒ **baseURL 跨进程稳定**
 	 * ⇒ `providers.sync` 的幂等比对不再每次首启都 `changed=true`（否则每次都付一次 `settings.mutate`
@@ -324,7 +326,17 @@ export class DshCreditProxy extends Disposable {
 			return;
 		}
 		try {
-			await this._forward(req, res, route, upstreamBase + (match[3] ?? '') + query);
+			const endpoint = match[3] ?? '';
+			const discover = this._opts.discoverCodeBuddyModels;
+			if (route === 'vssaros-codebuddy' && req.method === 'GET' && endpoint === '/models' && discover) {
+				// DSH 的通用发现请求使用 OpenAI 列表形状，CodeBuddy 的账号目录由 Host 读取。
+				const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1];
+				const result = token ? await discover(upstreamBase, token) : { status: 401 };
+				res.writeHead(result.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+				res.end(JSON.stringify(result.status === 200 ? { object: 'list', data: result.models ?? [] } : {}));
+				return;
+			}
+			await this._forward(req, res, route, upstreamBase + endpoint + query);
 		} catch (e) {
 			const message = String((e as Error)?.message ?? e);
 			if (!res.headersSent) {

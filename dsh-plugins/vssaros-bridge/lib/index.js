@@ -1319,6 +1319,13 @@ export function apply(ctx, config = {}) {
 					codebuddy.status().then(result => send({ id: req.id, result }), e => send({ id: req.id, error: { code: -32000, message: String(e?.message ?? e) } }));
 					break;
 				}
+				case 'codebuddy.discoverModels': {
+					codebuddy.discoverModels(req.params?.baseURL, req.params?.accessToken).then(
+						result => send({ id: req.id, result }),
+						() => send({ id: req.id, result: { status: 502 } }),
+					);
+					break;
+				}
 				case 'codebuddy.import': {
 					// IDE → Host：把 IDE 扩展里的 CodeBuddy 登录态**一次性**迁过来（过渡期；dsh 侧已登录时不覆盖）。
 					// token 只经本机命名管道、落 dsh 凭据存储；回执只有状态投影 ✓。

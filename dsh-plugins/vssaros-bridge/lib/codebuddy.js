@@ -492,6 +492,40 @@ export function createCodeBuddyService(deps) {
 	};
 
 	// ── 模型目录 ──────────────────────────────────────────────────────────────
+	const requestModelDirectory = token => timed(`${cfg.endpoint}/v3/config`, {
+		method: 'GET',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			...identityHeaders(token),
+			Accept: 'application/json, text/plain, */*',
+			'X-Requested-With': 'XMLHttpRequest',
+			'X-Request-Trace-Id': randomUUID(),
+			'X-Request-ID': randomUUID().replace(/-/g, ''),
+		},
+	});
+
+	/** DSH 设置页的模型发现使用表单提供的凭据，返回候选模型供用户选择。 */
+	const discoverModels = async (baseURL, token) => {
+		if (baseURL !== `${cfg.endpoint}/v2`) {
+			return { status: 404 };
+		}
+		if (typeof token !== 'string' || !token || /\s/.test(token)) {
+			return { status: 401 };
+		}
+		const res = await requestModelDirectory(token);
+		if (!res.ok) {
+			return { status: res.status };
+		}
+		const resolved = resolveChatModels(await res.json().catch(() => null));
+		if (!resolved) {
+			return { status: 502 };
+		}
+		return {
+			status: 200,
+			models: resolved.models.slice(0, 200).map(({ id, name, contextWindow, maxTokens }) => ({ id, name, contextWindow, maxTokens })),
+		};
+	};
+
 	/**
 	 * @returns {Promise<Array|null>} 模型清单；`[]` = 平台权威地说"没有"；null = 这次取不到（保留现状）
 	 */
@@ -503,17 +537,7 @@ export function createCodeBuddyService(deps) {
 		if (!token) { return []; }
 		let res;
 		try {
-			res = await timed(`${cfg.endpoint}/v3/config`, {
-				method: 'GET',
-				headers: {
-					Authorization: `Bearer ${token}`,
-					...identityHeaders(token),
-					Accept: 'application/json, text/plain, */*',
-					'X-Requested-With': 'XMLHttpRequest',
-					'X-Request-Trace-Id': randomUUID(),
-					'X-Request-ID': randomUUID().replace(/-/g, ''),
-				},
-			});
+			res = await requestModelDirectory(token);
 		} catch (e) {
 			lastError = `取模型目录失败：${String(e?.message ?? e)}`;
 			return null;
@@ -792,6 +816,7 @@ export function createCodeBuddyService(deps) {
 		cancelSignIn,
 		signOut,
 		importSession,
+		discoverModels,
 		refreshModels: async () => { modelsCache = null; return syncRoute('refresh'); },
 		syncRoute,
 		start,

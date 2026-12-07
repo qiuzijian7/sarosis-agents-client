@@ -85,6 +85,8 @@ export const enum DshBridgeMethod {
 	 * （`dsh-plugins/vssaros-bridge/lib/codebuddy.js`）。回执是 {@link IBridgeCodeBuddyStatus}（**不含 token**）。
 	 */
 	CodeBuddyStatus = 'codebuddy.status',
+	/** 从 CodeBuddy 账号目录读取设置页的候选模型。凭据只经本机控制桥传递。 */
+	CodeBuddyDiscoverModels = 'codebuddy.discoverModels',
 	/**
 	 * 把 IDE 扩展里的 CodeBuddy 登录态**一次性**迁到 dsh 侧（过渡期；dsh 侧已登录时不覆盖）。
 	 * 负载 {@link IBridgeCodeBuddyImportArgs}：token 只经本机命名管道，落 dsh 凭据存储。
@@ -915,6 +917,17 @@ export interface IBridgeCodeBuddyStatus {
 	readonly routeNote: string;
 	/** 一句人话的最近错误（不含 token / 堆栈）。 */
 	readonly error?: string;
+}
+
+/** `codebuddy.discoverModels` 回执：HTTP 状态和可供设置页选择的模型。 */
+export interface IBridgeCodeBuddyDiscoveryResult {
+	readonly status: number;
+	readonly models?: readonly {
+		readonly id: string;
+		readonly name?: string;
+		readonly contextWindow?: number;
+		readonly maxTokens?: number;
+	}[];
 }
 
 /** `codebuddy.import` 负载：IDE 扩展里的登录态（一次性迁移）。 */
