@@ -28,7 +28,7 @@ function write(file, data) {
 
 function fixture(t) {
 	const root = fs.mkdtempSync(path.join(tmpdir(), 'dsh-chat-surface-seed-'));
-	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 	const source = path.join(root, 'dsh-plugins', sourceDirName);
 	const runtimeDir = path.join(root, 'dsh-runtime', dshVersion);
 	const seedDir = path.join(runtimeDir, 'profile-seed');
