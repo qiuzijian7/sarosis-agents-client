@@ -18,7 +18,7 @@ const eventsPath = '/x/chat-surface/api/projects/events';
 const workspaceExt = '.code-workspace';
 const auth = { 'x-test-auth': 'authenticated' };
 
-async function host(t, persistedHome) {
+async function host(t, persistedHome, usePeerAuth = false) {
 	const home = persistedHome ?? await mkdtemp(join(tmpdir(), 'project-workspace-host-'));
 	const projectDir = join(home, 'projects');
 	await mkdir(projectDir, { recursive: true });
@@ -36,8 +36,14 @@ async function host(t, persistedHome) {
 	let handler;
 	const services = {
 		workspaceRegistry: registry,
-		webServer: { register(route) { handler = route.handler; return () => { handler = undefined; }; } },
-		connection: { requestRejection: req => req.headers['x-test-auth'] === auth['x-test-auth'] ? null : 401 },
+		webServer: {
+			register(route) {
+				if (usePeerAuth) { assert.equal(route.auth, 'required'); }
+				handler = route.handler;
+				return () => { handler = undefined; };
+			},
+		},
+		connection: usePeerAuth ? {} : { requestRejection: req => req.headers['x-test-auth'] === auth['x-test-auth'] ? null : 401 },
 	};
 	const ctx = {
 		...services,
@@ -47,7 +53,10 @@ async function host(t, persistedHome) {
 		effect: callback => { const dispose = callback(); effects.push(dispose); return dispose; },
 	};
 	apply(ctx, { dshHome: home });
-	const server = createServer((req, res) => Promise.resolve(handler(req, res)).catch(error => res.destroy(error)));
+	const server = createServer((req, res) => {
+		const peer = usePeerAuth && req.headers['x-test-auth'] === auth['x-test-auth'] ? { principal: { kind: 'owner' } } : undefined;
+		return Promise.resolve(handler(req, res, peer)).catch(error => res.destroy(error));
+	});
 	server.listen(0, '127.0.0.1');
 	await once(server, 'listening');
 	const url = 'http://127.0.0.1:' + server.address().port;
@@ -246,13 +255,15 @@ test('streams reconnect from disk and skip malformed, unsupported, oversized, an
 	assert.equal(await stream.next(), undefined);
 });
 
-test('a rebuilt Host route restores the exact multi-root project without registering again', async t => {
+test('upgrading to a Host that authorizes routes by peer restores the multi-root project', async t => {
 	const before = await host(t);
 	const first = await before.root('root-a');
 	const second = await before.root('root-b');
 	const saved = projectFrom(await before.post({ name: '恢复 / 两个根', folders: [first, second] }));
 	before.dispose();
-	const after = await host(t, before.home);
+	const after = await host(t, before.home, true);
+	assert.equal((await fetch(after.url + eventsPath)).status, 401);
+	assert.equal((await after.post({ name: 'unauthorized', folders: [first] }, false)).status, 401);
 	const stream = await after.events();
 	assert.deepEqual(await stream.next(), { projects: [saved] });
 	assert.deepEqual(after.registered, []);
