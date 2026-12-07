@@ -22,8 +22,8 @@
 //   · 标准分栏（customFrame=false）P1 暂按整页渲染（右栏承载在 P2 做，方案 §4.3）。
 // 构建标记：在页面 console 里输入 __vssarosWorkbenchBuild 即可知道窗口加载的是哪个版本
 // ⚠ bump package.json 版本时必须同步本行 —— check-assistant-collapse.mjs 会判红（2026-11-10 收口）。
-// 0.3.76（2026-11-26）：第三方插件导航进入开始页，左栏仅显示用户固定的锚点。
-globalThis.__vssarosWorkbenchBuild = '0.3.76';
+// 0.3.78（2026-12-07）：官方右栏 guide 进入开始页，Timeline 等会话级页签可被自动发现。
+globalThis.__vssarosWorkbenchBuild = '0.3.78';
 window.__ModuleLoader__.load({
 	id: '@vssaros/dsh-workbenches',
 	factory: (require) => {
@@ -842,20 +842,88 @@ window.__ModuleLoader__.load({
 		const HOME_ITEM_KIND_CATALOG = 'workbench';
 		const HOME_ITEM_KIND_TAB = 'tool';
 		const HOME_ITEM_KIND_PANEL = 'plugin';
+		const HOME_ITEM_KIND_GUIDE = 'rightbar';
 		const HOME_ITEM_SOURCE_CATALOG = 'catalog';
 		const HOME_ITEM_SOURCE_TABS = 'betterSidebar';
 		const HOME_ITEM_SOURCE_PANELS = 'sidebar.panellist';
+		const HOME_ITEM_SOURCE_GUIDES = 'sidebarRightTabs.guide';
 		const HOME_ITEM_OWNER = 'vssaros-workbenches';
 		function homeItemKey(kind, id) {
 			if (kind === HOME_ITEM_KIND_TAB) { return 'tool:' + String(id); }
 			if (kind === HOME_ITEM_KIND_PANEL) { return 'panel:' + String(id); }
+			if (kind === HOME_ITEM_KIND_GUIDE) { return 'rightbar:' + String(id); }
 			return String(id);
 		}
+		/** 官方右栏 guide 的注册方：不在 module.exports.inject 里硬依赖，老组合没有它也能启动。 */
+		function sidebarGuideFacesOf(service) {
+			const ctx = service && service.ctx;
+			if (!ctx) { return Object.freeze({ tabs: null, right: null }); }
+			let tabs = null;
+			let right = null;
+			if (typeof ctx.get === 'function') {
+				try { tabs = ctx.get('sidebarRightTabs') || null; } catch { /* 未声明 */ }
+				try { right = ctx.get('sidebarRight') || null; } catch { /* 未声明 */ }
+			}
+			return Object.freeze({
+				tabs: tabs || ctx.sidebarRightTabs || null,
+				right: right || ctx.sidebarRight || null,
+			});
+		}
+		/** 官方 guide 盒子归一成开始页来源；title/description 是随语言变化的 thunk。 */
+		function sidebarGuideEntriesOf(service) {
+			let guide = [];
+			try {
+				const tabs = sidebarGuideFacesOf(service).tabs;
+				if (tabs && typeof tabs.guide === 'function') { guide = tabs.guide(); }
+			} catch { guide = []; }
+			return (Array.isArray(guide) ? guide : []).filter(entry => entry
+				&& typeof entry.id === 'string' && typeof entry.kind === 'string'
+				&& entry.kind !== 'guide' && typeof entry.title === 'function')
+				.map(entry => {
+					let title = '';
+					let description = '';
+					try { title = String(entry.title() || entry.id); } catch { title = entry.id; }
+					try {
+						description = typeof entry.description === 'function' ? String(entry.description() || '') : '';
+					} catch { description = ''; }
+					return Object.freeze({
+						id: entry.kind + ':' + entry.id, kind: entry.kind, providerId: String(entry.providerId || ''),
+						order: Number.isFinite(entry.order) ? entry.order : 0, title, description,
+					});
+				}).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+		}
+		function homeItemOfSidebarGuide(entry) {
+			const key = homeItemKey(HOME_ITEM_KIND_GUIDE, entry.id);
+			return Object.freeze({
+				key, itemKey: key, kind: HOME_ITEM_KIND_GUIDE,
+				title: entry.title, description: entry.description || '右栏页面',
+				icon: guideIconOf({ id: entry.id, title: entry.title, pageId: entry.kind }),
+				source: 'DSH 插件', availability: 'ready',
+				visibility: homeItemVisibility(true, false, true),
+				origin: Object.freeze({ registry: HOME_ITEM_SOURCE_GUIDES, descriptorId: entry.id }),
+				aliases: Object.freeze([]), replacedBy: '',
+				catalogKey: '', tabId: '', workbenchId: '', panelId: '', guideKind: entry.kind,
+				page: null, tool: null,
+			});
+		}
+		/** 官方右栏页签按 kind 打开，和 guide 胶囊的 openTab(kind) 同一条链路。 */
+		function openSidebarGuideItem(service, item) {
+			const right = sidebarGuideFacesOf(service).right;
+			if (!right || typeof right.openTab !== 'function') { return false; }
+			const tabs = sidebarGuideFacesOf(service).tabs;
+			if (tabs && typeof tabs.get === 'function' && !tabs.get(item.guideKind)) { return false; }
+			right.openTab(item.guideKind);
+			return true;
+		}
 		function sidebarPanelEntriesOf(service) {
-			const slots = service && service.ctx && service.ctx.slots;
+			let slots = null;
+			try { slots = service && service.ctx && service.ctx.slots; } catch { slots = null; }
 			if (!slots) { return []; }
-			const entries = typeof slots.entriesOfSlot === 'function' ? slots.entriesOfSlot(HOME_ITEM_SOURCE_PANELS)
-				: typeof slots.entries === 'function' ? slots.entries(HOME_ITEM_SOURCE_PANELS) : [];
+			let entries = [];
+			try {
+				entries = typeof slots.entriesOfSlot === 'function' ? slots.entriesOfSlot(HOME_ITEM_SOURCE_PANELS)
+					: typeof slots.entries === 'function' ? slots.entries(HOME_ITEM_SOURCE_PANELS) : [];
+			} catch { entries = []; }
 			return entries.filter(entry => entry && entry.options && typeof entry.options.id === 'string')
 				.map(entry => {
 					const options = entry.options;
@@ -941,10 +1009,13 @@ window.__ModuleLoader__.load({
 		function createHomeItemRegistry(service, betterSidebar) {
 			let cached = null;
 			const sources = () => {
-				const snap = service && typeof service.getCatalogSnapshot === 'function'
-					? service.getCatalogSnapshot() : null;
+				let snap = null;
+				try { snap = service && typeof service.getCatalogSnapshot === 'function'
+					? service.getCatalogSnapshot() : null; } catch { snap = null; }
 				const pages = snap && Array.isArray(snap.pages) ? snap.pages : [];
-				const tabs = betterSidebar && typeof betterSidebar.getTabs === 'function' ? betterSidebar.getTabs() : [];
+				let tabs = [];
+				try { tabs = betterSidebar && typeof betterSidebar.getTabs === 'function' ? betterSidebar.getTabs() : []; }
+				catch { tabs = []; }
 				// catalog 快照每次 publish 都是新对象 ⇒ 用引用判变化；tab 注册表用轻量字段戳判变化。
 				// 这样即使组件还没跑 useEffect 订阅、或 adapter 单独 sync，也不会读到过期表。
 				const tabsStamp = tabs.map(descriptor => descriptor && [
@@ -953,19 +1024,26 @@ window.__ModuleLoader__.load({
 				].join(':')).join('|');
 				const panels = sidebarPanelEntriesOf(service);
 				const panelsStamp = JSON.stringify(panels.map(panel => [panel.id, panel.title, panel.order, panel.description]));
-				return { snap, pages, tabs, tabsStamp, panels, panelsStamp };
+				const guides = sidebarGuideEntriesOf(service);
+				const guidesStamp = JSON.stringify(guides.map(guide => [guide.id, guide.kind, guide.title, guide.order, guide.description]));
+				return { snap, pages, tabs, tabsStamp, panels, panelsStamp, guides, guidesStamp };
 			};
-			const build = ({ pages, tabs, panels }) => {
+			const build = ({ pages, tabs, panels, guides }) => {
 				const byKey = new Map();
+				const catalogTabTypes = new Set();
+				const claimedLabels = new Set();
 				for (const page of pages) {
 					if (!page || typeof page.key !== 'string') { continue; }
 					const item = homeItemOfCatalogPage(page);
 					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					catalogTabTypes.add(sidebarTabTypeOf(page));
+					claimedLabels.add(item.title + '\u0000' + item.description);
 				}
 				for (const descriptor of tabs) {
 					if (!descriptor || typeof descriptor.id !== 'string' || isHostOwnedTab(descriptor)) { continue; }
 					const item = homeItemOfTabDescriptor(descriptor);
 					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					claimedLabels.add(item.title + '\u0000' + item.description);
 				}
 				const catalogPanels = new Set(['plugins', 'schedules', 'vssaros-workbench']);
 				for (const page of pages) {
@@ -977,12 +1055,22 @@ window.__ModuleLoader__.load({
 					const item = homeItemOfPanelDescriptor(panel);
 					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
 				}
+				// 官方右栏 guide 盒子：工作台自注册承载 tab / 同 kind 工具 / 同标题描述都只保留已有卡片。
+				for (const guide of guides) {
+					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, guide.kind))) { continue; }
+					if (catalogTabTypes.has(guide.kind)) { continue; }
+					const item = homeItemOfSidebarGuide(guide);
+					if (claimedLabels.has(item.title + '\u0000' + item.description)) { continue; }
+					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+				}
 				return { items: Object.freeze([...byKey.values()]), byKey };
 			};
 			const ensure = () => {
 				const src = sources();
-				if (!cached || cached.snap !== src.snap || cached.tabsStamp !== src.tabsStamp || cached.panelsStamp !== src.panelsStamp) {
-					cached = Object.freeze({ ...build(src), snap: src.snap, tabsStamp: src.tabsStamp, panelsStamp: src.panelsStamp });
+				if (!cached || cached.snap !== src.snap || cached.tabsStamp !== src.tabsStamp
+					|| cached.panelsStamp !== src.panelsStamp || cached.guidesStamp !== src.guidesStamp) {
+					cached = Object.freeze({ ...build(src), snap: src.snap, tabsStamp: src.tabsStamp,
+						panelsStamp: src.panelsStamp, guidesStamp: src.guidesStamp });
 				}
 				return cached;
 			};
@@ -995,8 +1083,14 @@ window.__ModuleLoader__.load({
 					const offs = [];
 					try { if (service && typeof service.subscribeCatalog === 'function') { offs.push(service.subscribeCatalog(notify)); } } catch { /* 已释放 */ }
 					try { if (betterSidebar && typeof betterSidebar.subscribe === 'function') { offs.push(betterSidebar.subscribe(notify)); } } catch { /* 已释放 */ }
-					const slots = service && service.ctx && service.ctx.slots;
-					if (slots && typeof slots.subscribe === 'function') { offs.push(slots.subscribe(HOME_ITEM_SOURCE_PANELS, notify)); }
+					try {
+						const slots = service && service.ctx && service.ctx.slots;
+						if (slots && typeof slots.subscribe === 'function') { offs.push(slots.subscribe(HOME_ITEM_SOURCE_PANELS, notify)); }
+					} catch { /* 父 ctx 已卸载 */ }
+					try {
+						const faces = sidebarGuideFacesOf(service);
+						if (faces.tabs && typeof faces.tabs.subscribe === 'function') { offs.push(faces.tabs.subscribe(notify)); }
+					} catch { /* 父 ctx 已卸载 */ }
 					return () => { for (const off of offs) { try { if (typeof off === 'function') { off(); } } catch { /* 已释放 */ } } };
 				},
 			});
@@ -1518,6 +1612,12 @@ window.__ModuleLoader__.load({
 				const openHomeItem = (item, surface = 'right-tab') => {
 					if (!item) { setNotice('开始页条目不存在或已下线。'); return; }
 					if (item.origin.registry === HOME_ITEM_SOURCE_TABS) { openTool(item.tabId); return; }
+					if (item.origin.registry === HOME_ITEM_SOURCE_GUIDES) {
+						try {
+							if (!openSidebarGuideItem(service, item)) { setNotice('右栏页面未就绪或已停用。'); }
+						} catch (error) { setNotice('打开右栏页面失败：' + String(error && error.message || error)); }
+						return;
+					}
 					if (item.origin.registry === HOME_ITEM_SOURCE_PANELS) {
 						try {
 							if (!openSidebarPanelItem(service, item)) { setNotice('插件页面未就绪或已停用。'); }
@@ -4909,6 +5009,7 @@ window.__ModuleLoader__.load({
 			// ★ 2026-11-02：默认 agent 要用 `remote.agentPresets.select`（官方：`select(sessionId, presetId)`）。
 			//   ⚠ 必须 `ctx.inject`：未声明 inject 的包里 `ctx.get` 返回 undefined（kb / studio 都踩过）。
 			//   服务缺席 ⇒ 只是不套默认 agent，工作台其它功能不受影响，所以**不放进 module.exports.inject**（那会变成硬依赖）。
+			//   官方右栏 guide 同理：软注入只用于读 `sidebarRightTabs.guide()` 与按 kind 打开页签。
 			try {
 				if (typeof ctx.inject === 'function') {
 					ctx.inject(['remote.agentPresets'], (scope) => {
@@ -4916,6 +5017,23 @@ window.__ModuleLoader__.load({
 					});
 				}
 			} catch (error) { console.warn('[vssaros-workbenches] 注入 remote.agentPresets 失败（不套默认 agent）：' + String((error && error.message) || error)); }
+			// 官方右栏服务也是软依赖：单独 try，且回调内任何异常都不得中断后面的 P3 所有权链。
+			// 未声明的服务在 Cordis 里 ctx.get 会抛；这里只把它当可选来源，缺了照常显示工作台开始页。
+			try {
+				if (typeof ctx.inject === 'function') {
+					ctx.inject(['sidebarRightTabs', 'sidebarRight'], (scope) => {
+						try {
+							const faces = optionalService(scope, 'sidebarRightTabs');
+							if (faces) { service.ctx.sidebarRightTabs = faces; }
+							const right = optionalService(scope, 'sidebarRight');
+							if (right) { service.ctx.sidebarRight = right; }
+							if (globalThis.__vssarosHomeItemRegistry && typeof globalThis.__vssarosHomeItemRegistry.invalidate === 'function') {
+								globalThis.__vssarosHomeItemRegistry.invalidate();
+							}
+						} catch (error) { console.warn('[vssaros-workbenches] 右栏服务缺失（不影响开始页）：' + String((error && error.message) || error)); }
+					});
+				}
+			} catch (error) { console.warn('[vssaros-workbenches] 右栏服务软注入失败（不影响开始页）：' + String((error && error.message) || error)); }
 			ctx.effect(() => ctx.reflect.provide('desktopWorkbenches', service), 'vssaros-workbenches: service');
 			// 单一目录探针：策略、entries、订阅都在 manifest 注册 effect 之前就绪。
 			globalThis.__vssarosWorkbenchPolicy = () => catalogPolicyProbeOf(service.getCatalogSnapshot().pages);
@@ -4941,7 +5059,8 @@ window.__ModuleLoader__.load({
 							globalThis.__vssarosOpenHomeAnchor = key => {
 								const item = registry.get(key);
 								if (!item) { return; }
-								if (item.origin.registry === HOME_ITEM_SOURCE_PANELS) { openSidebarPanelItem(service, item); return; }
+									if (item.origin.registry === HOME_ITEM_SOURCE_PANELS) { openSidebarPanelItem(service, item); return; }
+									if (item.origin.registry === HOME_ITEM_SOURCE_GUIDES) { openSidebarGuideItem(service, item); return; }
 								if (item.origin.registry === HOME_ITEM_SOURCE_TABS && typeof sidebar.openTab === 'function') {
 									sidebar.openTab({ type: item.tabId }); return;
 								}
@@ -5316,6 +5435,11 @@ window.__ModuleLoader__.load({
 		module.exports.isHostOwnedTab = isHostOwnedTab;
 		module.exports.homeItemOfCatalogPage = homeItemOfCatalogPage;
 		module.exports.homeItemOfTabDescriptor = homeItemOfTabDescriptor;
+		module.exports.sidebarGuideFacesOf = sidebarGuideFacesOf;
+		module.exports.sidebarGuideEntriesOf = sidebarGuideEntriesOf;
+		module.exports.sidebarPanelEntriesOf = sidebarPanelEntriesOf;
+		module.exports.homeItemOfSidebarGuide = homeItemOfSidebarGuide;
+		module.exports.openSidebarGuideItem = openSidebarGuideItem;
 		module.exports.selectHomeItems = selectHomeItems;
 		module.exports.createHomeItemRegistry = createHomeItemRegistry;
 		module.exports.migrateHomeItemOrder = migrateHomeItemOrder;

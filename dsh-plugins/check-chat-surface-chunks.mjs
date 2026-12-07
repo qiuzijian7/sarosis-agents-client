@@ -1642,6 +1642,22 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			}
 			notes.push('P1-E: 三层术语隔离（UI 中文 / 模型英文 / 协议字段）+ 同形对账 + 零裸拼 断言通过');
 			}
+			// ── ⑤-n2 多根 hover 卡（2026-12-07）────────────────────────────────────
+			//  真机截图：工作区行有「2 个根」，会话 hover 卡只有一条 cwd ⇒ 用户看不到其余目录。
+			//  钉住三件事：① 复用 workspaceRootListOf 的根视图；② 拦截 sidebar.session.row.hover；③ 单根 / 平铺不渲染。
+			{
+				const src = fs.readFileSync(path.join(LIB, 'client.workspaces.js'), 'utf8');
+				for (const [needle, why] of [
+				['function hoverRootsOf(rows, sessionId, rootsView)', '多根 hover 数据必须是可单测的纯函数'],
+				['rootsViewBySession[session.id] = rootsView', 'hover 卡必须复用唯一根集真源算出的视图'],
+					['name !== "sidebar.session.row.hover"', '必须只拦截官方会话行 hover 插槽'],
+					['data-vssaros-hover-roots', '根列表必须有可断言的 DOM 标记'],
+					['hoverRootsOf, HoverRootsContent', '纯函数与组件必须导出给回归测试'],
+				]) {
+					if (!src.includes(needle)) { problems.push('client.workspaces.js: ' + why + ' ✗'); }
+				}
+				notes.push('多根 hover 卡：根集真源 / 插槽拦截 / DOM 标记 / 单测导出 断言通过');
+			}
 			// ── ⑤-o P2-F 动作边界 / hover 延迟真源 / 主题色（2026-11-10）────────────────
 		//  ★ 三项都不能"补成假动作"：
 		//    ① 工作区重命名 / 删除 IDE 记录：页面桥单向只读，chunk 没有写回通道；
@@ -5054,6 +5070,52 @@ for (const o of ourEntries) {
 	}
 	if (/\.innerHTML\s*=|innerHTML\s*=/.test(chip)) { problems.push('P4：不许 HTML 字符串注入（会碰官方 React 树）✗'); }
 	if (/openResource|toolview/.test(chip)) { problems.push('P4：不许碰官方 toolview / openResource ✗'); }
+}
+
+// ── 页面 → Host 的 RPC 上限时（client.workspaces.js 的 withRpcDeadline；2026-12-07）──────────
+// 用户报「新建会话卡住 / 会话归档卡住」：真机取证 Host 健康、页面发出的请求从未到达 Host，而 dsh 客户端
+// 的 fetch 没有超时 ⇒「正在「…」下新建会话…」永远挂着、归档无反馈。钉两件事：
+//   ① 行为：到点按失败结算（code = RPC_TIMEOUT_CODE）；先到的结果 / 错误原样透传；
+//   ② 每个会卡住的调用点都套了上限时（漏一处 = 那个入口又无限等）。
+{
+	const wsSrc = fs.readFileSync(path.join(LIB, 'client.workspaces.js'), 'utf8');
+	let t = null;
+	try {
+		t = loadChunk('client.workspaces.js', makeDocumentStub(), makeWindowStub()).exports.__test;
+	} catch (e) {
+		problems.push(`client.workspaces.js: RPC 上限时段装载失败 — ${String((e && e.message) || e)}`);
+	}
+	if (!t || typeof t.withRpcDeadline !== 'function') {
+		problems.push('client.workspaces.js: 缺 __test.withRpcDeadline（RPC 上限时必须可单测 ✗）');
+	} else {
+		const never = new Promise(() => { /* 永不结算 = 卡住的请求 */ });
+		const settle = (p) => p.then((v) => 'resolved:' + String(v), (e) => 'rejected:' + String((e && e.code) || (e && e.message) || e));
+		const [timedOut, passed, forwarded] = await Promise.all([
+			settle(t.withRpcDeadline(never, 15, '新建会话')),
+			settle(t.withRpcDeadline(Promise.resolve('ok'), 1000, '新建会话')),
+			settle(t.withRpcDeadline(Promise.reject(new Error('host-refused')), 1000, '归档')),
+		]);
+		if (timedOut !== 'rejected:' + t.RPC_TIMEOUT_CODE) { problems.push(`client.workspaces.js: withRpcDeadline 没在到点时以 RPC_TIMEOUT_CODE 拒绝（得到 ${timedOut}）✗`); }
+		if (passed !== 'resolved:ok') { problems.push(`client.workspaces.js: withRpcDeadline 必须原样透传先到的结果（得到 ${passed}）✗`); }
+		if (forwarded !== 'rejected:host-refused') { problems.push(`client.workspaces.js: withRpcDeadline 必须原样透传先到的错误（得到 ${forwarded}）✗`); }
+		if (!(t.RPC_DEADLINE_MS >= 10000 && t.RPC_DEADLINE_MS <= 60000)) { problems.push(`client.workspaces.js: RPC_DEADLINE_MS 取值不合理（${t.RPC_DEADLINE_MS}）✗`); }
+	}
+	// 只扫代码（注释里可以引用旧写法解释病根，不该把守卫带红）✓
+	const code = wsSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+	for (const [needle, where] of [
+		['withRpcDeadline(openWsSession(wsId)', '侧栏工作区行的「+ 新建会话」'],
+		['withRpcDeadline(openWsSession(String(newId))', '先登记工作区再开会话'],
+		['withRpcDeadline(uw.openWorkspaceSession(id, undefined, {})', '打开工作区会话'],
+		['withRpcDeadline(uw.startSession(id, { clearPreviousDraft: false })', 'startSession 开会话'],
+		['withRpcDeadline(svc.create({ cwd: dir })', 'sessions.create 回落'],
+		['withRpcDeadline(svc.create({ workspaceId: wsId })', '页签条「+ 新建会话」'],
+		['withRpcDeadline(uw.archiveSession(sid)', '归档'],
+		['withRpcDeadline(ctx.uiWorkspace.unarchiveSession(s.id)', '恢复归档'],
+	]) {
+		if (code.indexOf(needle) < 0) { problems.push(`client.workspaces.js: 「${where}」没套 withRpcDeadline（卡住时又是无限等）✗`); }
+	}
+	if (!code.includes('e.code === RPC_TIMEOUT_CODE')) { problems.push('client.workspaces.js: 超时没进诊断日志（archive-timeout / new-session-fail 的 timeout 标记）✗'); }
+	notes.push('client.workspaces.js: 页面 → Host 的 RPC 上限时（行为 + 8 个调用点）断言通过');
 }
 
 for (const n of notes) { console.log('  · ' + n); }

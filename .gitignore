@@ -390,3 +390,4 @@ build/saros/update-server/downloads/
 
 # vssaros-memory 测试临时 HOME（mkdtemp 生成，不入库）
 dsh-plugins/vssaros-memory/.memory-test-home-*/
+.agents/worktrees/

@@ -192,6 +192,27 @@ test('工作区视图纯逻辑：迁移、归档、树形、多根与搜索', ()
 	assert.equal(logic.deriveWorkspaceSearch(all, 'project', { items: [] }, 1).hasMore, false);
 });
 
+test('多根工作区 hover 卡：按会话所属记录列出全部根，单根与平铺回落不渲染', () => {
+	const logic = workspaces.__test;
+	const rows = [
+		{ kind: 'group', record: { name: '多根项目', roots: [
+			{ path: '/repo/main', name: 'main', isPrimary: true }, { path: '/repo/pkg', name: 'pkg' },
+		] }, sessions: [{ id: 'session-0' }] },
+		{ kind: 'flat', sessions: [{ id: 'session-24' }] },
+	];
+	const rootsView = logic.workspaceRootListOf(rows[0].record, '/repo/pkg');
+	const multi = logic.hoverRootsOf(rows, 'session-0', rootsView);
+	assert.equal(multi.count, 2);
+	assert.equal(multi.name, '多根项目');
+	assert.deepEqual(multi.items.map(root => [root.path, root.isPrimary, root.isCurrent]), [
+		['/repo/main', true, false], ['/repo/pkg', false, true],
+	]);
+	assert.equal(logic.hoverRootsOf(rows, 'session-24', rootsView), null, '平铺回落没有多根记录 ⇒ 不编造根列表');
+	assert.equal(logic.hoverRootsOf(rows, 'missing', rootsView), null, '会话不在任何可见行 ⇒ 不编造根列表');
+	const single = [{ kind: 'group', record: { name: '单根', roots: [{ path: '/repo/main' }] }, sessions: [{ id: 'session-0' }] }];
+	assert.equal(logic.hoverRootsOf(single, 'session-0', logic.workspaceRootListOf(single[0].record)), null, '单根工作区保持官方一行 hoverPath');
+});
+
 test('行槽镜像：独立声明、官方动作保留、更新与卸载清理', () => {
 	const logic = workspaces.__test;
 	const source = 'sidebar.workspaces.session.row.action';
@@ -280,6 +301,16 @@ test('官方行适配保留本地列表与操作', async context => {
 		assert.equal(spec.inject().hooks.contextMenuTarget, menus.active);
 		assert.equal(spec.inject().hooks.contextMenuOpener, menus.opener);
 		await render();
+		await context.test('多根会话的 hover 卡列出每个根的完整路径', async () => {
+			const card = hoverCards.get('session:session-0');
+			assert.ok(card, '官方会话行必须挂 HoverCard');
+			await React.act(async () => { root.render(card.content); });
+			const list = document.querySelector('[data-vssaros-hover-roots]');
+			assert.ok(list, '多根会话的 hover 卡必须补出根列表');
+			assert.match(list.textContent, /2 个根/);
+			assert.deepEqual([...list.querySelectorAll('[data-vssaros-hover-root]')].map(node => node.getAttribute('data-vssaros-hover-root')), ['/repo/main', '/repo/pkg']);
+			assert.match(list.textContent, /主根/);
+		});
 		const firstRow = row('session-0');
 		const firstRowStyle = window.getComputedStyle(firstRow);
 		assert.notEqual(firstRowStyle.position, 'absolute', '会话行被页头样式污染成绝对定位后展开会重叠');

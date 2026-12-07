@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-07：多根工作区会话行 hover 卡列出全部根（复用 workspaceRootListOf，与「N 个根」chip 下拉同一真源）。
 // CHUNK_BUILD_STAMP 2026-12-07：侧栏槽补注入 contextMenuOpener（官方会话行必传 useContextMenuOpener，缺失会让整个 sidebar.workspaces 槽崩溃、「会话 / Bots」页签消失）。
 // @vssaros/dsh-chat-surface — 侧栏 Workspaces 区：多根工作区「单条目 + chip 下拉」
 //（稿 1，2026-10-17 用户拍板；mockup doc/dsh-multiroot-single-item-mockup.html，
@@ -105,6 +106,45 @@ window.__ModuleLoader__.load({
 		const HOVER_DELAYS = Object.freeze({ session: SESS_HOVER_DELAY_MS });
 		function hoverDelayOf(kind) {
 			return HOVER_DELAYS[kind] ?? HOVER_DELAYS.session;
+		}
+		/**
+		 * ★ 2026-12-07（用户报障「新建会话卡住 / 会话归档卡住」）：给**页面 → Host 的一次 RPC** 加上限时。
+		 *
+		 * 真机取证（Host 侧在线看，运行时 0.2.3-alpha.4）：Host 完全健康 —— 同一时刻从进程外直接调
+		 * `session/create`（同一个 workspaceId）419ms 返回、走工作区写队列的 `workspace/archiveSession`
+		 * 4ms 返回；而聊天页自己发出的这两类请求**从未到达 Host**（Host 的连接表里只有长连接流
+		 * `projects/events` / `ego/stream` 与 mux WebSocket，没有任何在途的 `/api/...` 响应）。
+		 * ⇒ 请求卡在页面这一侧（浏览器网络栈），而 dsh 客户端的 `fetch` **没有超时** ⇒ promise 永不
+		 * settle ⇒ 侧栏那句「正在「…」下新建会话…」永远挂着、归档点了没有任何反馈 ✗。
+		 *
+		 * 修法（只动调用侧，不碰 dsh 运行时）：每个调用点套一层本函数；到点按**失败**结算 ⇒ 走调用点
+		 * 原有的失败分支（就地可见、不谎报成功），并在文案里给出下一步。先到的结果/错误原样透传。
+		 *
+		 * @param promise 宿主调用（同步抛错由调用点自己 try/catch）
+		 * @param ms 上限（毫秒）
+		 * @param label 文案前缀（「新建会话」/「归档」…）
+		 * @returns 与入参同值的 promise；超时则拒绝，错误带 `code = RPC_TIMEOUT_CODE`
+		 */
+		const RPC_DEADLINE_MS = 30000;
+		const RPC_TIMEOUT_CODE = "HOST_RPC_TIMEOUT";
+		function withRpcDeadline(promise, ms, label) {
+			return new Promise((resolve, reject) => {
+				let settled = false;
+				const finish = (settle) => (value) => {
+					if (settled) { return; }
+					settled = true;
+					clearTimeout(timer);
+					settle(value);
+				};
+				const timer = setTimeout(() => {
+					if (settled) { return; }
+					settled = true;
+					const err = new Error(label + "超时（" + Math.round(ms / 1000) + " 秒内 Host 没有返回；请求可能卡在页面到 Host 的连接队列里）。请重新加载本页后重试");
+					err.code = RPC_TIMEOUT_CODE;
+					reject(err);
+				}, ms);
+				Promise.resolve(promise).then(finish(resolve), finish(reject));
+			});
 		}
 		/** ● 当前会话 的字色（chip 下拉里用；P2-F 收敛到主题令牌 + 兜底 ✓）。 */
 		const CUR_ROOT_STYLE = Object.freeze({
@@ -1214,6 +1254,46 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * ★ 2026-12-07（用户报「多根工作区的 tip ui 中，没有显示多个目录」）：
+		 * 官方 SessionHoverContent 只有一行 hoverPath（会话自己的 cwd），多根工作区下看不到其余根。
+		 * 这里给 `sidebar.session.row.hover` 插槽补「全部根」内容，根视图由调用方
+		 * 传入（chip 下拉已经按 `workspaceRootListOf` 算好）⇒ 全侧栏仍只有一份根集真源 ✓。
+		 * 纯函数：输入渲染期可见行 + 会话 id + 根视图，输出待渲染的根列表（单根 / 平铺回落 ⇒ null）。
+		 */
+		function hoverRootsOf(rows, sessionId, rootsView) {
+			if (!rootsView || !rootsView.multi) { return null; }
+			for (const row of rows || []) {
+				if (!row || row.kind !== "group" || !Array.isArray(row.sessions)) { continue; }
+				if (!row.sessions.some((s) => s && s.id === sessionId)) { continue; }
+				return { multi: true, name: row.record.name, items: rootsView.items, count: rootsView.count };
+			}
+			return null;
+		}
+
+		/** 插槽里的根列表：与官方 hoverPath 同款 12/16 字号，每根一行全路径 + 主根 / 当前会话标记。 */
+		function HoverRootsContent(props) {
+			const view = props && props.view;
+			if (!view || !view.multi) { return null; }
+			const t = (props && props.translate) || ((key, args) => {
+				const text = (WORKSPACE_MESSAGES.zh[key] || key);
+				return Object.entries(args || {}).reduce((value, [name, arg]) => value.replaceAll("{" + name + "}", String(arg)), text);
+			});
+			return react.createElement("div", {
+				"data-vssaros-hover-roots": "1",
+				style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 12, lineHeight: "16px", color: "var(--dsw-alias-hovercard-label-tertiary, #adb2b8)" },
+			},
+				react.createElement("div", { style: { fontWeight: 600 } }, t("hoverRoots", { count: view.count })),
+				view.items.map((r, i) => react.createElement("div", {
+					key: "hover-root-" + i, "data-vssaros-hover-root": r.path,
+					style: { wordBreak: "break-all" },
+				},
+					react.createElement("span", { style: { fontWeight: r.isPrimary ? 600 : 400 } }, r.name),
+					r.isPrimary ? react.createElement("span", { style: { marginLeft: 5, fontSize: 9.5 } }, t("hoverRootPrimary")) : null,
+					r.isCurrent ? react.createElement("span", { style: { marginLeft: 5, fontSize: 9.5, color: CUR_ROOT_STYLE.color } }, t("hoverRootCurrent")) : null,
+					react.createElement("div", { style: { fontFamily: "Consolas, monospace", fontSize: 10, wordBreak: "break-all" } }, r.path))));
+		}
+
+		/**
 		 * 收敛成渲染模型（模块作用域 ⇒ __test 直接断言；回落契约见文件头）。
 		 * 返回 [{ kind: "group", record, sessions: [{id,title,at,rootName,isPrimaryRoot,isCurrent}] }
 		 *        | { kind: "flat", item, sessions: [...] }]。
@@ -1534,6 +1614,7 @@ window.__ModuleLoader__.load({
 				addError: "添加工作区失败：{message}", opening: "工作区已添加，正在打开会话…", openError: "工作区已添加，会话打开失败：{message}", retryOpen: "重试打开会话", added: "已添加工作区：{path}",
 				editInIde: "此工作区未由聊天端管理，请在 VsSaros IDE 中编辑源文件夹。",
 				pinnedSection: "置顶", pinnedToast: "已置顶（显示在顶部置顶区）",
+				hoverRoots: "本工作区的 {count} 个根", hoverRootPrimary: "主根", hoverRootCurrent: "● 当前会话",
 			},
 			en: {
 				statistics: "All Nonblank Sessions; Unaffected by Search or View Filters",
@@ -1547,6 +1628,7 @@ window.__ModuleLoader__.load({
 				addError: "Add Workspace Failed: {message}", opening: "Workspace Added; Opening Session…", openError: "Workspace Added, but Opening Session Failed: {message}", retryOpen: "Retry Opening Session", added: "Workspace Added: {path}",
 				editInIde: "This workspace is not managed by Chat. Edit its folders in the VsSaros IDE.",
 				pinnedSection: "Pinned", pinnedToast: "Pinned (shown in the top Pinned section)",
+				hoverRoots: "{count} roots in this workspace", hoverRootPrimary: "Primary", hoverRootCurrent: "● Current session",
 			},
 		};
 
@@ -1670,8 +1752,8 @@ window.__ModuleLoader__.load({
 			}
 			onPhase("opening", id);
 			try {
-				if (typeof uw.startSession === "function") { await uw.startSession(id, { clearPreviousDraft: false }); }
-				else if (typeof uw.openWorkspaceSession === "function") { await uw.openWorkspaceSession(id, undefined, {}); }
+				if (typeof uw.startSession === "function") { await withRpcDeadline(uw.startSession(id, { clearPreviousDraft: false }), RPC_DEADLINE_MS, "新建会话"); }
+				else if (typeof uw.openWorkspaceSession === "function") { await withRpcDeadline(uw.openWorkspaceSession(id, undefined, {}), RPC_DEADLINE_MS, "新建会话"); }
 				else { throw new Error("No workspace session navigation available"); }
 				return { id, path };
 			} catch (error) { return { id, path, openError: String((error && error.message) || error) }; }
@@ -2236,9 +2318,12 @@ window.__ModuleLoader__.load({
 						say("当前宿主不支持归档（uiWorkspace.archiveSession 不可用）", "error");
 						return;
 					}
-					void Promise.resolve(uw.archiveSession(sid)).then(
+					void withRpcDeadline(uw.archiveSession(sid), RPC_DEADLINE_MS, "归档").then(
 						() => { say("已归档（列表里移除；官方「已归档」筛选可找回）", "note"); },
 						(e) => {
+							if (e && e.code === RPC_TIMEOUT_CODE) {
+								try { wsLog("archive-timeout", { sid }); } catch { /* 诊断 */ }
+							}
 							if (isActiveRefusal(e)) {
 								say("这条会话正在运行，先停止它再归档（不替你停）", "error");
 								return;
@@ -2296,7 +2381,7 @@ window.__ModuleLoader__.load({
 					try {
 						const uw = ctx.uiWorkspace;
 						if (!uw || typeof uw.archiveSession !== "function") { return Promise.resolve(false); }
-						return Promise.resolve(uw.archiveSession(sid)).then(() => true, () => false);
+						return withRpcDeadline(uw.archiveSession(sid), RPC_DEADLINE_MS, "归档").then(() => true, () => false);
 					} catch { return Promise.resolve(false); }
 				};
 				const refreshRoster = () => {
@@ -4153,13 +4238,13 @@ window.__ModuleLoader__.load({
 									|| (created.workspace && created.workspace.workspaceId));
 								if (!newId) { throw new Error("登记工作区后仍拿不到 workspaceId"); }
 								try { wsLog("workspace-registered", { newId: String(newId), dir }); } catch { /* 诊断 */ }
-								return Promise.resolve(openWsSession(String(newId))).then(() => {
+								return withRpcDeadline(openWsSession(String(newId)), RPC_DEADLINE_MS, "新建会话").then(() => {
 									try { wsLog("new-session-ok", { wsId: String(newId), via: "register-then-open" }); } catch { /* 诊断 */ }
 								});
 							}).then(
 								() => { say(null); focusComposer(); watchComposerFocus(16); },
 								(e) => {
-									try { wsLog("new-session-fail", { dir, message: String((e && e.message) || e) }); } catch { /* 诊断 */ }
+									try { wsLog("new-session-fail", { dir, timeout: !!(e && e.code === RPC_TIMEOUT_CODE), message: String((e && e.message) || e) }); } catch { /* 诊断 */ }
 									say("新建会话失败：" + errText(e), "error");
 								},
 							);
@@ -4168,7 +4253,7 @@ window.__ModuleLoader__.load({
 						if (wsId && hasApi) {
 							say("正在「" + (label || wsId) + "」下新建会话…", "note");
 							try { wsLog("new-session", { via: "uiWorkspace.openWorkspaceSession", wsId, dir }); } catch { /* 诊断 */ }
-							void Promise.resolve(openWsSession(wsId)).then(
+							void withRpcDeadline(openWsSession(wsId), RPC_DEADLINE_MS, "新建会话").then(
 								() => {
 									say(null);
 									try { wsLog("new-session-ok", { wsId }); } catch { /* 诊断 */ }
@@ -4176,7 +4261,7 @@ window.__ModuleLoader__.load({
 									watchComposerFocus(16);
 								},
 								(e) => {
-									try { wsLog("new-session-fail", { wsId, message: String((e && e.message) || e) }); } catch { /* 诊断 */ }
+									try { wsLog("new-session-fail", { wsId, timeout: !!(e && e.code === RPC_TIMEOUT_CODE), message: String((e && e.message) || e) }); } catch { /* 诊断 */ }
 									say("新建会话失败：" + errText(e), "error");
 								},
 							);
@@ -4197,7 +4282,7 @@ window.__ModuleLoader__.load({
 					say("正在「" + (label || dir) + "」下新建会话…", "note");
 					try { wsLog("new-session", { via: "sessions.create({cwd}) + openSession（回落）", wsId, dir }); } catch { /* 诊断 */ }
 					let p;
-					try { p = Promise.resolve(svc.create({ cwd: dir })); } catch (e) {
+					try { p = withRpcDeadline(svc.create({ cwd: dir }), RPC_DEADLINE_MS, "新建会话"); } catch (e) {
 						say("新建会话失败：" + errText(e), "error");
 						return;
 					}
@@ -4488,6 +4573,8 @@ window.__ModuleLoader__.load({
 					d: "M5.5 4.5C5.5 4.40714 5.52586 4.31612 5.57467 4.23713C5.62349 4.15815 5.69334 4.09431 5.77639 4.05279C5.85945 4.01126 5.95242 3.99368 6.0449 4.00202C6.13738 4.01036 6.22572 4.04429 6.3 4.1L10.967 7.6C11.0291 7.64657 11.0795 7.70697 11.1142 7.77639C11.1489 7.84582 11.167 7.92238 11.167 8C11.167 8.07762 11.1489 8.15418 11.1142 8.22361C11.0795 8.29303 11.0291 8.35343 10.967 8.4L6.3 11.9C6.22572 11.9557 6.13738 11.9896 6.0449 11.998C5.95242 12.0063 5.85945 11.9887 5.77639 11.9472C5.69334 11.9057 5.62349 11.8419 5.57467 11.7629C5.52586 11.6839 5.5 11.5929 5.5 11.5V4.5Z",
 				}));
 
+				/** 会话 id → 该组的唯一根视图（由下方 chip 下拉的 workspaceRootListOf 调用填充）。 */
+				const rootsViewBySession = {};
 				const renderSessionRow = (s, setMsg, setLocal) => {
 					const onOpen = () => {
 						if (s.archived) { say(vt("restoreHint"), "note"); return; }
@@ -4519,7 +4606,7 @@ window.__ModuleLoader__.load({
 							disabled: !ctx.uiWorkspace || typeof ctx.uiWorkspace.unarchiveSession !== "function",
 							onClick: async (e) => {
 								e.preventDefault(); e.stopPropagation();
-								try { await ctx.uiWorkspace.unarchiveSession(s.id); }
+								try { await withRpcDeadline(ctx.uiWorkspace.unarchiveSession(s.id), RPC_DEADLINE_MS, "恢复归档"); }
 								catch (error) { say(vt("restoreError", { message: String((error && error.message) || error) }), "error"); }
 							},
 						}, vt("restore")));
@@ -4545,7 +4632,15 @@ window.__ModuleLoader__.load({
 					const sortKey = s.sortKey || s.groupKey;
 					const compatible = !q && !s.archived && !!drag && canDrop(drag, { sid: s.id, groupKey: sortKey, pinned: s.pinned === true });
 					const marker = dropAt && dropAt.sid === s.id && dropAt.ok ? (dropAt.after ? "after" : "before") : null;
-					const rowSlotProps = Object.assign({}, props, { renderSlot: (name, owner, options) => props.renderSlot(SESSION_ROW_SLOTS[name] || name, owner, options) });
+					const hoverRootsView = hoverRootsOf(rows.concat(layoutRows), s.id, rootsViewBySession[s.id]);
+					const rowSlotProps = Object.assign({}, props, {
+						renderSlot: (name, owner, options) => {
+							const contributed = props.renderSlot(SESSION_ROW_SLOTS[name] || name, owner, options);
+							if (name !== "sidebar.session.row.hover" || !hoverRootsView) { return contributed; }
+							return react.createElement(react.Fragment, null, contributed,
+								react.createElement(HoverRootsContent, { view: hoverRootsView, translate: translateWorkspace }));
+						},
+					});
 					return react.createElement(OfficialSessionRow, {
 						key: s.id, row: s, list: sessSnap, statuses: officialStatuses, slotProps: rowSlotProps,
 						onOpen, onRenameRequest: (sid, title) => setRenaming({ sid, draft: title }),
@@ -4654,7 +4749,7 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					try { wsLog("new-session", { via: "tab", wsId }); } catch { /* 诊断 */ }
-					void Promise.resolve(svc.create({ workspaceId: wsId })).then((res) => {
+					void withRpcDeadline(svc.create({ workspaceId: wsId }), RPC_DEADLINE_MS, "新建会话").then((res) => {
 						const got = typeof res === "string" ? res
 							: (res && typeof res === "object"
 								? (res.sessionId || (res.value && (typeof res.value === "string" ? res.value : res.value.sessionId)))
@@ -6001,6 +6096,9 @@ window.__ModuleLoader__.load({
 								//   ⚠ 与 hover 卡共用**同一份** `workspaceRootListOf()` 结果（不新增真源 ✓）；
 								//   单根 ⇒ multi=false ⇒ chip 与下拉都不渲染（旧界面逐字不变 ✓）。
 								const rootsView = workspaceRootListOf(row.record, currentRootPath);
+								for (const session of row.sessions) {
+									if (session && session.id) { rootsViewBySession[session.id] = rootsView; }
+								}
 								const rootsDropped = rootsOpenKey === key;
 								return react.createElement("div", { key: row.key || ("rec:" + key), style: { marginLeft: Math.min(row.depth || 0, 5) * 12 }, "data-vssaros-workspace-depth": row.depth || 0 },
 									// ★ 2026-11-02 的「行上不加徽标、只放 hover 卡」已按用户 11-10 裁决调整：
@@ -6572,10 +6670,13 @@ window.__ModuleLoader__.load({
 			WORKSPACE_VIEW_KEY, normalizeWorkspaceView, projectWorkspaceRows, deriveWorkspaceSearch, sanitizeSearchQuery, adoptWorkspace, SEARCH_DELAY_MS, SEARCH_QUERY_LIMIT, SEARCH_RESULT_LIMIT,
 			SESSION_ROW_SLOTS, mirrorSessionRowSlots,
 			workspaceRootListOf,
+			hoverRootsOf, HoverRootsContent,
 			// 2026-11-10 P1-E：与 client.workspace.js 逐字同形的术语真源（守卫 ⑤-n 对账）✓
 			rootCountLabel,
 			// 2026-11-10 P2-F：hover 延迟配置真源 / 主题色常量（守卫 ⑤-o 直接断言）✓
 			hoverDelayOf, HOVER_DELAYS, CUR_ROOT_STYLE,
+			// ★ 2026-12-07：页面 → Host 的 RPC 上限时（新建会话 / 归档卡住；守卫直接断言 + 行为单测）
+			withRpcDeadline, RPC_DEADLINE_MS, RPC_TIMEOUT_CODE,
 			nextRootsOpenKey,
 			// ★ 2026-10-30 对齐官方空会话口径：当前会话 = mainView retain 的那条（守卫 ⑤-k 直接断言）
 			mainViewSessionId,

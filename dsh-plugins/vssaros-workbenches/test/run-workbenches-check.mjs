@@ -604,6 +604,99 @@ await t('统一 HomeItemRegistry：两个来源、一个投影、一个排序字
 	assert.throws(() => validateState({ ...emptyState(), homeItemOrder: ['a', 'a'] }), /排序键/,
 		'统一排序字段必须复用原有合法性校验');
 });
+await t('统一 HomeItemRegistry：官方右栏 guide 为第四来源，Timeline 等页签自动进开始页', () => {
+	const guideClient = loadClient();
+	const { service, ctx } = serviceOf(guideClient);
+	let guides = [
+		{ id: 'timeline', kind: 'timeline', providerId: '@deepseek-ai/dsh-timeline', order: 50,
+			title: () => '时间线', description: () => '任务树与定时报告' },
+		{ id: 'new', kind: 'terminal', providerId: '@deepseek-ai/dsh-client-ui-sidebar-terminal', order: 20,
+			title: () => '新建终端', description: () => '打开一个终端' },
+		{ id: 'bad', kind: 'guide', order: 10, title: () => '指南本身不重复投影' },
+	];
+	let offTabs = null;
+	const tabs = { guide: () => guides, get: kind => guides.find(guide => guide.kind === kind) || undefined,
+		subscribe: listener => { offTabs = listener; return () => { offTabs = null; }; } };
+	const opened = [];
+	ctx.sidebarRightTabs = tabs;
+	ctx.sidebarRight = { openTab: kind => opened.push(kind) };
+	const sidebar = { getTabs: () => [
+		{ id: 'terminal', title: '终端', description: '已有工具卡片' },
+	], subscribe: () => () => { } };
+	const registry = guideClient.createHomeItemRegistry(service, sidebar);
+	const start = guideClient.selectHomeItems(registry.snapshot(), 'start').map(item => item.key);
+	assert.ok(start.includes('rightbar:timeline:timeline'), '官方 guide 必须成为第四来源并出现在 start 投影');
+	assert.equal(start.includes('rightbar:terminal:new'), false,
+		'已有同 kind 的 Better Sidebar 工具卡片优先，不得重复投影');
+	assert.equal(start.includes('rightbar:guide:bad'), false, 'guide 类型自身不得投影成开始页 item');
+	const timeline = registry.get('rightbar:timeline:timeline');
+	assert.equal(timeline.title, '时间线', '标题来自注册方的本地化 thunk');
+	assert.equal(timeline.description, '任务树与定时报告', '描述来自注册方的本地化 thunk');
+	assert.equal(timeline.origin.registry, 'sidebarRightTabs.guide', '来源必须可追溯');
+	assert.equal(timeline.visibility.start, true);
+	assert.equal(timeline.visibility.nativeTab, false, '会话级右栏页签不是左栏原生页');
+	assert.equal(timeline.guideKind, 'timeline');
+	assert.deepStrictEqual(guideClient.openSidebarGuideItem(service, timeline), true);
+	assert.deepStrictEqual(opened, ['timeline'], '点击必须走官方 sidebarRight.openTab(kind)');
+	const off = registry.subscribe(() => { });
+	assert.equal(typeof offTabs, 'function', '必须订阅官方 tab 注册表变化');
+	guides = guides.filter(guide => guide.kind !== 'timeline');
+	offTabs();
+	assert.equal(registry.get('rightbar:timeline:timeline'), null, '插件卸载后开始页自动移除入口');
+	guides = [{ id: 'timeline', kind: 'timeline', order: 50, title: () => '时间线（新）' }];
+	offTabs();
+	assert.equal(registry.get('rightbar:timeline:timeline').title, '时间线（新）', '注册表变化使缓存自动失效');
+	off();
+	assert.equal(offTabs, null, '注销必须释放官方 tab 注册表订阅');
+	service.dispose();
+});
+await t('统一 HomeItemRegistry：父 ctx 已卸载时四个来源读取都不得抛', () => {
+	const staleClient = loadClient();
+	const { service } = serviceOf(staleClient);
+	Object.defineProperty(service.ctx, 'slots', { get() { throw new Error('cannot get required service "slots" in inactive context'); } });
+	Object.defineProperty(service.ctx, 'sidebarRightTabs', { get() { throw new Error('inactive context'); } });
+	Object.defineProperty(service.ctx, 'sidebarRight', { get() { throw new Error('inactive context'); } });
+	const registry = staleClient.createHomeItemRegistry(service, { getTabs() { throw new Error('inactive context'); } });
+	assert.deepStrictEqual(staleClient.sidebarGuideEntriesOf(service), [], '右栏 guide 来源必须降级为空');
+	assert.deepStrictEqual(staleClient.sidebarPanelEntriesOf(service), [], '插件页来源必须降级为空');
+	assert.ok(Array.isArray(registry.snapshot()), 'registry 快照不得因旧 ctx 抛错');
+	assert.equal(typeof registry.subscribe(() => { }), 'function', '订阅旧 ctx 失败不得让注册流程崩掉');
+	service.dispose();
+});
+await t('统一 HomeItemRegistry：guide 不重复投影工作台承载 tab 与已有工具卡片', () => {
+	const guideClient = loadClient();
+	const { service, ctx } = serviceOf(guideClient);
+	const page = {
+		key: 'vssaros/kb/default', title: '知识库', description: '知识库索引与检索', icon: 'book',
+		pageId: 'default', workbenchId: 'vssaros/kb', canonicalId: 'vssaros/kb',
+		kind: 'component', route: '', hidden: false, retired: false, enabled: true,
+		availability: 'ready', renderHandle: 'component:vssaros/kb/default',
+		sourceKind: 'registered', sourcePackage: '', state: 'active', aliases: [], replacedBy: '',
+		visibility: { start: true, launcher: true, nativeTab: true, routeWhitelist: false, deepLink: false },
+	};
+	service.registerPage(page, null);
+	const carriers = [{ id: guideClient.sidebarTabTypeOf(page), kind: guideClient.sidebarTabTypeOf(page),
+		order: 1, title: () => '知识库', description: () => '知识库索引与检索' }];
+	const guides = [
+		{ id: 'files', kind: 'files', order: 0, title: () => '文件', description: () => '浏览工作区文件树，点开即预览或编辑' },
+		...carriers,
+		{ id: 'timeline', kind: 'timeline', order: 50, title: () => '时间线', description: () => '任务树与定时报告' },
+	];
+	ctx.sidebarRightTabs = { guide: () => guides, subscribe: () => () => { } };
+	ctx.sidebarRight = { openTab: () => { } };
+	const sidebar = { getTabs: () => [{ id: 'editor', title: '文件', description: '浏览工作区文件树，点开即预览或编辑' }] };
+	const registry = guideClient.createHomeItemRegistry(service, sidebar);
+	const keys = registry.snapshot().map(item => item.key);
+	assert.ok(keys.includes('vssaros/kb/default'), 'catalog 工作台卡片必须保留');
+	assert.ok(keys.includes('tool:editor'), '已有文件工具卡片必须保留');
+	assert.ok(keys.includes('rightbar:timeline:timeline'), 'Timeline 等新页签仍要进开始页');
+	assert.equal(keys.includes('rightbar:files:files'), false, '同名同描述的系统 guide 不得重复投影');
+	assert.equal(keys.some(key => key.startsWith('rightbar:' + guideClient.sidebarTabTypeOf(page))), false,
+		'工作台自注册承载 tab 不得重复投影');
+	const dup = registry.snapshot().map(item => item.title + '\u0000' + item.description);
+	assert.equal(new Set(dup).size, dup.length, '开始页不得有同名同描述的重复卡片');
+	service.dispose();
+});
 function homeAnchorDocument() {
 	const nodes = [];
 	const createElement = tag => {
