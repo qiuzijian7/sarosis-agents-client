@@ -581,10 +581,13 @@ test('filtered staging refresh replaces stale plugin files and excludes developm
 	const source = fs.readFileSync(path.join(ROOT, 'build/saros/strip-before-pack.mjs'), 'utf8');
 	const start = source.indexOf('function ensureDir(');
 	const end = source.indexOf('\n}', start) + 2;
-	assert.ok(start > 0 && end > start);
-	const ensure = runInNewContext(`${source.slice(start, end)}\nensureDir`, {
+	const helperStart = source.indexOf('function removeStagingTree(');
+	const helperEnd = source.indexOf('\n}', helperStart) + 2;
+	assert.ok(start > 0 && end > start && helperStart > 0 && helperEnd > helperStart);
+	const ensure = runInNewContext(`${source.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nensureDir`, {
 		path, buildDir: f.staging, repoRoot: f.repo, toStagingRel: relative => relative,
-		existsSync: fs.existsSync, rmSync: fs.rmSync, mkdirSync: fs.mkdirSync, cpSync: fs.cpSync,
+		existsSync: fs.existsSync, rmSync: fs.rmSync, renameSync: fs.renameSync, mkdirSync: fs.mkdirSync, cpSync: fs.cpSync,
+		process,
 		console: { log() {} }, criticalMissing: 0,
 	});
 	f.write('repo/dsh-plugins/demo/package.json', '{}');
@@ -603,6 +606,36 @@ test('filtered staging refresh replaces stale plugin files and excludes developm
 	assert.equal(fs.existsSync(path.join(result, 'stale.js')), false);
 	assert.equal(fs.existsSync(path.join(result, 'node_modules')), false);
 	assert.match(source, /refresh: true, filter: shippedDshPluginPath/);
+});
+
+test('staging refresh removal survives Windows ENOTEMPTY by moving the stale tree aside', t => {
+	const f = fixture(t);
+	const source = fs.readFileSync(path.join(ROOT, 'build/saros/strip-before-pack.mjs'), 'utf8');
+	const start = source.indexOf('function removeStagingTree(');
+	const end = source.indexOf('\n}', start) + 2;
+	assert.ok(start > 0 && end > start);
+	const stale = path.join(f.staging, 'resources/app/dsh-runtime/0.2.2-rc.2');
+	f.write('staging/resources/app/dsh-runtime/0.2.2-rc.2/profile-seed/profiles/vssaros/node_modules/es-toolkit/dist/compat/array/index.js');
+	const attempts = [];
+	const failingRmSync = (target, options) => {
+		if (options?.recursive) {
+			attempts.push(target);
+			throw Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' });
+		}
+		return fs.rmSync(target, options);
+	};
+	const remove = runInNewContext(`${source.slice(start, end)}\nremoveStagingTree`, {
+		rmSync: failingRmSync, existsSync: fs.existsSync, renameSync: fs.renameSync,
+		path, process, console: { log() {} },
+	});
+	remove(stale);
+	assert.equal(fs.existsSync(stale), false);
+	assert.equal(fs.existsSync(`${stale}.deleting-${process.pid}`), true);
+	assert.equal(attempts.length, process.platform === 'win32' ? 2 : 1);
+	assert.match(source, /removeStagingTree\(stagingAbs\)/);
+	assert.match(source, /shippedDshRuntimePath/);
+	const gate = fs.readFileSync(path.join(ROOT, 'build/saros/check-pack-contents.mjs'), 'utf8');
+	assert.ok(gate.includes('/\\.deleting-\\d+$/.test(entry.name)'), 'content gate must reject moved-aside staging residue');
 });
 
 test('CI only publishes standard/user and archives JSON reports', () => {

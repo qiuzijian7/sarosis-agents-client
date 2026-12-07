@@ -45,7 +45,7 @@
  *   - @vscode/sandbox-runtime (1.5MB) — 沙箱运行时
  */
 
-import { rmSync, existsSync, readFileSync, readdirSync, statSync, mkdirSync, cpSync } from 'node:fs';
+import { rmSync, existsSync, readFileSync, readdirSync, statSync, mkdirSync, cpSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { join, resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -268,6 +268,29 @@ function removeGlob(label, pattern) {
 	}
 }
 
+/**
+ * 删「暂存里整目录刷新」的旧副本：与 `build/prepack-dsh-runtime.mjs` 的 `removeTree` 同口径。
+ *
+ * 2026-12-07 CI（`1-1-10-Package20vscode-win32-x64.log`）：`dsh-runtime/<version>/` 含
+ * `profile-seed/profiles/vssaros/node_modules/es-toolkit/dist/compat/array`，Windows 上递归删
+ * 在深层 `rmdir` 抛 `ENOTEMPTY` 且未经捕获 ⇒ strip 进程崩 ⇒ 打包链在 Inno 之前中止。
+ * 这里同样三步兜底：普通递归删、扩展长度前缀（绕 MAX_PATH）、仍失败就整目录挪开。
+ * 挪开的残留在同版本目录下，会被 `shippedDshRuntimePath` 的过滤与内容门禁看见。
+ */
+function removeStagingTree(abs) {
+	for (const target of [abs, process.platform === 'win32' ? `\\\\?\\${path.resolve(abs)}` : abs]) {
+		try {
+			rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+			if (!existsSync(abs)) {
+				return;
+			}
+		} catch { /* 继续下一档兜底 */ }
+	}
+	const aside = `${abs}.deleting-${process.pid}`;
+	renameSync(abs, aside);
+	console.log(`  ⚠️  旧副本删不掉，已挪开：${aside}（清理后重跑 strip-before-pack）`);
+}
+
 // === 1. 无损清理 ===
 console.log('📦 [无损] 生产环境不需要的文件:');
 
@@ -382,7 +405,9 @@ function ensureDir(label, stagingRel, repoRel, sentinel = 'extension.js', opts =
 			criticalMissing++;
 			return;
 		}
-		rmSync(stagingAbs, { recursive: true, force: true });
+		if (existsSync(stagingAbs)) {
+			removeStagingTree(stagingAbs);
+		}
 		mkdirSync(stagingAbs, { recursive: true });
 		cpSync(repoAbsForced, stagingAbs, { recursive: true, ...(opts.filter ? { filter: src => opts.filter(path.relative(repoAbsForced, src)) } : {}) });
 		console.log(`  ♻️  ${label} —— 已按仓库当前内容**刷新**（refresh=true，防旧副本残留）`);
