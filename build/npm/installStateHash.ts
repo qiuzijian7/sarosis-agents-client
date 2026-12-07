@@ -31,6 +31,12 @@ export function collectInputFiles(): string[] {
 	return files;
 }
 
+// npm also runs these scripts when an extension links to the repository as a dependency.
+export function isRootInstall(): boolean {
+	const npmPrefix = process.env.npm_config_local_prefix;
+	return !npmPrefix || path.relative(root, fs.realpathSync.native(npmPrefix)) === '';
+}
+
 export interface PostinstallState {
 	readonly nodeVersion: string;
 	readonly fileHashes: Record<string, string>;

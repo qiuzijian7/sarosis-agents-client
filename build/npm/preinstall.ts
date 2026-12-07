@@ -6,7 +6,11 @@ import path from 'path';
 import * as fs from 'fs';
 import * as child_process from 'child_process';
 import * as os from 'os';
-import { isUpToDate, forceInstallMessage } from './installStateHash.ts';
+import { isRootInstall, isUpToDate, forceInstallMessage } from './installStateHash.ts';
+
+if (!isRootInstall()) {
+	process.exit(0);
+}
 
 if (!process.env['VSCODE_SKIP_NODE_VERSION_CHECK']) {
 	// Get the running Node.js version
