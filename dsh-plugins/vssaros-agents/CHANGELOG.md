@@ -2,6 +2,11 @@
 
 2026-11-06 起，版本说明写在这里，不再追加到 package.json 的 description：插件管理器的 `list_bundles` 会把 description 原样交给模型，之前这段累计到 2 万多字。
 
+## 0.2.401（2026-12-06）
+
+- **随包插件版本收口**：配合 `0.2.3-alpha.4` bundled runtime 升级与随包产物统一，preset 生成物与清单保持与生成器真源一致。
+- **版本快照同步**：`doc/agent-team-frameworks.html` / `doc/superagent-mockups/agent-team-usage.html` 的 `data-agents-version` / `data-chat-surface-version` 跟随本次 bump。
+
 ## 0.2.400（2026-12-03）
 
 - **删除两份 VsSaros 自定义 preset，回归官方四档**：`cordis.presets.yml` 收成空 patch（`[]`），`vssaros-standard` / `vssaros-ptc` 不再生成；`preset-sync.mjs` 的 `MODE_PRESET_IDS` 只保留 `standard / ptc / minimal / cordis`，并移除 `OUR_PRESET_ID` / `OUR_PRESET_NAME` 等常量。`modePresetIds.generated.js`、bot 身份副本、chat-surface 头部/胶囊/会话视图与宿主侧投影一并同步。

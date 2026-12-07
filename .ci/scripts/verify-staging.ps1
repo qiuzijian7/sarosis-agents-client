@@ -1,4 +1,4 @@
-# 验证打包关键构件
+﻿# 验证打包关键构件
 $repoRoot = (Resolve-Path (Split-Path (Split-Path $PSScriptRoot))).Path
 Set-Location $repoRoot
 $receiptPath = Join-Path $repoRoot '.build\pack-reports\staging-verified.json'

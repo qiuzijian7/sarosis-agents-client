@@ -1,4 +1,4 @@
-# pack-dsh-only.ps1 — 插件级快包编排（只改 dsh-plugins/ 时复用已有暂存目录）
+﻿# pack-dsh-only.ps1 — 插件级快包编排（只改 dsh-plugins/ 时复用已有暂存目录）
 #
 # 前提：本机/本构建机上有一次**成功全量构建**留下的 ../VSCode-win32-x64/ 与
 #   .build/pack-reports/staging-build.json，并在那之后跑过一次本脚本 -InitBaseline。

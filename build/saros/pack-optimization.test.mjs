@@ -887,6 +887,28 @@ test('Windows CI executable steps use ASCII names and explicit UTF8 charset', ()
 	}
 });
 
+test('all PowerShell scripts with Chinese text carry a UTF8 BOM for Windows PowerShell 5.1', {
+	skip: process.platform !== 'win32',
+}, () => {
+	const files = fs.readdirSync(path.join(ROOT, '.ci/scripts')).filter(name => name.endsWith('.ps1'));
+	assert.ok(files.length > 0);
+	for (const name of files) {
+		const bytes = fs.readFileSync(path.join(ROOT, '.ci/scripts', name));
+		const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+		if (!bytes.some(byte => byte > 0x7F)) { continue; }
+		assert.ok(bom, `${name} contains non-ASCII text but has no UTF8 BOM (PS 5.1 will read it as GBK)`);
+	}
+	const parse = (file) => {
+		const encoded = Buffer.from(`$p=Join-Path '${path.join(ROOT, '.ci/scripts').replace(/'/g, "''")}' '${file}'; $tokens=$null; $errors=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors); if($errors.Count){ throw "$file : $($errors.Count) parse errors" }; Write-Output 'PS51_UTF8_PS1_OK'`, 'utf16le').toString('base64');
+		const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', timeout: 30000 });
+		assert.equal(result.status, 0, `${file}: ${result.stderr || result.stdout || result.error?.message}`);
+		assert.match(result.stdout, /PS51_UTF8_PS1_OK/);
+	};
+	for (const name of files) {
+		if (fs.readFileSync(path.join(ROOT, '.ci/scripts', name)).some(byte => byte > 0x7F)) { parse(name); }
+	}
+});
+
 test('all Windows pipeline PowerShell wrappers preserve child success and failure', { skip: process.platform !== 'win32' }, async () => {
 	const source = fs.readFileSync(path.join(ROOT, '.ci/package-win-exe.yml'), 'utf8');
 	const steps = source.split(/\n\s{6}-\s/).slice(1).filter(block => /\n\s+run:/.test(block));
