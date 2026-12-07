@@ -65,7 +65,8 @@ test('React feedback renders immediately, waits for official idle and leaves the
 	const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
 	const previous = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
 	Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
-	let component, cleanup, running = true;
+	let component, cleanup, running = true, promptAttempted = false, accepted = 0;
+	dom.window.vssarosDshStartup = { promptAccepted: () => accepted++ };
 	const queue = ['test5'];
 	const conversation = Object.freeze({ sendSession() {}, cancel() {} });
 	const ctx = { get: () => conversation, effect: fn => { cleanup = fn(); }, slots: {
@@ -73,7 +74,7 @@ test('React feedback renders immediately, waits for official idle and leaves the
 	} };
 	const root = createRoot(dom.window.document.querySelector('#root'));
 	const module = loadUi(dom.window);
-	const render = () => root.render(React.createElement(component, { sessionId: 's1', useSession: selector => selector({ running, promptError: null }) }));
+	const render = () => root.render(React.createElement(component, { sessionId: 's1', useSession: selector => selector({ running, promptError: null, promptAttempted }) }));
 	const publish = phase => dom.window.dispatchEvent(new dom.window.CustomEvent('vssaros-stop-transport', { detail: { sessionId: 's1', rpcId: 'request-1', phase } }));
 	try {
 		module.install(ctx, {});
@@ -84,9 +85,14 @@ test('React feedback renders immediately, waits for official idle and leaves the
 		await React.act(async () => { publish('failed'); });
 		assert.match(dom.window.document.body.textContent, /再次点击停止按钮重试/);
 		assert.deepEqual(queue, ['test5']);
+		assert.equal(accepted, 0, 'stop receipts and running state do not count as prompt acceptance');
+		promptAttempted = true;
+		await React.act(async () => render());
+		assert.equal(accepted, 1, 'official session acceptance is reported once');
 		running = false;
 		await React.act(async () => { render(); });
 		assert.equal(dom.window.document.querySelector('[data-vssaros-stop-feedback]'), null);
+		assert.equal(accepted, 1);
 	} finally {
 		await React.act(async () => root.unmount());
 		await cleanup();

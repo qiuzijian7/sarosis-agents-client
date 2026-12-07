@@ -26,6 +26,32 @@
 
 	const surfaceArg = process.argv.find(a => a.startsWith(SURFACE_ARG));
 	const surface = surfaceArg ? surfaceArg.slice(SURFACE_ARG.length) : 'full';
+	if ((surface === 'full' || surface === 'chat') && window.top === window) {
+		const channel = 'vssaros:dsh:startup-milestone';
+		contextBridge.exposeInMainWorld('vssarosDshStartup', {
+			promptAccepted: () => ipcRenderer.send(channel, 'first-prompt-accepted'),
+		});
+		const checkComposer = (): void => {
+			const editors = document.querySelectorAll<HTMLElement>('[data-composer-card] [contenteditable="true"], [data-composer-card] textarea:enabled:not([readonly])');
+			for (const editor of editors) {
+				if (editor.closest('[aria-disabled="true"], [inert], [hidden]') || !editor.getClientRects().length
+					|| getComputedStyle(editor).visibility !== 'visible') { continue; }
+				observer.disconnect();
+				ipcRenderer.send(channel, 'composer-editable');
+				break;
+			}
+		};
+		const observer = new MutationObserver(() => {
+			if (!frame) {
+				frame = requestAnimationFrame(() => { frame = 0; checkComposer(); });
+			}
+		});
+		let frame = requestAnimationFrame(() => { frame = 0; checkComposer(); });
+		observer.observe(document, {
+			subtree: true, childList: true, attributes: true,
+			attributeFilter: ['contenteditable', 'aria-disabled', 'inert', 'hidden', 'disabled', 'readonly', 'class', 'style'],
+		});
+	}
 	const chatOnlyArg = process.argv.find(a => a.startsWith(CHAT_ONLY_ARG));
 	const chatOnly = chatOnlyArg ? chatOnlyArg.slice(CHAT_ONLY_ARG.length) !== '0' : false;
 	// 2026-10-18：把 chatOnly 暴露成 DOM 事实 —— 页面侧 chunk（是否装载工作台/多根侧栏）与

@@ -195,26 +195,28 @@ suite('伴生插件启动本地同步', () => {
 		assert.ok(start > 0 && end > start);
 		const block = source.slice(start, end);
 		const code = ts.transpileModule(`async function run() { let pluginWriteLeases; try { ${block} } finally { await pluginWriteLeases?.releaseStartLock(); } } globalThis.run = run;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-		for (const scenario of ['unchanged', 'changed', 'blocked', 'local-failed', 'external', 'healed-in-lock']) {
+		for (const scenario of ['unchanged', 'changed', 'blocked', 'local-failed', 'external', 'seed-upgrade', 'healed-in-lock']) {
 			const events: string[] = [];
 			let changed = scenario !== 'unchanged';
+			const local = scenario !== 'external' && scenario !== 'seed-upgrade';
 			const context = {
-				plugins: [['@vssaros/dsh-memory', root, 'memory']], profile: 'vssaros', env: {}, options: {}, generation: 1, process: { pid: 1, env: {} },
+				plugins: [['@vssaros/dsh-memory', root, 'memory']], profile: 'vssaros', env: {}, options: {}, generation: 1, process: { pid: 1, env: scenario === 'seed-upgrade' ? { DSH_DISABLE_PNPM: '1' } : {} },
 				START_LOCK_WAIT_MS: 10, normalizeExistingPath: (v: string) => v, join: path.join,
 				trace: { mark() {}, measure: async (_phase: string, fn: () => unknown) => fn() },
 				prepareProfilePluginWrites: async () => { events.push('confirmed-exit'); if (scenario === 'blocked') { throw new Error('plugin-write-blocked'); } },
 				DshHostLeaseStore: class { read() {} async acquireStartLock() { events.push('lock'); if (scenario === 'healed-in-lock') { changed = false; } } async releaseStartLock() { events.push('unlock'); } },
 				DSH_BRIDGE_PLUGIN_NAME: '@vssaros/dsh-bridge', node: {}, dsh: { bin: 'fixture' },
-				readManagedChatSurface,
+				readManagedChatSurface: scenario === 'seed-upgrade' ? async () => undefined : readManagedChatSurface,
+				upgradeBundledPluginFromSeed: async () => { events.push('seed-upgrade'); changed = false; return true; },
 				toFileSpec: (value: string) => value, buildPluginAddArgsMany: () => [],
 			};
 			const host = {
 				_opts: { runDir: root }, _startupPluginProblems: [], _appendLog() {}, _progress() {}, _auditBundledVersions() {}, _throwIfStale() {},
-				_profileDir: () => root, _profileSeedDir: () => undefined, effectiveDshHome: () => root, _canInstallLocally: () => scenario !== 'external',
+				_profileDir: () => root, _profileSeedDir: () => scenario === 'seed-upgrade' ? root : undefined, effectiveDshHome: () => root, _canInstallLocally: () => local,
 				_planPluginInstall: () => changed ? { name: '@vssaros/dsh-memory', dir: root, bundled: '1', label: 'memory' } : undefined,
 				_readPkgVersion: () => '1', _installedEntryMatches: () => !changed,
 				_syncBundledPluginDirs: async () => {
-					if (scenario === 'local-failed' || scenario === 'external') { return { changed: false, synced: [] }; }
+					if (scenario === 'local-failed' || !local) { return { changed: false, synced: [] }; }
 					events.push('write'); changed = false; return { changed: true, synced: ['@vssaros/dsh-memory'] };
 				},
 				_materializeIfShared: async () => {},
@@ -227,7 +229,9 @@ suite('伴生插件启动本地同步', () => {
 			else if (scenario === 'local-failed') { await assert.rejects(run.call(host), /plugin-local-install-failed/); assert.deepStrictEqual(events, ['lock', 'confirmed-exit', 'stage', 'local-install', 'unlock']); }
 			else {
 				await run.call(host);
-				assert.deepStrictEqual(events, scenario === 'unchanged' ? [] : scenario === 'healed-in-lock' ? ['lock', 'unlock'] : scenario === 'external' ? ['lock', 'confirmed-exit', 'stage', 'cli', 'unlock'] : ['lock', 'confirmed-exit', 'write', 'unlock']);
+				const writes = scenario === 'external' ? ['stage', 'cli'] : [scenario === 'seed-upgrade' ? 'seed-upgrade' : 'write'];
+				const expected = scenario === 'unchanged' ? [] : scenario === 'healed-in-lock' ? ['lock', 'unlock'] : ['lock', 'confirmed-exit', ...writes, 'unlock'];
+				assert.deepStrictEqual(events, expected);
 			}
 		}
 	});

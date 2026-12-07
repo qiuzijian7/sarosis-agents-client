@@ -2117,12 +2117,14 @@ begin
     CancelStagedInstall();
     exit;
   end;
+  ShowStagedUpdateStatus('StagedUpdateCheckingFiles');
   // Do this before Inno processes [Icons]/[Registry]/uninstall metadata.
   if CheckForMutexes('{#AppMutex}') or
 #ifdef ProxyMutex
      CheckForMutexes('{#ProxyMutex}') or
 #endif
      UpdateCancelled() then begin
+    ShowStagedUpdateStatus('StagedUpdateDiscarding');
     CancelStagedInstall();
     exit;
   end;
@@ -2131,9 +2133,11 @@ begin
     Log('Application files are still in use, could not be checked, or update was cancelled.');
     // No live application files have been replaced. Reopen after setup rolls back.
     ReopenAfterStagedPreflightFailure := True;
+    ShowStagedUpdateStatus('StagedUpdateDiscarding');
     CancelStagedInstall();
     exit;
   end;
+  ShowStagedUpdateStatus('StagedUpdateReplacingFiles');
   StagedUpdateAuthorized := not UpdateCancelled();
   if not StagedUpdateAuthorized then CancelStagedInstall();
 end;
@@ -2157,7 +2161,7 @@ begin
   // Run the temp copy; the helper reserves live tools and must not lock itself
   // or its C runtime while moving the flat payload.
   Log('Invoking inno_updater for committed staged update');
-  if not Exec(StagedUpdaterPath, ExpandConstant('"{app}\{#ExeBasename}.exe" false "{cm:UpdatingVisualStudioCode}"' {#ifdef ProxyExeBasename} + ' "{#ProxyExeBasename}.exe"' {#endif}), '', SW_SHOW, ewWaitUntilTerminated, UpdateResultCode) then
+  if not Exec(StagedUpdaterPath, ExpandConstant('"{app}\{#ExeBasename}.exe" false "{cm:UpdatingVisualStudioCode}"' {#ifdef ProxyExeBasename} + ' "{#ProxyExeBasename}.exe"' {#endif}), '', SW_HIDE, ewWaitUntilTerminated, UpdateResultCode) then
     RaiseException('Unable to start inno_updater: ' + IntToStr(UpdateResultCode));
   if UpdateResultCode <> 0 then
     RaiseException('inno_updater failed with exit code ' + IntToStr(UpdateResultCode));
@@ -2168,6 +2172,7 @@ begin
     DeleteLegacyContextMenuRegistryKeys();
   end;
 #endif
+  ShowStagedUpdateStatus('StagedUpdateStarting');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

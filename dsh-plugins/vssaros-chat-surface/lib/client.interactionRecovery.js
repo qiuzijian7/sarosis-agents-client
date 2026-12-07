@@ -91,8 +91,11 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const connection = ctx.get?.("connection");
 			const sessions = ctx.get?.("sessions");
-			const uiSession = ctx.get?.("uiSession");
-			if (!connection?.reconnect || !sessions?.binding || !uiSession?.sessionStatus || installed.has(ctx)) { return; }
+			// ★ 2026-12-07（每次启动都报 `interaction recovery failed to load — cannot get property "uiSession.sessionStatus" without inject`）：
+			//   `uiSession.sessionStatus` 是**独立的子服务**（官方包自述：读取方要 inject 它），经 `uiSession` 代理去读会在
+			//   cordis 4.2 下直接抛 ⇒ 本块没装上。按全名惰性取（`ctx.get` 不要求 inject），拿不到就按未注入早退。
+			const sessionStatus = ctx.get?.("uiSession.sessionStatus");
+			if (!connection?.reconnect || !sessions?.binding || !sessionStatus || installed.has(ctx)) { return; }
 			installed.add(ctx);
 			ctx.effect(() => () => installed.delete(ctx), "vssaros: interaction recovery registration");
 			function InteractionRecovery({ sessionId }) {
@@ -122,7 +125,7 @@ window.__ModuleLoader__.load({
 						return { sessionId, callId: calls.at(-1), running: binding?.session?.getSnapshot().running === true,
 							foreground: root.current?.ownerDocument.visibilityState !== "hidden",
 							projected: binding?.session?.projections?.faceOf("userQuestions").getSnapshot()?.active?.some(row => row.callId === calls.at(-1)) === true,
-							pending: uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction,
+							pending: sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction,
 							visible: panelVisible(root.current?.closest("[data-composer-seat]")),
 							connection: connection.state?.getSnapshot() };
 					};

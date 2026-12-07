@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-07：侧栏槽补注入 contextMenuOpener（官方会话行必传 useContextMenuOpener，缺失会让整个 sidebar.workspaces 槽崩溃、「会话 / Bots」页签消失）。
 // @vssaros/dsh-chat-surface — 侧栏 Workspaces 区：多根工作区「单条目 + chip 下拉」
 //（稿 1，2026-10-17 用户拍板；mockup doc/dsh-multiroot-single-item-mockup.html，
 // 效果图 doc/mockup-images/single-item-1.png；4 稿对比 doc/dsh-sidebar-multiroot-variants-mockup.html）
@@ -6526,7 +6527,18 @@ window.__ModuleLoader__.load({
 								"vssaros.workspaces.session.row.trailing": { kind: "list", scope: "root", inline: true },
 								"vssaros.workspaces.session.row.hover": { kind: "list", scope: "root" },
 							},
-							inject: () => ({ hooks: { contextMenuTarget: ctx.get("contextMenus").active } }),
+							// ★ 2026-12-07（用户报「左侧栏的会话和 bots 页签丢失」）：真机日志
+							//   `slot entry crashed in 'sidebar.workspaces': TypeError: useContextMenuOpener is not a function`
+							//   —— 0.2.3-alpha.4 的官方 SessionNodeItem 新增必传 `useContextMenuOpener`，它**不是**槽基础 props，
+							//   而是官方 WorkspaceBrowser 自己注入的 `ctx.contextMenus.opener`（hooks.contextMenuOpener ⇒ use 口径）。
+							//   我们没注入 ⇒ 行组件一渲染就抛 ⇒ 整个 Browser 被卸载 ⇒ 槽回落到官方 WorkspaceBrowser ⇒ 页签全没了。
+							//   现与官方同源注入；适配层另有缺省回落（src/sessionRow.js），不许再一次把整槽炸掉。
+							inject: () => {
+								const menus = typeof ctx.get === "function" ? ctx.get("contextMenus") : null;
+								const hooks = { contextMenuTarget: menus ? menus.active : undefined };
+								if (menus && menus.opener) { hooks.contextMenuOpener = menus.opener; }
+								return { hooks };
+							},
 						}, Browser);
 					} catch (e) {
 						wsLog("register-threw", { message: String((e && e.message) || e) });

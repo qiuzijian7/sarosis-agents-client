@@ -2345,6 +2345,22 @@ export class DshViewHost extends Disposable {
 
 	private _wire(slot: IViewSlot): void {
 		const wc = slot.view.webContents;
+		let navigation = 0;
+		const startupMarks = new Set<string>();
+		const markStartup = (phase: string): void => {
+			if (startupMarks.has(phase)) { return; }
+			startupMarks.add(phase);
+			this._logService.info(`[dsh-startup] ${JSON.stringify({
+				phase, startupId: this._connection?.startupId, pid: process.pid, windowId: slot.ownerWindowId, webContentsId: wc.id,
+				navigation, surface: slot.surface, processElapsedMs: Math.round(process.uptime() * 1_000),
+			})}`);
+		};
+		wc.ipc.on('vssaros:dsh:startup-milestone', (event, phase: unknown) => {
+			if ((slot.surface === 'chat' || slot.surface === 'full') && this._isTrustedSender(event)
+				&& (phase === 'composer-editable' || phase === 'first-prompt-accepted')) {
+				markStartup(phase);
+			}
+		});
 		// ★★ 2026-10-20（拆"视图创建 → 会话在屏 5.3s"里那 4.8 秒）：
 		//   页面自测 `composer: 512ms` ⇒ **文档开始之后** 0.5s 就可用；慢的是「`loadURL` → 文档开始」。
 		//   实测 `auth cookie exchange` 没超过 500ms（我加的那条日志没出现）⇒ 也不是 cookie 交换。
@@ -2661,8 +2677,13 @@ export class DshViewHost extends Disposable {
 			cookies: origin => wc.session.cookies.get({ url: origin }),
 		});
 		wc.once('destroyed', () => promptTransport.dispose());
-		wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+		wc.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
 			if (isMainFrame && !isInPlace) {
+				navigation++;
+				startupMarks.clear();
+				if ((slot.surface === 'chat' || slot.surface === 'full') && this._connection && isSameOrigin(url, this._connection.origin)) {
+					markStartup('chat-navigation');
+				}
 				promptTransport.cancelAll();
 			}
 		});

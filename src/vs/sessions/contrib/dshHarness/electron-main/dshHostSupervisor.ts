@@ -46,7 +46,7 @@ import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnersh
 import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
 import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, mergeMissingBundles, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
-import { DshStartupTrace } from '../common/dshStartupTrace.js';
+import { dshStartupId, DshStartupTrace } from '../common/dshStartupTrace.js';
 import { renderSessionSearchCompatPreload } from '../common/dshSessionSearchCompat.js';
 import { renderPluginMetaCachePreload } from '../common/dshPluginMetaCache.js';
 import { renderEgoBrowserLazyPreload } from '../common/dshEgoBrowserLazy.js';
@@ -60,6 +60,7 @@ import { connectStartupBridge } from './dshStartupBridge.js';
 import { normalizeExistingPath, readStoreMetadataValue, repairStoreMetadataContent } from './dshStoreMetadata.js';
 import { DshHostLeaseStore, pidAlive } from './dshHostLeaseStore.js';
 import { stagePluginDir } from './dshPluginStaging.js';
+import { upgradeBundledPluginFromSeed } from './dshBundledSeedUpgrade.js';
 import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
 import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
 import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
@@ -452,6 +453,7 @@ export interface IDshHostSupervisorOptions {
 export interface IDshHostConnection {
 	readonly origin: string;
 	readonly authUrl: string;
+	readonly startupId?: string;
 }
 
 /** 日志中屏蔽 token（URL 行带着进程启动 token）。 */
@@ -502,8 +504,8 @@ export class DshHostSupervisor extends Disposable {
 	private readonly _onMuxReady = this._register(new Emitter<{ readonly afterReadyMs: number; readonly probes: number; readonly status: number }>());
 	readonly onMuxReady: Event<{ readonly afterReadyMs: number; readonly probes: number; readonly status: number }> = this._onMuxReady.event;
 	/** P0-3：URL 行一解析出 origin/authUrl 就通知视图层预热 cookie，不等 running。 */
-	private readonly _onEarlyAuth = this._register(new Emitter<{ readonly origin: string; readonly authUrl: string }>());
-	readonly onEarlyAuth: Event<{ readonly origin: string; readonly authUrl: string }> = this._onEarlyAuth.event;
+	private readonly _onEarlyAuth = this._register(new Emitter<IDshHostConnection>());
+	readonly onEarlyAuth: Event<IDshHostConnection> = this._onEarlyAuth.event;
 	/** P0-3：starting 期间提前探到的 mux 结果，running 后再置位/广播。 */
 	private _muxProbePending: { readonly generation: number; readonly afterReadyMs: number; readonly probes: number; readonly status: number } | undefined;
 	private _muxProbeStarted = false;
@@ -1393,7 +1395,7 @@ export class DshHostSupervisor extends Disposable {
 		this._keepAlive = options.keepAlive === true;
 		const generation = ++this._generation;
 		const t0 = Date.now();
-		const trace = new DshStartupTrace(`${process.pid}-${generation}`, line => this._appendLog(line));
+		const trace = new DshStartupTrace(dshStartupId(generation), line => this._appendLog(line));
 		const { profile, dshHome } = this._resolveProfileAndHome(options);
 		let pluginWriteLeases: DshHostLeaseStore | undefined;
 		// 新 Host ⇒ mux 路由要重新注册 ⇒ 先当"没就绪"（复用路径另有一处置 true）。
@@ -1672,7 +1674,8 @@ export class DshHostSupervisor extends Disposable {
 			}
 			trace.mark('plugin-plan.begin');
 			const pluginProfileDir = this._profileDir(profile, env);
-			const managedChatSurface = await readManagedChatSurface(this._profileSeedDir(profile, dsh));
+			const profileSeedDir = this._profileSeedDir(profile, dsh);
+			const managedChatSurface = await readManagedChatSurface(profileSeedDir);
 			const managedChatSurfaceNeedsInstall = managedChatSurface !== undefined
 				&& !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface);
 			const wants: { name: string; dir: string; label: string; bundled: string; installed?: string; fingerprint?: string }[] = [];
@@ -1737,6 +1740,24 @@ export class DshHostSupervisor extends Disposable {
 					const bundledSync = await trace.measure('bundled-source-sync', () => this._syncBundledPluginDirs(changedSources, pluginProfileDir, () => this._throwIfStale(generation)));
 					if (bundledSync.changed) { this._pluginsStale = true; }
 					this._throwIfStale(generation);
+					if (profileSeedDir) {
+						for (const want of wants) {
+							if (this._canInstallLocally(want.name, want.dir)) { continue; }
+							try {
+								const upgraded = await trace.measure('bundled-seed-upgrade', () => upgradeBundledPluginFromSeed(
+									profileSeedDir, pluginProfileDir, want, (source, target) => this._installedEntryMatches(source, target),
+								));
+								if (upgraded) {
+									this._pluginsStale = true;
+									this._appendLog(`bundled seed: refreshed ${want.name}@${want.bundled} with existing resolutions`);
+								}
+							} catch (error) {
+								if (existsSync(join(pluginProfileDir, DSH_PLUGIN_PATCH_LOCK))) { throw error; }
+								this._appendLog(`bundled seed: ${want.name} will use the installer: ${String(error).slice(0, 200)}`);
+							}
+							this._throwIfStale(generation);
+						}
+					}
 					for (let i = wants.length - 1; i >= 0; i--) {
 						const w = wants[i];
 						if (installedVersionOf(w.name) === w.bundled && this._installedEntryMatches(w.dir, join(pluginProfileDir, 'node_modules', ...w.name.split('/')))) { wants.splice(i, 1); }
@@ -2381,7 +2402,8 @@ export class DshHostSupervisor extends Disposable {
 				const connection = await trace.measure('host-await-ready', () => this._awaitReady(child, generation, pipe, token, hostLogFile));
 				this._throwIfStale(generation);
 
-				this._connection = { origin: connection.origin, authUrl: connection.authUrl };
+				this._connection = { origin: connection.origin, authUrl: connection.authUrl, startupId: trace.id };
+				trace.mark('host-ready');
 				child.once('exit', (code, signal) => this._onUnexpectedExit(generation, code, signal));
 				// 拥有者 pid 必须同步登记：stop 可能紧跟着 ready 到来，不能等后台记账写盘后再记。
 				if (child.pid !== undefined) {
@@ -2628,7 +2650,7 @@ export class DshHostSupervisor extends Disposable {
 		}
 		const origin = hello?.host.origin ?? lease.origin;
 		const authUrl = hello?.host.authUrl ?? lease.authUrl;
-		this._connection = { origin, authUrl };
+		this._connection = { origin, authUrl, startupId: dshStartupId(generation) };
 		this._reused = true;
 		// ★ 2026-10-29：复用的 Host **早就 ready 过了** ⇒ mux 路由必然已注册 ⇒ 直接当就绪，
 		//   否则渲染进程会对着一个早就通的路由白等 20s ✗。
@@ -3973,7 +3995,7 @@ export class DshHostSupervisor extends Disposable {
 					return;
 				}
 				earlyAuthKey = key;
-				this._onEarlyAuth.fire({ origin: conn.origin, authUrl: conn.authUrl });
+				this._onEarlyAuth.fire({ origin: conn.origin, authUrl: conn.authUrl, startupId: dshStartupId(generation) });
 				if (!this._muxProbeStarted) {
 					this._muxProbeStarted = true;
 					void this._probeMuxAfterReady(conn.origin, generation, true);

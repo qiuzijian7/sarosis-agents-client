@@ -78,8 +78,19 @@ test('mounted recovery opens once for live failures, leaves history actionable, 
 	});
 	const ctx = { get: name => name === 'sessions' ? sessions : undefined, effect: fn => disposers.push(fn()),
 		slots: { inject: (_name, fn) => fn(), register: (spec, component) => registered.set(spec.name, { spec, component }) } };
+	// cordis 4.2：未 inject 的服务连读 `ctx.locale` 都抛（可选链挡不住）⇒ 本块必须走 `ctx.get("locale")`。
+	Object.defineProperty(ctx, 'locale', { get() { throw new Error('cannot get property "locale" without inject'); } });
 	module.install(ctx, { state: {} }); module.install(ctx, { state: {} });
 	assert.equal(disposers.length, 1);
+	// 对照：locale 可用时按名取到 ⇒ 注册翻译（多一个 effect）且不抛。
+	// ⚠ 用**独立的模块实例**：`t` 是模块级变量，换了翻译函数会影响下面正在渲染的那份。
+	const localeDisposers = [];
+	const locale = { register: () => () => {}, bind: () => key => key };
+	const withLocale = load('client.modelAccounts.js', dom.window, { account: { openDshSettings: async () => true }, fetch: async () => json(status) });
+	withLocale.install({ get: name => name === 'sessions' ? sessions : name === 'locale' ? locale : undefined, effect: fn => localeDisposers.push(fn()),
+		// 自己的槽表：不覆盖下面要渲染的那份（同名槽会被这份 identity 翻译的组件顶掉）。
+		slots: { inject: (_name, fn) => fn(), register: () => {} } }, { state: {} });
+	assert.equal(localeDisposers.length, 2, 'locale 到位时要注册 CodeBuddy 恢复翻译');
 	const Recovery = registered.get('conversation.input.dock').component;
 	const root = createRoot(dom.window.document.querySelector('#dock'));
 	const card = createRoot(dom.window.document.querySelector('#models'));

@@ -1,4 +1,5 @@
 // CHUNK_BUILD_STAMP 2026-12-07：回合积分标签按实际消耗显示，采样到达后实时刷新。
+// CHUNK_BUILD_STAMP 2026-12-07：侧栏槽补注入 contextMenuOpener + 官方会话行转发 useContextMenuOpener（修「会话 / Bots」页签丢失；client.workspaces.js / client.sessionRow.js）；modelAccounts / interactionRecovery 改走 ctx.get 惰性取服务（修 cordis 4.2 下两块 chunk 每次启动都装不上）。
 // CLIENT_BUILD_STAMP 2026-12-07 DSH 0.2.3-alpha.4 session row; 2026-11-19 单一目录生成投影 + P4 @image 文本 chip（client.imageTokens.js） @ 2026-11-19; 2026-12-05 置顶区固定到会话/Bots 页签上方（client.workspaces.js）；2026-12-06 移除工作区按全部根删登记且本地隐藏覆盖 flat 行（workspaceIdsOfRecord/hiddenWorkspaceKey）；rev 刷新
 window.__ModuleLoader__.load({
 	id: "@vssaros/dsh-chat-surface",

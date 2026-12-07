@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
 			installed.add(ctx);
 			ctx.effect(() => {
 				const feedback = createStopFeedback();
+				let reportedAcceptance = false;
 				const receive = event => {
 					feedback.update(event.detail);
 					if (shell?.state) { shell.state.stopTransport = event.detail; }
@@ -41,6 +42,14 @@ window.__ModuleLoader__.load({
 					const state = react.useSyncExternalStore(feedback.subscribe, () => feedback.getSnapshot(sessionId));
 					const running = useSession(session => session.running);
 					const error = useSession(session => session.promptError?.op === "cancel" ? session.promptError.error : null);
+					// DSH sets promptAttempted in acceptPrompt, after a receipt or matching Host inbox event.
+					const accepted = useSession(session => session.promptAttempted === true);
+					react.useEffect(() => {
+						if (accepted && !reportedAcceptance && window.vssarosDshStartup) {
+							reportedAcceptance = true;
+							window.vssarosDshStartup.promptAccepted();
+						}
+					}, [accepted]);
 					react.useEffect(() => { if (!running) { feedback.finish(sessionId); } }, [running, sessionId, state]);
 					if (!running || !state) { return null; }
 					const failed = state.phase === "failed" || error;

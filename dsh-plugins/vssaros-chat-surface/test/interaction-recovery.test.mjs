@@ -166,7 +166,10 @@ test('real React dock mounting recovers a missing panel and cleans up when the q
 	const services = {
 		connection: { state: { getSnapshot: () => 'connected' }, reconnect() { reconnects++; } },
 		sessions: { binding: id => id === 'session-1' ? { session, eventSource: { getSnapshot: () => events } } : undefined },
-		uiSession: { sessionStatus: { getSnapshot: () => new Map([['session-1', { pendingInteraction: pending }]]) } },
+		// cordis 4.2（dsh 0.2.3-alpha.4）：`uiSession.sessionStatus` 是独立子服务，经 `uiSession` 代理读会直接抛
+		// `cannot get property "uiSession.sessionStatus" without inject` ⇒ 只能按全名 `ctx.get("uiSession.sessionStatus")` 取。
+		uiSession: Object.defineProperty({}, 'sessionStatus', { get() { throw new Error('cannot get property "uiSession.sessionStatus" without inject'); } }),
+		'uiSession.sessionStatus': { getSnapshot: () => new Map([['session-1', { pendingInteraction: pending }]]) },
 	};
 	const module = load(dom.window, { Date: { now: () => clock },
 		setInterval: fn => { tick = fn; return 1; }, clearInterval: () => { cleared++; } });

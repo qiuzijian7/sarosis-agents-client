@@ -83,6 +83,9 @@ export function OfficialSessionRow({ row, list, statuses, slotProps, onOpen, onR
 		drag,
 		renderSlot,
 		renderFactorySlot: slotProps.renderFactorySlot,
+		// 官方行按「谁打开了菜单」决定行内 ⋯ 的高亮与 hover 卡禁用（0.2.3-alpha.4 起**必传**）。
+		// 缺省回落 false：这个 hook 只是高亮判据，不该因为宿主没给就把整个侧栏槽渲染炸掉。
+		useContextMenuOpener: slotProps.useContextMenuOpener ?? (() => false),
 		useContextMenu: slotProps.useContextMenu,
 		useContextMenuTarget: slotProps.useContextMenuTarget,
 		useSessionAccess: slotProps.useSessionAccess,

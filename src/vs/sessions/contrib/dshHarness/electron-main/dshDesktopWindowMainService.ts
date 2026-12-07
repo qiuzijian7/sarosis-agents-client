@@ -110,6 +110,11 @@ export class DshDesktopWindowMainService extends Disposable {
 		this.auxiliaryWindowsMainService.registerWindow(win.webContents, { isStandalone: true });
 		const windowId = win.webContents.id;
 		this.logService.info(`[dshDesktopOnly] desktop window created: windowId=${windowId} appRoot=${this.environmentMainService.appRoot}`);
+		win.webContents.once('did-finish-load', () => {
+			this.logService.info(`[dsh-startup] ${JSON.stringify({
+				phase: 'desktop-shell-loaded', pid: process.pid, windowId, processElapsedMs: Math.round(process.uptime() * 1_000),
+			})}`);
+		});
 
 		win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 		win.webContents.on('will-navigate', event => event.preventDefault());

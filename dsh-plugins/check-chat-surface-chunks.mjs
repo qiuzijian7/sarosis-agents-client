@@ -2688,6 +2688,40 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	for (const [needle, why] of need) {
 		if (ws.indexOf(needle) < 0) { problems.push(`client.workspaces.js: 缺「${needle}」—— ${why} ✗（2026-11-02）`); }
 	}
+	// ★ 2026-12-07（用户报「左侧栏的会话和 bots 页签丢失」）：官方会话行 props 清单对账。
+	//   真机日志 `slot entry crashed in 'sidebar.workspaces': TypeError: useContextMenuOpener is not a function`
+	//   —— 0.2.3-alpha.4 的 SessionNodeItem 新增必传 useContextMenuOpener，适配层（src/sessionRow.js）没转发
+	//   ⇒ 行一渲染就抛 ⇒ 整个 Browser 卸载 ⇒ 槽回落官方 WorkspaceBrowser ⇒ 「会话 / Bots」页签全没了。
+	//   上游再加/改名 prop 时这里先红，而不是等真机侧栏消失。
+	{
+		const rowAdapterCheck = (adapter) => {
+			const compat = JSON.parse(fs.readFileSync(path.join(HERE, 'dsh-compat.json'), 'utf8'));
+			const rows = fs.readFileSync(path.join(HERE, '..', 'dsh-runtime', compat.bundled, 'node_modules', '@deepseek-ai',
+				'dsh-client-ui-workspace', 'src', 'client', 'rows', 'Rows.tsx'), 'utf8');
+			const names = ((/export function SessionNodeItem\(\{([^}]*)\}/.exec(rows) || [])[1] || '')
+				.split(',').map((name) => name.trim().split(/[=\s]/)[0]).filter(Boolean);
+			const found = [];
+			if (names.length === 0) { found.push('官方会话行适配层：没从官方 Rows.tsx 读到 SessionNodeItem 的 props 清单（上游改了签名？守卫需同步）✗'); }
+			// 适配层自己构造的 props（不从 slotProps 原样转发）；onReveal / home 是上游可选项，当前不需要。
+			const builtIn = new Set(['node', 'currentId', 'now', 'onOpen', 'onRenameRequest', 'renderSlot', 'drag', 'onReveal', 'home']);
+			for (const name of names) {
+				if (builtIn.has(name)) { continue; }
+				if (!new RegExp('\\b' + name + ':\\s*slotProps\\.' + name + '\\b').test(adapter)) {
+					found.push(`官方会话行适配层：官方 SessionNodeItem 需要 \`${name}\`，src/sessionRow.js 没有从 slotProps 转发 —— 行渲染会抛、整个侧栏槽（含「会话 / Bots」页签）消失 ✗`);
+				}
+			}
+			return found;
+		};
+		const adapter = fs.readFileSync(path.join(PLUGIN_DIR, 'src', 'sessionRow.js'), 'utf8');
+		problems.push(...rowAdapterCheck(adapter));
+		// 反向突变：抹掉转发 ⇒ 必须判红（否则这条守卫是空跑）。
+		const mutated = adapter.replace(/\buseContextMenuOpener:\s*slotProps\.useContextMenuOpener[^\n]*/, '');
+		if (adapter === mutated || rowAdapterCheck(mutated).length === 0) {
+			problems.push('反向突变失效：去掉 useContextMenuOpener 转发后，官方会话行 props 对账仍判绿 ✗');
+		} else if (!problems.some((p) => p.startsWith('官方会话行适配层：'))) {
+			notes.push('官方会话行适配层：SessionNodeItem 的每个 prop 都已处理（含 alpha.4 的 useContextMenuOpener），反向突变已验证');
+		}
+	}
 	// ★★ 2026-11-14：两处新建会话调用都必须走 `openWsSession` 封装，不许再裸调官方入口
 	//   （裸调 = 第三参数 undefined = `reuse.agentPreset` 抛错）。⚠ 剥注释：注释里会引用旧调用形态。
 	{

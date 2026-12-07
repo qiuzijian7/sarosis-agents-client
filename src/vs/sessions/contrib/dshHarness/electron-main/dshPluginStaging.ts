@@ -60,6 +60,8 @@ export interface IStagePluginOptions {
 	readonly serialize?: boolean;
 	/** Strict content proof for profile replacement; stale but usable destinations are not success. */
 	readonly verify?: (directory: string) => boolean | Promise<boolean>;
+	/** Preserve the resolved hoisted layout under an exclusive profile write lock. */
+	readonly preserveNodeModules?: boolean;
 }
 
 /** 目标是否已经是可用副本（有 `package.json` = 装完整了）。 */
@@ -116,7 +118,7 @@ export async function stagePluginDir(options: IStagePluginOptions): Promise<stri
 	}
 }
 
-async function stageOnce({ sourceDir, destDir, uniqueSuffix, verify }: IStagePluginOptions): Promise<string> {
+async function stageOnce({ sourceDir, destDir, uniqueSuffix, verify, preserveNodeModules }: IStagePluginOptions): Promise<string> {
 	const uniq = uniqueSuffix ? uniqueSuffix() : `${process.pid}-${randomBytes(4).toString('hex')}`;
 	const tmp = `${destDir}.staging-${uniq}`;
 	const stale = `${destDir}.stale-${uniq}`;
@@ -134,11 +136,23 @@ async function stageOnce({ sourceDir, destDir, uniqueSuffix, verify }: IStagePlu
 				return !/[\\/]node_modules([\\/]|$)/.test(rel) && !(devWorkspace && /^[\\/]dev([\\/]|$)/.test(rel));
 			},
 		});
+		if (preserveNodeModules) {
+			const modules = join(destDir, 'node_modules');
+			const stats = await fsp.lstat(modules).catch((error: NodeJS.ErrnoException) => {
+				if (error.code !== 'ENOENT') { throw error; }
+				return undefined;
+			});
+			if (stats) {
+				if (!stats.isDirectory()) { throw new Error('Expected a hoisted plugin dependency directory'); }
+				await fsp.cp(modules, join(tmp, 'node_modules'), { recursive: true, verbatimSymlinks: true });
+			}
+		}
 		if (verify && !await verify(tmp)) { throw new Error('Plugin staging content verification failed'); }
 		try {
 			await fsp.rename(destDir, stale);
 			movedAside = true;
 		} catch (error) {
+			if (preserveNodeModules) { throw error; }
 			if (verify && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
 				if (await verify(destDir)) { return destDir; }
 				throw error;
@@ -147,7 +161,7 @@ async function stageOnce({ sourceDir, destDir, uniqueSuffix, verify }: IStagePlu
 		for (let attempt = 0; ; attempt++) {
 			try { await fsp.rename(tmp, destDir); installed = true; break; }
 			catch (error) {
-				if (verify ? await verify(destDir) : await isUsable(destDir)) { committed = true; return destDir; }
+				if (!preserveNodeModules && (verify ? await verify(destDir) : await isUsable(destDir))) { committed = true; return destDir; }
 				if (attempt >= 4 || !['EPERM', 'EBUSY', 'EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) { throw error; }
 				await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
 			}

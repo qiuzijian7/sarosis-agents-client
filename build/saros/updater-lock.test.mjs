@@ -408,7 +408,7 @@ test('isolated setup applies a committed update or reopens the old app if a file
 			assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
 			return path.join(output, 'VsSarosUserSetup.exe');
 		}
-		const baseArgs = ['/verysilent', '/suppressmsgboxes', '/norestart', '/nocloseapplications', '/noicons', '/dir=' + app, '/log=' + fixtureLog, '/sp-'];
+		const baseArgs = ['/verysilent', '/lang=english', '/suppressmsgboxes', '/norestart', '/nocloseapplications', '/noicons', '/dir=' + app, '/log=' + fixtureLog, '/sp-'];
 		const first = compileFixture('1.0.0');
 		const install = launch(first, [...baseArgs, '/tasks='], { __COMPAT_LAYER: 'RunAsInvoker' });
 		assert.equal((await finished(install)).code, 0, install.output + failDetails());
@@ -441,6 +441,7 @@ test('isolated setup applies a committed update or reopens the old app if a file
 			return { owner, stop, setup };
 		}
 		const noCommit = await stage('no-commit');
+		assert.doesNotMatch(failDetails(), /Staged update status:/);
 		fs.writeFileSync(noCommit.stop, 'exit');
 		assert.equal((await finished(noCommit.owner)).code, 0);
 		assert.notEqual((await finished(noCommit.setup)).code, 0, failDetails());
@@ -483,6 +484,7 @@ test('isolated setup applies a committed update or reopens the old app if a file
 		assert.equal(unrelated.child.exitCode, null, 'same-name executable outside the bundled helper path must remain running');
 		expectedRegistryVersion('1.0.0');
 		assert.ok(!fs.existsSync(path.join(app, '_')));
+		assert.match(failDetails(), /Staged update status: StagedUpdateDiscarding, window visible: 1/);
 		fs.unlinkSync(launchMarker);
 		fs.writeFileSync(unrelated.stop, 'exit');
 		assert.equal((await finished(unrelated.child)).code, 0);
@@ -496,6 +498,7 @@ test('isolated setup applies a committed update or reopens the old app if a file
 		await waitFor(() => fs.existsSync(artifact('commit', 'armed')), 5000, 'installer did not rearm after veto');
 		fs.writeFileSync(artifact('commit', 'commit'), 'commit', { flag: 'wx' });
 		await delay(1100);
+		assert.match(failDetails(), /Staged update status: StagedUpdateWaitingForExit, window visible: 1/);
 		assert.equal(commit.setup.exitCode, null, failDetails());
 		assert.equal(helper.child.exitCode, null, 'the installer must leave the helper running until the original app exits');
 		assert.equal(fs.readFileSync(stamp, 'utf8'), 'old');
@@ -511,6 +514,7 @@ test('isolated setup applies a committed update or reopens the old app if a file
 		assert.ok(!fs.existsSync(path.join(app, '_')));
 		await waitFor(() => fs.existsSync(launchMarker), 5000, 'updated app was not relaunched');
 		assert.equal(fs.readFileSync(launchMarker, 'utf8'), 'new');
+		assert.match(failDetails(), /Staged update status: StagedUpdateStarting, window visible: 1/);
 	} finally {
 		const outstanding = [...children];
 		for (const child of outstanding) {

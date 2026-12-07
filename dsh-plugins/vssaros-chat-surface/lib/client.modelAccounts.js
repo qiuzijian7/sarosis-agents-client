@@ -653,9 +653,13 @@ window.__ModuleLoader__.load({
 			if (installed.has(ctx)) { return; }
 			installed.add(ctx);
 			ctx.effect?.(() => () => { installed.delete(ctx); openedFailures.clear(); }, "vssaros: model account recovery");
-			if (ctx.locale?.register && ctx.locale?.bind) {
-				ctx.effect(() => ctx.locale.register(NS, { zh, en }), "vssaros: CodeBuddy recovery translations");
-				t = ctx.locale.bind(NS);
+			// ★ 2026-12-07（每次启动都报 `chunk 装载失败：./client.modelAccounts.js — cannot get property "locale" without inject`）：
+			//   cordis 4.2（dsh 0.2.3-alpha.4）下未 inject 的服务连读 `ctx.locale` 都抛，可选链挡不住 ⇒ 本块整个没装上。
+			//   与 client.workspaces.js / 入口同口径：`locale` 已 provide，按名惰性取（不需要 inject）。
+			const locale = typeof ctx.get === "function" ? ctx.get("locale") : null;
+			if (locale && locale.register && locale.bind) {
+				ctx.effect(() => locale.register(NS, { zh, en }), "vssaros: CodeBuddy recovery translations");
+				t = locale.bind(NS);
 			}
 			const fail = (tag, e) => {
 				state.partErrors = Object.assign({}, state.partErrors, { ["modelAccounts:" + tag]: String((e && e.message) || e) });

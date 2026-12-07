@@ -23,6 +23,10 @@ const primitives = {
 	StateDot: ({ state }) => React.createElement('i', { 'data-state': state }),
 	Tooltip: ({ children }) => children,
 	IconPinFillRegular: () => React.createElement('i', { 'data-official-pin': '1' }),
+	IconArchiveOutlineRegular: () => React.createElement('i', { 'data-official-archive': '1' }),
+	// 0.2.3-alpha.4 的 Rows.tsx 新增：标题走 MarqueeText（带 ref），hover 横滚由 useHoverMarquee 给指针回调。
+	MarqueeText: React.forwardRef((props, ref) => React.createElement('span', { ref, ...props })),
+	useHoverMarquee: () => ({ onPointerEnter() {}, onPointerLeave() {} }),
 	useRowDragPreview: () => ({ start() {}, clear: () => true }),
 	relativeTime: () => ({ unit: 'now', n: 0 }),
 };
@@ -33,7 +37,8 @@ function loadChunk(name) {
 	return captured.factory(name => {
 		if (name === 'react') { return React; }
 		if (name === 'react/jsx-runtime') { return jsx; }
-		if (name === '@deepseek-ai/dsh-client-ui-primitives') { return primitives; }
+		// 0.2.3-alpha.4 起官方 Rows.tsx 走 `/client` 子模块导入（与 check-chat-surface-chunks 的假面同口径）。
+		if (name === '@deepseek-ai/dsh-client-ui-primitives' || name === '@deepseek-ai/dsh-client-ui-primitives/client') { return primitives; }
 		throw new Error(`Unexpected shared module: ${name}`);
 	});
 }
@@ -59,7 +64,16 @@ const opened = [];
 const forks = [];
 const pinned = [];
 const effects = [];
+/** 官方 MenuRegistry 按 `target/id` 去重（0.2.3-alpha.4 的 `session.id` 同时挂 session 与 sessionHeader 两个 target）。 */
+const menuKeys = new Set();
 const menuSource = source(() => active);
+/**
+ * 官方 `ctx.contextMenus.opener`：当前打开菜单的元素实例 id（0.2.3-alpha.4 起官方会话行必传 `useContextMenuOpener`）。
+ * 行把 `useId()` 经 `getTriggerProps(..., menuOpener)` 交上来 ⇒ 这里记下并发布，菜单关掉即回落 null（与官方 store 同口径）。
+ */
+let openerId = null;
+const openMenu = (target, opener) => { active = target; openerId = opener ?? null; emit(); };
+const openerSource = source(() => (active === null ? null : openerId));
 const ctx = {
 	get: name => ({ workspaces: { list: source(() => workspaceSnapshot) }, contextMenus: menus, sessions: ctx.sessions })[name],
 	sessions: { list: source(() => list) },
@@ -71,7 +85,14 @@ const ctx = {
 };
 const menus = {
 	active: menuSource,
-	register: provider => { assert.ok(!menuProviders.has(provider.id)); menuProviders.set(provider.id, provider); return () => menuProviders.delete(provider.id); },
+	opener: openerSource,
+	register: provider => {
+		const key = `${provider.target}/${provider.id}`;
+		assert.ok(!menuKeys.has(key), `duplicate menu contribution ${key}`);
+		menuKeys.add(key);
+		menuProviders.set(provider.id, provider);
+		return () => { menuKeys.delete(key); menuProviders.delete(provider.id); };
+	},
 };
 ctx.contextMenus = menus;
 let workspaceSnapshot = { phase: 'ready', pinnedSessionIds: [], archivedSessionIds: [], items: [
@@ -106,15 +127,16 @@ const props = {
 	wide: true,
 	t,
 	useSessionStatus: select => select(React.useSyncExternalStore(ctx.sessions.list.subscribe, () => statuses)),
+	useContextMenuOpener: select => select(React.useSyncExternalStore(openerSource.subscribe, openerSource.getSnapshot)),
 	useContextMenuTarget: select => select(React.useSyncExternalStore(menuSource.subscribe, menuSource.getSnapshot)),
 	useSessionAccess: (_id, action) => action !== 'session/rename' || allowRename,
-	useContextMenu: () => ({ getTriggerProps: (target, handlers) => ({
+	useContextMenu: () => ({ getTriggerProps: (target, handlers, opener) => ({
 		...handlers,
-		onContextMenu: event => { event.preventDefault(); active = target; emit(); },
+		onContextMenu: event => { event.preventDefault(); openMenu(target, opener); },
 	}) }),
 	renderFactorySlot: (name, options) => {
 		assert.equal(name, 'contextMenu.button');
-		return React.createElement('button', { 'aria-label': options.label, 'data-more': '1', onClick: () => { active = options.target; emit(); } }, '⋯');
+		return React.createElement('button', { 'aria-label': options.label, 'data-more': '1', onClick: () => { openMenu(options.target, options.opener); } }, '⋯');
 	},
 	renderSlot: name => {
 		assert.ok(Object.hasOwn(spec.children, name), `Undeclared child slot: ${name}`);
@@ -231,6 +253,23 @@ test('添加工作区：取消、创建失败、导航失败后只重试打开',
 	assert.deepEqual(opens.at(-1), ['adopted', undefined, {}]);
 });
 
+test('侧栏槽注入 contextMenuOpener，且缺它时页签与会话行也不崩（2026-12-07 页签丢失回归）', async () => {
+	// 真机：0.2.3-alpha.4 的官方 SessionNodeItem 必传 useContextMenuOpener；我们没注入 ⇒ 行一渲染就抛
+	// `TypeError: useContextMenuOpener is not a function` ⇒ 整个 Browser 卸载 ⇒ 槽回落官方 ⇒ 「会话 / Bots」页签消失。
+	assert.equal(spec.inject().hooks.contextMenuOpener, menus.opener, '必须与官方同源注入 ctx.contextMenus.opener');
+	const host = document.body.appendChild(document.createElement('div'));
+	const fallbackRoot = createRoot(host);
+	const { useContextMenuOpener: _omitted, ...withoutOpener } = props;
+	try {
+		await React.act(async () => { fallbackRoot.render(React.createElement(Browser, withoutOpener)); });
+		assert.ok(document.querySelector('[data-vssaros-sidebar-tabs]').textContent.includes('Bots'), '缺 hook 时页签条仍要渲染');
+		assert.ok(host.querySelector('[data-session-item]'), '缺 hook 时官方会话行仍要渲染（适配层缺省回落，不许炸整槽）');
+	} finally {
+		await React.act(async () => { fallbackRoot.unmount(); });
+		host.remove();
+	}
+});
+
 test('官方行适配保留本地列表与操作', async context => {
 	try {
 		assert.equal(state.officialSessionRowVersion, bundled);
@@ -239,6 +278,7 @@ test('官方行适配保留本地列表与操作', async context => {
 		assert.equal(state.workspacesError, undefined);
 		assert.equal(spec.locale, 'workspace');
 		assert.equal(spec.inject().hooks.contextMenuTarget, menus.active);
+		assert.equal(spec.inject().hooks.contextMenuOpener, menus.opener);
 		await render();
 		const firstRow = row('session-0');
 		const firstRowStyle = window.getComputedStyle(firstRow);
@@ -346,7 +386,12 @@ test('官方行适配保留本地列表与操作', async context => {
 		const menuBuild = await build({ entryPoints: [new URL('src/client/session-actions/context-menus.tsx', officialWorkspace).pathname.replace(/^\/(\w:)/, '$1')], bundle: true, write: false, platform: 'node', format: 'cjs' });
 		const module = { exports: {} };
 		new Function('module', 'exports', menuBuild.outputFiles[0].text)(module, module.exports);
-		module.exports.registerSessionMenus(ctx, { pinSession: ctx.uiWorkspace.pinSession, forkSession: ctx.uiWorkspace.forkSession });
+		// 0.2.3-alpha.4 的官方菜单多读 `ctx.uiSession.sessionStatus`（已读态菜单）⇒ 给最小替身。
+		ctx.uiSession = { sessionStatus: Object.assign(source(() => new Map()), { readingReady: source(() => true) }) };
+		module.exports.registerSessionMenus(ctx, {
+			pinSession: ctx.uiWorkspace.pinSession, unpinSession: async () => {}, forkSession: ctx.uiWorkspace.forkSession,
+			requestSessionRename() {}, copySessionId() {}, markSession() {}, archiveSession: async () => {}, unarchiveSession: async () => {},
+		});
 		await menuProviders.get('session.fork').resolve({ sessionId: 'session-2' })[0].run();
 		assert.deepEqual(forks, ['session-2']);
 		document.documentElement.lang = 'zh-CN';
@@ -399,7 +444,9 @@ test('官方行适配保留本地列表与操作', async context => {
 		});
 		await context.test('搜索：折叠组可命中、标题过滤、清空及安全摘要', async () => {
 			await mouse(document.querySelector('.vssaros-ws-project'), 'click');
-			assert.equal(document.querySelectorAll('[data-session-item]').length, 0);
+			// 2026-12-05 起置顶区固定在页签条上方、不受折叠影响 ⇒ 折叠后只剩置顶的 session-4（上面拖拽用例置的顶）。
+			assert.deepEqual(Array.from(document.querySelectorAll('[data-session-item]'), node => node.dataset.sessionItem), ['session-4']);
+			assert.ok(row('session-4').closest('[data-vssaros-pinned-zone]'), '折叠后仍可见的那条必须在置顶区，而不是漏渲染');
 			ctx.sessions.search = async () => ({ ok: true, value: { items: [{ sessionId: 'session-8', snippet: '<script>literal</script>' }, { sessionId: 'session-8' }], hasMore: false } });
 			await mouse(document.querySelector('button[aria-label="搜索工作区 / 会话"]'), 'click');
 			assert.equal(document.activeElement.tagName, 'INPUT');
@@ -411,7 +458,7 @@ test('官方行适配保留本地列表与操作', async context => {
 			assert.equal(document.querySelector('[data-vssaros-search-snippet] script'), null);
 			await key(document.activeElement, 'Escape');
 			assert.equal(document.querySelector('input[aria-label="搜索工作区 / 会话"]'), null);
-			assert.equal(document.querySelectorAll('[data-session-item]').length, 0);
+			assert.deepEqual(Array.from(document.querySelectorAll('[data-session-item]'), node => node.dataset.sessionItem), ['session-4']);
 			await mouse(document.querySelector('.vssaros-ws-project'), 'click');
 		});
 		await context.test('搜索：旧响应取消、无结果与 Host 失败降级', async () => {
@@ -438,6 +485,7 @@ test('官方行适配保留本地列表与操作', async context => {
 			await React.act(async () => { workspaceSnapshot = { ...workspaceSnapshot, archivedSessionIds: ['session-8'] }; emit(); });
 			assert.equal(row('session-8'), null);
 			await choose('only');
+			// 归档过滤对置顶区同样生效 ⇒ 「只看归档」下置顶的 session-4 不出现，只剩 session-8。
 			assert.deepEqual(Array.from(document.querySelectorAll('[data-session-item]'), node => node.dataset.sessionItem), ['session-8']);
 			const before = opened.length;
 			await mouse(row('session-8'), 'click');
@@ -460,29 +508,21 @@ test('官方行适配保留本地列表与操作', async context => {
 			assert.equal(document.querySelector('[data-vssaros-session-list]').dataset.vssarosSessionList, 'flat');
 			assert.equal(document.querySelectorAll('[data-session-item]').length, 1);
 		});
-		await context.test('添加目录防重复请求，导航失败可仅重试打开', async () => {
-			let resolvePick;
+		await context.test('添加工作区：交给创建项目弹窗，不在这里直接拉目录选择器', async () => {
+			// 2026-12-01 起「添加工作区」合入创建项目弹窗（client.createProject.js 接 vssaros:open-create-project）；
+			// adoptWorkspace 的"取消 / 导航失败仅重试打开"语义由上面的纯函数用例覆盖。
 			let pickCount = 0;
-			const creates = [];
-			const starts = [];
-			const oldGet = ctx.get;
-			ctx.get = name => name === 'workspaces' ? { list: ctx.workspaces.list, create: async value => { creates.push(value); return { workspaceId: 'new-ws' }; } } : oldGet(name);
-			ctx.uiWorkspace.pickDirectory = () => { pickCount++; return new Promise(resolve => { resolvePick = resolve; }); };
-			ctx.uiWorkspace.startSession = async () => { throw new Error('navigation failed'); };
+			let createProjectEvents = 0;
+			const onCreateProject = () => { createProjectEvents++; };
+			window.addEventListener('vssaros:open-create-project', onCreateProject);
+			ctx.uiWorkspace.pickDirectory = () => { pickCount++; return new Promise(() => {}); };
 			await mouse(document.querySelector('button[aria-label="添加工作区"]'), 'click');
 			await mouse(document.querySelector('[data-vssaros-add-directory]'), 'click');
-			assert.equal(document.querySelector('button[aria-label="添加工作区"]').disabled, true);
-			await mouse(document.querySelector('button[aria-label="添加工作区"]'), 'click');
-			assert.equal(pickCount, 1);
-			await React.act(async () => { resolvePick('/repo/new'); });
-			assert.ok(document.querySelector('[data-vssaros-retry-workspace]'));
-			ctx.uiWorkspace.startSession = async (...args) => starts.push(args);
-			await mouse(document.querySelector('[data-vssaros-retry-workspace]'), 'click');
-			assert.equal(pickCount, 1);
-			assert.deepEqual(creates, [{ path: '/repo/new' }]);
-			assert.deepEqual(starts, [['new-ws', { clearPreviousDraft: false }]]);
+			assert.equal(createProjectEvents, 1, '点「添加工作区」= 交给创建项目弹窗');
+			assert.equal(pickCount, 0, '侧栏自己不再直接拉目录选择器');
+			assert.equal(document.querySelector('button[aria-label="添加工作区"]').disabled, false, '没有挂起的 picking 状态');
 			assert.equal(document.querySelector('[data-vssaros-retry-workspace]'), null);
-			ctx.get = oldGet;
+			window.removeEventListener('vssaros:open-create-project', onCreateProject);
 		});
 	} finally {
 		await React.act(async () => { root.unmount(); });

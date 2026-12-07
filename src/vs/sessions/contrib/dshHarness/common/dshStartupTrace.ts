@@ -47,7 +47,11 @@ export class DshStartupTrace {
 
 	private _emit(record: { phase: string; event?: string; outcome?: string; durationMs?: number; elapsedMs: number }): void {
 		if (!this._finished) {
-			try { this._log(`[dsh-startup] ${JSON.stringify({ startupId: this.id, ...record })}`); } catch { /* Keep diagnostics non-blocking. */ }
+			try { this._log(`[dsh-startup] ${JSON.stringify({ startupId: this.id, processElapsedMs: Math.round(process.uptime() * 1_000), ...record })}`); } catch { /* Keep diagnostics non-blocking. */ }
 		}
 	}
+}
+
+export function dshStartupId(generation: number): string {
+	return `${process.pid}-${generation}`;
 }

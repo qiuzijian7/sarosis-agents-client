@@ -25,6 +25,8 @@ function UpdateGetLongPathName(ShortPath, LongPath: String; Size: Cardinal): Car
   external 'GetLongPathNameW@kernel32.dll stdcall';
 function UpdateCreateMutex(Attributes: Integer; InitialOwner: Boolean; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
+function UpdateWindowVisible(Window: HWND): Boolean;
+  external 'IsWindowVisible@user32.dll stdcall';
 
 var
   StagedUpdateBase: String;
@@ -33,6 +35,46 @@ var
   UpdateOwnerCaptureFailed: Boolean;
   UpdateReplacementFailed: Boolean;
   ReopenAfterStagedPreflightFailure: Boolean;
+  StagedUpdateWindow: TSetupForm;
+  StagedUpdateStatus: TNewStaticText;
+
+procedure KeepStagedUpdateWindowOpen(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose := False;
+end;
+
+procedure ShowStagedUpdateStatus(MessageName: String);
+var
+  Progress: TNewProgressBar;
+begin
+  if StagedUpdateWindow = nil then begin
+    // The main wizard stays hidden during staging. Use a separate window after
+    // the restart is committed so there is feedback while the app is closed.
+    StagedUpdateWindow := CreateCustomForm();
+    StagedUpdateWindow.ClientWidth := ScaleX(420);
+    StagedUpdateWindow.ClientHeight := ScaleY(100);
+    StagedUpdateWindow.Caption := FmtMessage(CustomMessage('StagedUpdateTitle'), [ExpandConstant('{#ExeBasename}')]);
+    StagedUpdateWindow.Position := poScreenCenter;
+    StagedUpdateWindow.BorderStyle := bsDialog;
+    StagedUpdateWindow.BorderIcons := [];
+    StagedUpdateWindow.OnCloseQuery := @KeepStagedUpdateWindowOpen;
+
+    StagedUpdateStatus := TNewStaticText.Create(StagedUpdateWindow);
+    StagedUpdateStatus.Parent := StagedUpdateWindow;
+    StagedUpdateStatus.AutoSize := False;
+    StagedUpdateStatus.WordWrap := True;
+    StagedUpdateStatus.SetBounds(ScaleX(20), ScaleY(20), ScaleX(380), ScaleY(36));
+
+    Progress := TNewProgressBar.Create(StagedUpdateWindow);
+    Progress.Parent := StagedUpdateWindow;
+    Progress.SetBounds(ScaleX(20), ScaleY(64), ScaleX(380), ScaleY(14));
+    Progress.Style := npbstMarquee;
+  end;
+  StagedUpdateStatus.Caption := CustomMessage(MessageName);
+  StagedUpdateWindow.Show();
+  StagedUpdateWindow.Update();
+  Log('Staged update status: ' + MessageName + ', window visible: ' + IntToStr(Ord(UpdateWindowVisible(StagedUpdateWindow.Handle))));
+end;
 
 function CaptureUpdateOwner(): Boolean;
 var
@@ -179,6 +221,8 @@ begin
       // authorize any writes until both owner exit and commit are proven.
       if IsStagedUpdate() then begin
         if not ObserveStagedRestartRequest() then exit;
+        if (StagedUpdateWindow = nil) and (StagedCommitMutex <> 0) and HasStagedCommitReceipt() then
+          ShowStagedUpdateStatus('StagedUpdateWaitingForExit');
         Status := UpdateWaitForSingleObject(UpdateOwnerHandle, 200);
       end else
         Status := UpdateWaitForSingleObject(UpdateOwnerHandle, 1000);
@@ -187,6 +231,7 @@ begin
         exit;
       end;
     until Status = 0;
+    Log('Original application process has terminated.');
     UpdateCloseHandle(UpdateOwnerHandle);
     UpdateOwnerHandle := 0;
   end;
@@ -279,6 +324,8 @@ procedure DeinitializeSetup();
 var
   ResultCode: Integer;
 begin
+  if StagedUpdateWindow <> nil then
+    StagedUpdateWindow.Free();
   DropStagedCommitMutex();
   if UpdateOwnerHandle <> 0 then begin
     UpdateCloseHandle(UpdateOwnerHandle);
