@@ -11,6 +11,7 @@ import ts from 'typescript';
 import { hostRunOwnershipFileName } from '../../common/dshHostRunOwnership.js';
 import { prepareProfilePluginWrites } from '../../electron-main/dshHostReaper.js';
 import { DshHostLeaseStore } from '../../electron-main/dshHostLeaseStore.js';
+import { readManagedChatSurface } from '../../electron-main/dshManagedChatSurface.js';
 import { stagePluginDir } from '../../electron-main/dshPluginStaging.js';
 import { syncBundledPluginDirs } from '../../electron-main/dshProfileRuntimeSync.js';
 
@@ -204,11 +205,12 @@ suite('伴生插件启动本地同步', () => {
 				prepareProfilePluginWrites: async () => { events.push('confirmed-exit'); if (scenario === 'blocked') { throw new Error('plugin-write-blocked'); } },
 				DshHostLeaseStore: class { read() {} async acquireStartLock() { events.push('lock'); if (scenario === 'healed-in-lock') { changed = false; } } async releaseStartLock() { events.push('unlock'); } },
 				DSH_BRIDGE_PLUGIN_NAME: '@vssaros/dsh-bridge', node: {}, dsh: { bin: 'fixture' },
+				readManagedChatSurface,
 				toFileSpec: (value: string) => value, buildPluginAddArgsMany: () => [],
 			};
 			const host = {
 				_opts: { runDir: root }, _startupPluginProblems: [], _appendLog() {}, _progress() {}, _auditBundledVersions() {}, _throwIfStale() {},
-				_profileDir: () => root, effectiveDshHome: () => root, _canInstallLocally: () => scenario !== 'external',
+				_profileDir: () => root, _profileSeedDir: () => undefined, effectiveDshHome: () => root, _canInstallLocally: () => scenario !== 'external',
 				_planPluginInstall: () => changed ? { name: '@vssaros/dsh-memory', dir: root, bundled: '1', label: 'memory' } : undefined,
 				_readPkgVersion: () => '1', _installedEntryMatches: () => !changed,
 				_syncBundledPluginDirs: async () => {
