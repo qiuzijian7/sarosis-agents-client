@@ -17,6 +17,7 @@
  *   - 变更插件的 dependencies / peerDependencies / optionalDependencies 与已装版本一致
  *     （依赖树变了就必须重新起 Host 落盘，不能走增量）；
  *   - profile 的 package.json / pnpm-workspace.yaml / web-app 依赖都在；
+ *   - chat-surface 的版本、归档和已安装负载与当前源码一致（变化则全量重建，避免残留旧归档）；
  *   - 增量执行中任何异常、断链、对账不符 ⇒ 不写 marker，回退全量（全量会整目录删掉重建）。
  *
  * 由 prepack-dsh-runtime.mjs --incremental-seed 调用；不带该参数时 prepack 行为完全不变。
@@ -28,7 +29,7 @@ import {
 	statSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
-import { SEED_GENERATOR_REVISION, archiveSeedPlugin, relativizeSeedPaths } from './seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
 
 /** 与 prepack-dsh-runtime.mjs 的 UNSCOPED_VENDORED 保持一致（新增同类包要两边同步）。 */
 const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
@@ -147,6 +148,11 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 			}
 		}
 
+		const chatSurfaceSource = repoDirByName.get(CHAT_SURFACE_SEED_PACKAGE);
+		if (!chatSurfaceSource || marker.plugins[CHAT_SURFACE_SEED_PACKAGE] !== wantPlugins[CHAT_SURFACE_SEED_PACKAGE]) {
+			return { ok: false, reason: 'chat-surface 源码缺失或版本变化，须全量重建归档' };
+		}
+		await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 		const changed = newNames.filter(name => repoDirByName.has(name) && marker.plugins[name] !== wantPlugins[name]);
 		if (changed.length === 0) {
 			return { ok: true, changed: [] };
@@ -226,6 +232,7 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 				throw new Error(`增量后种子清单不完整：${name}@${version}`);
 			}
 		}
+		await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 		writeFileSync(markerPath, JSON.stringify({
 			generatorRevision: SEED_GENERATOR_REVISION,
 			dsh: dshVersion,

@@ -1,4 +1,4 @@
-﻿# 验证打包关键构件
+# 验证打包关键构件
 $repoRoot = (Resolve-Path (Split-Path (Split-Path $PSScriptRoot))).Path
 Set-Location $repoRoot
 $receiptPath = Join-Path $repoRoot '.build\pack-reports\staging-verified.json'
@@ -217,6 +217,10 @@ $packMode = node build/saros/pack-optimization.mjs --mode
 if ($LASTEXITCODE -ne 0) { Write-Error 'Invalid packaging mode'; exit 1 }
 node build/saros/pack-optimization.mjs --check-model (Split-Path (Split-Path $appRoot))
 if ($LASTEXITCODE -ne 0) { Write-Error 'Whisper model policy verification failed'; exit 1 }
+
+# 校验最终暂存目录的 chat-surface 归档、依赖锁和实际文件，再签发打包回执。
+node build/saros/check-dsh-release.mjs "--dist=$appRoot" --require-runtime --artifacts-only
+if ($LASTEXITCODE -ne 0) { Write-Error 'DSH staging artifact verification failed'; exit 1 }
 if ($packMode -eq 'standard') {
   Write-Host '  [OK] Whisper base model externalized; first ASR use downloads and verifies the fixed model'
 } else {

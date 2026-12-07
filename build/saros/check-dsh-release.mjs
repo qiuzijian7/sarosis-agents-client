@@ -25,9 +25,10 @@
  *   node build/saros/check-dsh-release.mjs --base=origin/main     # CI：比对 PR base
  *   node build/saros/check-dsh-release.mjs --dist="D:/.../resources/app"   # 额外核对产物
  *   node build/saros/check-dsh-release.mjs --require-runtime      # 要求 dsh-runtime/<bundled> 已就绪
+ *   node build/saros/check-dsh-release.mjs --dist=... --artifacts-only # 暂存门禁，不检查源码改动
  *
  * 退出码：0 = 通过；1 = 有问题（每条形如 `✗ …`）。
- * ⚠ 零依赖（只用 node 内置）—— 它要在"没装 node_modules"的发布机上也能跑。
+ * 源码检查只用 Node 内置；有种子产物时复用构建工具读取 chat-surface 归档并核对负载。
  *--------------------------------------------------------------------------------------------*/
 
 import { execFileSync } from 'node:child_process';
@@ -36,6 +37,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // 与 prepack 共用的裁剪清单（仓库内纯数据模块，不引入 node_modules 依赖 ✓）
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, validateChatSurfaceSeed } from './seed-package.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGINS_DIR = path.join(ROOT, 'dsh-plugins');
@@ -52,6 +54,7 @@ const argOf = (name) => {
 const BASE = argOf('base') ?? 'HEAD';
 const DIST = argOf('dist');
 const REQUIRE_RUNTIME = argv.includes('--require-runtime');
+const ARTIFACTS_ONLY = argv.includes('--artifacts-only');
 
 const problems = [];
 const notes = [];
@@ -78,6 +81,24 @@ const readJson = (p) => {
 
 /** 版本比较：只在两段都能解析成版本时给结论（本守卫不猜）。 */
 const sameVersion = (a, b) => String(a ?? '') === String(b ?? '');
+
+async function checkChatSurfaceSeed(runtimeDir, label, dshVersion) {
+	const seedDir = path.join(runtimeDir, 'profile-seed');
+	const source = path.join(PLUGINS_DIR, 'vssaros-chat-surface');
+	const marker = readJson(path.join(seedDir, 'seed.json'));
+	const sourcePkg = readJson(path.join(source, 'package.json'));
+	if (marker?.generatorRevision !== SEED_GENERATOR_REVISION || marker.dsh !== dshVersion
+		|| sourcePkg?.name !== CHAT_SURFACE_SEED_PACKAGE || marker.plugins?.[CHAT_SURFACE_SEED_PACKAGE] !== sourcePkg.version) {
+		problem(label + ' chat-surface 种子 marker、生成器版本或源码版本不一致 —— 重新生成 profile-seed');
+		return;
+	}
+	try {
+		const { archive } = await validateChatSurfaceSeed(path.join(seedDir, 'profiles', 'vssaros'), source);
+		note(label + ' chat-surface 安装来源：' + path.basename(archive) + ' ✓');
+	} catch (error) {
+		problem(label + ' chat-surface 发行归档不一致：' + String(error?.message ?? error));
+	}
+}
 
 // ── ① compat 清单自洽 ───────────────────────────────────────────────────────
 const compatPath = path.join(PLUGINS_DIR, 'dsh-compat.json');
@@ -146,6 +167,10 @@ if (bundledRuntime && compat) {
 			}
 		}
 	}
+}
+
+if (bundledRuntime && (REQUIRE_RUNTIME || fs.existsSync(path.join(ROOT, 'dsh-runtime', bundledRuntime, 'profile-seed')))) {
+	await checkChatSurfaceSeed(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地', bundledRuntime);
 }
 
 // ── ②bis 重型可选项：**只按裁剪清单检查**（清单是唯一真源）────────────────────
@@ -340,9 +365,11 @@ function scanEmptySources(dir, label) {
 		}
 	}
 }
-scanEmptySources('src', 'src');
-scanEmptySources('extensions', 'extensions');
-note('空源文件检查完成（src / extensions）');
+if (!ARTIFACTS_ONLY) {
+	scanEmptySources('src', 'src');
+	scanEmptySources('extensions', 'extensions');
+	note('空源文件检查完成（src / extensions）');
+}
 
 // ── ③ 改了 lib/** 却没 bump 版本（本次守卫的核心）────────────────────────────
 /** 仓库里所有随包插件：`{ name, dir, version }`。 */
@@ -357,100 +384,102 @@ for (const e of fs.readdirSync(PLUGINS_DIR, { withFileTypes: true })) {
 	}
 }
 
-/** 本次改动过的文件（工作区 + 相对 base 的已提交改动）。 */
-const changedFiles = new Set();
-const statusOut = git('status', '--porcelain', '-z', '--', 'dsh-plugins');
-if (statusOut) {
-	for (const rec of statusOut.split('\0')) {
-		if (!rec) {
+if (!ARTIFACTS_ONLY) {
+	/** 本次改动过的文件（工作区 + 相对 base 的已提交改动）。 */
+	const changedFiles = new Set();
+	const statusOut = git('status', '--porcelain', '-z', '--', 'dsh-plugins');
+	if (statusOut) {
+		for (const rec of statusOut.split('\0')) {
+			if (!rec) {
+				continue;
+			}
+			// 形如 ` M dsh-plugins/x/lib/a.js` / `?? dsh-plugins/x/lib/b.js` / `R  old\0new`
+			const file = rec.slice(3).trim();
+			if (file) {
+				changedFiles.add(file.replace(/\\/g, '/'));
+			}
+		}
+	}
+	const diffOut = git('diff', '--name-only', BASE, '--', 'dsh-plugins');
+	if (diffOut) {
+		for (const line of diffOut.split('\n')) {
+			const file = line.trim().replace(/\\/g, '/');
+			if (file) {
+				changedFiles.add(file);
+			}
+		}
+	}
+
+	if (!git('rev-parse', '--verify', BASE)) {
+		notes.push(`跳过"已提交改动"比对：git ref \`${BASE}\` 不存在`);
+	}
+
+	/** 这个包在 base 里的版本（读不到 ⇒ undefined，当作"新包/无法比对"）。 */
+	const baseVersionOf = (dirName) => {
+		const raw = git('show', `${BASE}:dsh-plugins/${dirName}/package.json`);
+		if (!raw) {
+			return undefined;
+		}
+		try {
+			return JSON.parse(raw).version;
+		} catch {
+			return undefined;
+		}
+	};
+
+	/**
+	 * dirName → { libFiles: string[], headTouched: boolean }
+	 *
+	 * ⚠ 必须把**入口**单独标出来：判"要不要重装"的指纹来自入口文件内容
+	 *   （`_installedEntryMatches` 读 `package.json` 的 `main`）。入口也改了 ⇒ 指纹变 ⇒ 会重装；
+	 *   只有**入口没动、改的是别的 lib 文件**才是"打新包也不重装"的真事故。
+	 *   （实测踩过：把 `vssaros-kb` 的 `lib/index.js` + chunk 一起改，若不算入口就会误报 ✗。）
+	 */
+	const touched = new Map();
+	for (const file of changedFiles) {
+		const m = /^dsh-plugins\/([^/]+)\/(.+)$/.exec(file);
+		if (!m) {
 			continue;
 		}
-		// 形如 ` M dsh-plugins/x/lib/a.js` / `?? dsh-plugins/x/lib/b.js` / `R  old\0new`
-		const file = rec.slice(3).trim();
-		if (file) {
-			changedFiles.add(file.replace(/\\/g, '/'));
+		const [, dirName, rest] = m;
+		const entry = touched.get(dirName) ?? { libFiles: [], headTouched: false };
+		if (rest.startsWith('lib/')) {
+			entry.libFiles.push(rest);
 		}
-	}
-}
-const diffOut = git('diff', '--name-only', BASE, '--', 'dsh-plugins');
-if (diffOut) {
-	for (const line of diffOut.split('\n')) {
-		const file = line.trim().replace(/\\/g, '/');
-		if (file) {
-			changedFiles.add(file);
+		if (rest === 'package.json') {
+			entry.headTouched = true;
 		}
+		touched.set(dirName, entry);
 	}
-}
 
-if (!git('rev-parse', '--verify', BASE)) {
-	notes.push(`跳过"已提交改动"比对：git ref \`${BASE}\` 不存在`);
-}
-
-/** 这个包在 base 里的版本（读不到 ⇒ undefined，当作"新包/无法比对"）。 */
-const baseVersionOf = (dirName) => {
-	const raw = git('show', `${BASE}:dsh-plugins/${dirName}/package.json`);
-	if (!raw) {
-		return undefined;
+	for (const [dirName, t] of touched) {
+		if (!t.libFiles.length) {
+			continue;
+		}
+		const pkg = readJson(path.join(PLUGINS_DIR, dirName, 'package.json'));
+		if (!pkg) {
+			continue;   // 包被删了：由 `check-plugin-files` 那边报
+		}
+		const before = baseVersionOf(dirName);
+		if (before === undefined) {
+			note(`${pkg.name}: 新包（base 里没有），跳过版本比对`);
+			continue;
+		}
+		const entryRel = (typeof pkg.main === 'string' && pkg.main ? pkg.main : 'lib/index.js').replace(/^\.\//, '').replace(/\\/g, '/');
+		const entryChanged = t.libFiles.some(f => f === entryRel);
+		if (!sameVersion(before, pkg.version)) {
+			note(`${pkg.name}: lib 有改动且版本已 bump（${before} → ${pkg.version}）✓`);
+			continue;
+		}
+		if (entryChanged) {
+			// 入口变了 ⇒ 内容指纹变 ⇒ 会重装，不算致命；但版本没变时锁文件/暂存目录不会换，
+			// 属于"能生效但脆弱"，发布前仍建议 bump。
+			note(`${pkg.name}: 入口 ${entryRel} 有改动但版本没变（${pkg.version}）—— 靠内容指纹仍会重装，建议 bump 更稳`);
+			continue;
+		}
+		problem(`${pkg.name}: 只改了 ${t.libFiles.length} 个非入口文件、没动入口（${entryRel}）也没 bump 版本（${pkg.version}）——`
+			+ ' 指纹不变 ⇒ 打新包后不会重装 ⇒ 用户"改了没生效"。跑 `node scripts/dsh-plugin-deploy.mjs --bump` 后再发');
 	}
-	try {
-		return JSON.parse(raw).version;
-	} catch {
-		return undefined;
-	}
-};
-
-/**
- * dirName → { libFiles: string[], headTouched: boolean }
- *
- * ⚠ 必须把**入口**单独标出来：判"要不要重装"的指纹来自入口文件内容
- *   （`_installedEntryMatches` 读 `package.json` 的 `main`）。入口也改了 ⇒ 指纹变 ⇒ 会重装；
- *   只有**入口没动、改的是别的 lib 文件**才是"打新包也不重装"的真事故。
- *   （实测踩过：把 `vssaros-kb` 的 `lib/index.js` + chunk 一起改，若不算入口就会误报 ✗。）
- */
-const touched = new Map();
-for (const file of changedFiles) {
-	const m = /^dsh-plugins\/([^/]+)\/(.+)$/.exec(file);
-	if (!m) {
-		continue;
-	}
-	const [, dirName, rest] = m;
-	const entry = touched.get(dirName) ?? { libFiles: [], headTouched: false };
-	if (rest.startsWith('lib/')) {
-		entry.libFiles.push(rest);
-	}
-	if (rest === 'package.json') {
-		entry.headTouched = true;
-	}
-	touched.set(dirName, entry);
-}
-
-for (const [dirName, t] of touched) {
-	if (!t.libFiles.length) {
-		continue;
-	}
-	const pkg = readJson(path.join(PLUGINS_DIR, dirName, 'package.json'));
-	if (!pkg) {
-		continue;   // 包被删了：由 `check-plugin-files` 那边报
-	}
-	const before = baseVersionOf(dirName);
-	if (before === undefined) {
-		note(`${pkg.name}: 新包（base 里没有），跳过版本比对`);
-		continue;
-	}
-	const entryRel = (typeof pkg.main === 'string' && pkg.main ? pkg.main : 'lib/index.js').replace(/^\.\//, '').replace(/\\/g, '/');
-	const entryChanged = t.libFiles.some(f => f === entryRel);
-	if (!sameVersion(before, pkg.version)) {
-		note(`${pkg.name}: lib 有改动且版本已 bump（${before} → ${pkg.version}）✓`);
-		continue;
-	}
-	if (entryChanged) {
-		// 入口变了 ⇒ 内容指纹变 ⇒ 会重装，不算致命；但版本没变时锁文件/暂存目录不会换，
-		// 属于"能生效但脆弱"，发布前仍建议 bump。
-		note(`${pkg.name}: 入口 ${entryRel} 有改动但版本没变（${pkg.version}）—— 靠内容指纹仍会重装，建议 bump 更稳`);
-		continue;
-	}
-	problem(`${pkg.name}: 只改了 ${t.libFiles.length} 个非入口文件、没动入口（${entryRel}）也没 bump 版本（${pkg.version}）——`
-		+ ' 指纹不变 ⇒ 打新包后不会重装 ⇒ 用户"改了没生效"。跑 `node scripts/dsh-plugin-deploy.mjs --bump` 后再发');
 }
 
 // ── ④ 产物核对（--dist）─────────────────────────────────────────────────────
@@ -479,6 +508,7 @@ if (DIST) {
 			problem(`产物里缺少 dsh-runtime/${bundledRuntime}（首启会退化成联网安装）`);
 		}
 		if (bundledRuntime) {
+			await checkChatSurfaceSeed(path.join(runtimeDir, bundledRuntime), '产物', bundledRuntime);
 			// 产物层面再扫一遍重型可选项 + 悬空链接（运行时 + 随包种子）
 			const distModules = path.join(runtimeDir, bundledRuntime, 'node_modules');
 			scanHeavy(distModules, '产物运行时');

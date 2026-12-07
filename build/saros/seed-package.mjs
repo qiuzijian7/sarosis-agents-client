@@ -5,10 +5,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import * as tar from 'tar';
 
-/** Revision 6: rebuild existing seeds to carry the patched Forge GitHub bundle. */
-export const SEED_GENERATOR_REVISION = 6;
+/** Revision 7: rebuild the seed with the Forge patch and content-addressed chat-surface archive. */
+export const SEED_GENERATOR_REVISION = 7;
+export const CHAT_SURFACE_SEED_PACKAGE = '@vssaros/dsh-chat-surface';
+const CHAT_SURFACE_ARCHIVE_PREFIX = 'vssaros-dsh-chat-surface-';
+const PROFILE_ARCHIVES = '.vssaros/plugins';
+const CHAT_SURFACE_LOCK_RE = /file:[^\r\n"'{}\[\],]*?\/vssaros-dsh-chat-surface-[0-9A-Za-z.+-]+\.tgz/g;
 export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar']);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 
@@ -19,7 +22,23 @@ export function relativizeSeedPaths(profileDir) {
 		const file = path.join(profileDir, relative);
 		if (!fs.existsSync(file)) { continue; }
 		const text = fs.readFileSync(file, 'utf8');
-		const fixed = text.replaceAll(`file:${prefix}/`, 'file:');
+		let fixed = text.replaceAll(`file:${prefix}/`, 'file:');
+		if (relative !== 'package.json' && fixed.includes(CHAT_SURFACE_ARCHIVE_PREFIX)) {
+			// pnpm can use a realpath cwd but write a relative id through a Windows 8.3/junction alias.
+			// Only normalize references that still resolve to the exact archive in this profile.
+			const realProfile = fs.realpathSync.native(profileDir);
+			fixed = fixed.replace(CHAT_SURFACE_LOCK_RE, ref => {
+				const archiveName = path.posix.basename(ref);
+				const portable = 'file:' + PROFILE_ARCHIVES + '/' + archiveName;
+				if (ref === portable) { return ref; }
+				try {
+					const actual = fs.realpathSync.native(path.resolve(realProfile, ref.slice('file:'.length)));
+					const expected = fs.realpathSync.native(path.join(profileDir, PROFILE_ARCHIVES, archiveName));
+					if (actual === expected) { return portable; }
+				} catch { /* leave missing refs visible to validation */ }
+				return ref;
+			});
+		}
 		if (fixed !== text) { fs.writeFileSync(file, fixed, 'utf8'); rewritten++; }
 	}
 	return rewritten;
@@ -65,6 +84,7 @@ export async function archiveSeedPlugin(source, destination) {
 	if (!manifest.name || !manifest.version || !path.isAbsolute(source) || !path.isAbsolute(destination)) { throw new Error('Invalid seed package source/destination'); }
 	if (fs.existsSync(destination)) { throw new Error('Seed package archive already exists'); }
 	fs.mkdirSync(path.dirname(destination), { recursive: true });
+	const tar = await import('tar');
 	await tar.c({
 		cwd: source, file: destination, gzip: true, portable: true, prefix: 'package', follow: false,
 		filter: entry => !entry.split(/[\\/]/).includes('node_modules'),
@@ -73,4 +93,112 @@ export async function archiveSeedPlugin(source, destination) {
 	await tar.t({ file: destination, onReadEntry: entry => { if (entry.path === 'package/package.json' || entry.path === 'package/./package.json') { packageFound = true; } } });
 	if (!packageFound) { throw new Error('Seed archive is missing package/package.json'); }
 	return destination;
+}
+
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+
+function chatSurfaceVersion(source) {
+	const manifest = readJson(path.join(source, 'package.json'));
+	if (manifest.name !== CHAT_SURFACE_SEED_PACKAGE || typeof manifest.version !== 'string'
+		|| !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(manifest.version)) {
+		throw new Error('Invalid chat-surface source package identity');
+	}
+	return manifest.version;
+}
+
+/** Only chat-surface uses the complete archive byte digest in its shipped filename. */
+export async function archiveChatSurfaceSeedPlugin(source, profileDir) {
+	const version = chatSurfaceVersion(source);
+	const parent = path.join(profileDir, PROFILE_ARCHIVES);
+	fs.mkdirSync(parent, { recursive: true });
+	const temporary = fs.mkdtempSync(path.join(parent, '.chat-surface-'));
+	try {
+		const archive = await archiveSeedPlugin(source, path.join(temporary, 'payload.tgz'));
+		const digest = sha256(fs.readFileSync(archive));
+		const target = path.join(parent, CHAT_SURFACE_ARCHIVE_PREFIX + version + '-' + digest + '.tgz');
+		// Do not replace an immutable name (rename would silently overwrite on some platforms).
+		fs.copyFileSync(archive, target, fs.constants.COPYFILE_EXCL);
+		return target;
+	} finally {
+		fs.rmSync(temporary, { recursive: true, force: true });
+	}
+}
+
+/** Inventory all regular payload files in archiveSeedPlugin's scope, not just the package version or main entry. */
+function chatSurfaceDirectoryPayload(directory) {
+	const files = new Map();
+	const visit = relative => {
+		for (const entry of fs.readdirSync(path.join(directory, relative), { withFileTypes: true })) {
+			if (entry.name === 'node_modules') { continue; }
+			const file = relative ? relative + '/' + entry.name : entry.name;
+			if (entry.isDirectory()) { visit(file); }
+			else if (entry.isFile()) { files.set(file, sha256(fs.readFileSync(path.join(directory, file)))); }
+			else { throw new Error('Unsupported chat-surface payload entry: ' + file); }
+		}
+	};
+	visit('');
+	return files;
+}
+
+async function chatSurfaceArchivePayload(archive) {
+	const tar = await import('tar');
+	const files = new Map();
+	let invalid;
+	await tar.t({ file: archive, strict: true, onReadEntry: entry => {
+		if (entry.type === 'Directory') { return; }
+		const file = entry.path.replace(/^package\/(?:\.\/)?/, '');
+		if (file === entry.path || file.includes('\\') || file.split('/').some(segment => !segment || ['.', '..', 'node_modules'].includes(segment))
+			|| entry.type !== 'File' || files.has(file)) {
+			invalid ??= entry.path;
+			return;
+		}
+		files.set(file, undefined);
+		const hash = crypto.createHash('sha256');
+		entry.on('data', chunk => hash.update(chunk));
+		entry.on('end', () => files.set(file, hash.digest('hex')));
+	} });
+	if (invalid) { throw new Error('Invalid chat-surface archive payload entry: ' + invalid); }
+	return files;
+}
+
+function assertSamePayload(expected, actual, label) {
+	for (const [file, digest] of expected) {
+		if (actual.get(file) !== digest) { throw new Error('chat-surface ' + label + ' differs from source: ' + file); }
+	}
+	for (const file of actual.keys()) {
+		if (!expected.has(file)) { throw new Error('chat-surface ' + label + ' has an unexpected file: ' + file); }
+	}
+}
+
+/** Validate the portable install spec and both copies of the shipped payload against the current source. */
+export async function validateChatSurfaceSeed(profileDir, source) {
+	const version = chatSurfaceVersion(source);
+	const prefix = CHAT_SURFACE_ARCHIVE_PREFIX + version + '-';
+	const spec = readJson(path.join(profileDir, 'package.json')).dependencies?.[CHAT_SURFACE_SEED_PACKAGE];
+	const specPrefix = 'file:' + PROFILE_ARCHIVES + '/' + prefix;
+	if (typeof spec !== 'string' || !spec.startsWith(specPrefix) || !/^[0-9a-f]{64}\.tgz$/.test(spec.slice(specPrefix.length))) {
+		throw new Error('chat-surface profile dependency must be a relative file: reference with the complete SHA-256 filename');
+	}
+	const file = spec.slice(('file:' + PROFILE_ARCHIVES + '/').length);
+	const archiveDir = path.join(profileDir, PROFILE_ARCHIVES);
+	const chatArchives = fs.readdirSync(archiveDir).filter(name => name.startsWith(CHAT_SURFACE_ARCHIVE_PREFIX) && name.endsWith('.tgz'));
+	if (chatArchives.length !== 1 || chatArchives[0] !== file) { throw new Error('chat-surface seed must contain exactly one referenced archive: ' + file); }
+	const archive = path.join(archiveDir, file);
+	if (!fs.lstatSync(archive).isFile()) { throw new Error('chat-surface seed archive must be a regular file: ' + file); }
+	const digest = sha256(fs.readFileSync(archive));
+	if (digest !== spec.slice(specPrefix.length, -4)) { throw new Error('chat-surface archive SHA-256 does not match its filename: ' + file); }
+
+	for (const lock of SEED_PATH_FILES.slice(1)) {
+		const lockFile = path.join(profileDir, lock);
+		if (lock.startsWith('node_modules/') && !fs.existsSync(lockFile)) { continue; }
+		const text = fs.readFileSync(lockFile, 'utf8');
+		const refs = text.match(CHAT_SURFACE_LOCK_RE) ?? [];
+		if (refs.length === 0 || refs.some(ref => ref !== spec)) { throw new Error('chat-surface archive reference in ' + lock + ' does not match profile package.json'); }
+	}
+	const payload = chatSurfaceDirectoryPayload(source);
+	assertSamePayload(payload, await chatSurfaceArchivePayload(archive), 'archive payload');
+	const installed = path.join(profileDir, 'node_modules', ...CHAT_SURFACE_SEED_PACKAGE.split('/'));
+	assertSamePayload(payload, chatSurfaceDirectoryPayload(installed), 'installed payload');
+	return { archive, sha256: digest };
 }

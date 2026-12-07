@@ -33,6 +33,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { localize } from '../../../../nls.js';
 import { assertIdleForUpdate, prepareDshHostForUpdate } from '../common/dshUpdatePreparation.js';
 import { DSH_PLUGIN_PATCH_LOCK, runPluginPatchTransaction } from './dshPluginPatchTransaction.js';
+import { managedChatSurfaceMatches, readManagedChatSurface, reconcileManagedChatSurface } from './dshManagedChatSurface.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { basename, delimiter, dirname, join, resolve } from '../../../../base/common/path.js';
 import { DshBridgeMethod, IBridgeHello, IBridgePluginRow, IBridgeReverseRequest, IBridgeWorkspaceContextArgs, IBridgeWorkspaceContextResult } from '../common/dshBridgeProtocol.js';
@@ -839,6 +840,9 @@ export class DshHostSupervisor extends Disposable {
 		const manifest = join(profileDir, 'node_modules', ...pkgName.split('/'), 'package.json');
 		const previousVersion = this._readPkgVersion(manifest);
 		try {
+			if (pkgName === DSH_CHAT_SURFACE_PLUGIN_NAME && await readManagedChatSurface(this._profileSeedDir(profile, dsh))) {
+				return fail('This release manages chat-surface; install the bundled plugin instead');
+			}
 			await this._ensureProfile(node, dsh, profile, env);
 			await this._repairSeededStoreMetadata(profileDir);
 			await this._materializeIfShared(profileDir);
@@ -912,6 +916,19 @@ export class DshHostSupervisor extends Disposable {
 			await this._repairSeededStoreMetadata(profileDir);
 			await this._materializeIfShared(profileDir);
 			this._appendLog(`${label} install: ${name}@${bundledVersion || '?'} (was ${previousVersion ?? 'absent'})`);
+			const managed = name === DSH_CHAT_SURFACE_PLUGIN_NAME ? await readManagedChatSurface(this._profileSeedDir(profile, dsh)) : undefined;
+			if (managed) {
+				if (label !== 'bundled plugin') {
+					return { ...base, ok: false, changed: false, error: 'This release manages chat-surface; install the bundled plugin instead' };
+				}
+				// Avoid mutating the running Host's dependency tree. The normal startup
+				// path owns the cross-process lease and performs the same migration.
+				const current = await managedChatSurfaceMatches(profileDir, managed);
+				if (!current) {
+					this._pluginsStale = true;
+				}
+				return { ...base, bundledVersion: managed.version, ok: current, changed: false, ...(current ? { version: managed.version } : { error: 'Restart the Host to reconcile the bundled chat-surface archive' }) };
+			}
 			const after = await this._ensurePlugin(name, dir, node, dsh, profile, env, label);
 			const problems = await this._repairProfileAfterInstall(dsh, profile, env, label);
 			if (problems.length) {
@@ -960,7 +977,15 @@ export class DshHostSupervisor extends Disposable {
 		const problems: string[] = [];
 		try {
 			if (bundledRoot) {
-				const repaired = await repairBundledPluginFiles(bundledRoot, nmDir, line => this._appendLog(line));
+				const managed = await readManagedChatSurface(this._profileSeedDir(profile, dsh));
+				const repaired = await repairBundledPluginFiles(bundledRoot, nmDir, line => this._appendLog(line), {
+					excludedPlugin: managed ? DSH_CHAT_SURFACE_PLUGIN_NAME : undefined,
+				});
+				if (managed && !await managedChatSurfaceMatches(dirname(nmDir), managed)) {
+					this._pluginsStale = true;
+					problems.push(DSH_CHAT_SURFACE_PLUGIN_NAME);
+					this._appendLog('Managed chat-surface drifted after plugin install; restart to reconcile from the bundled archive');
+				}
 				if (repaired.length) {
 					this._appendLog(`deps-repair（${label} 装后）: 补回 ${repaired.length} 个随包插件自带文件`);
 				}
@@ -1646,10 +1671,17 @@ export class DshHostSupervisor extends Disposable {
 				await this._refreshProfileLockfile(node, dsh, profile, env);
 			}
 			trace.mark('plugin-plan.begin');
+			const pluginProfileDir = this._profileDir(profile, env);
+			const managedChatSurface = await readManagedChatSurface(this._profileSeedDir(profile, dsh));
+			const managedChatSurfaceNeedsInstall = managedChatSurface !== undefined
+				&& !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface);
 			const wants: { name: string; dir: string; label: string; bundled: string; installed?: string; fingerprint?: string }[] = [];
 			let lastPlanProgressAt = 0;
 			for (let i = 0; i < plugins.length; i++) {
 				const [name, dir, label] = plugins[i];
+				if (managedChatSurface && name === DSH_CHAT_SURFACE_PLUGIN_NAME) {
+					continue;
+				}
 				const nowPlan = Date.now();
 				if (i === 0 || i === plugins.length - 1 || nowPlan - lastPlanProgressAt >= 120) {
 					lastPlanProgressAt = nowPlan;
@@ -1660,14 +1692,13 @@ export class DshHostSupervisor extends Disposable {
 					wants.push(want);
 				}
 			}
-			const pluginProfileDir = this._profileDir(profile, env);
 			const installedVersionOf = (name: string) => this._readPkgVersion(join(pluginProfileDir, 'node_modules', ...name.split('/'), 'package.json'));
 			// ★ 2026-10-21：版本错配自检（profile 已装 vs 随包）—— 漏装/不同代要**在日志里点名**。
 			this._auditBundledVersions(plugins, pluginProfileDir);
 			trace.mark('plugin-plan.end');
 			const hadPlannedWants = wants.length > 0;
 			this._appendLog(`plugin plan: checked ${plugins.length}, changed ${wants.length}`);
-			if (wants.length) {
+			if (wants.length || managedChatSurfaceNeedsInstall) {
 				const home = this.effectiveDshHome(options.dshHome);
 				if (normalizeExistingPath(home) !== normalizeExistingPath(this.effectiveDshHome())) {
 					throw new Error('plugin-write-blocked: 自定义 DSH_HOME 的拥有者范围无法确认，请先在该环境更新插件');
@@ -1680,13 +1711,27 @@ export class DshHostSupervisor extends Disposable {
 					const w = wants[i];
 					if (installedVersionOf(w.name) === w.bundled && this._installedEntryMatches(w.dir, join(pluginProfileDir, 'node_modules', ...w.name.split('/')))) { wants.splice(i, 1); }
 				}
-				if (wants.length) {
+				if (wants.length || managedChatSurfaceNeedsInstall) {
 					await trace.measure('plugin-write-quiesce', () => prepareProfilePluginWrites({
 						runDir: this._opts.runDir, profile, selfAppPid: process.pid,
 						lease: pluginWriteLeases!.read(), assertCurrent: () => this._throwIfStale(generation),
 						log: line => this._appendLog(line),
 					}));
 					this._throwIfStale(generation);
+					if (managedChatSurface && managedChatSurfaceNeedsInstall) {
+						this._progress('正在同步随包聊天界面…');
+						await this._materializeIfShared(pluginProfileDir);
+						delete env.VSSAROS_PROFILE_SHARED;
+						delete env.VSSAROS_PROFILE_DIR;
+						const changed = await trace.measure('chat-surface-reconcile', () => reconcileManagedChatSurface(
+							pluginProfileDir, managedChatSurface,
+						));
+						if (changed) {
+							this._pluginsStale = true;
+							this._appendLog(`chat-surface synced from bundled archive: ${managedChatSurface.relativeArchive}`);
+						}
+						this._throwIfStale(generation);
+					}
 					this._progress(`正在刷新 ${wants.length} 个变化插件…`);
 					const changedSources = wants.filter(w => this._canInstallLocally(w.name, w.dir)).map(w => [w.name, w.dir, w.label] as [string, string, string]);
 					const bundledSync = await trace.measure('bundled-source-sync', () => this._syncBundledPluginDirs(changedSources, pluginProfileDir, () => this._throwIfStale(generation)));
@@ -1797,13 +1842,17 @@ export class DshHostSupervisor extends Disposable {
 						await this._ensurePlugin(w.name, w.dir, node, dsh, profile, env, w.label, false);
 					}
 				}
-				const restored = await trace.measure('bundled-source-sync-after-install', () => this._syncBundledPluginDirs(plugins, pluginProfileDir));
+				const restored = await trace.measure('bundled-source-sync-after-install', () => this._syncBundledPluginDirs(
+					managedChatSurface ? plugins.filter(([name]) => name !== DSH_CHAT_SURFACE_PLUGIN_NAME) : plugins, pluginProfileDir));
 				if (restored.changed) {
 					this._pluginsStale = true;
 					this._appendLog(`bundled plugin sync: restored after install: ${restored.synced.join(', ')}; existing Host must not be reused`);
 				}
 				this._auditBundledVersions(plugins, pluginProfileDir);
 				trace.mark('plugin-install.end');
+			}
+			if (managedChatSurface && !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface)) {
+				throw new Error('Managed chat-surface drifted after installing companion plugins');
 			}
 			// 收敛结果：谁最终没到位就记一笔（交给启动失败文案，见 `_startupPluginProblems`）。
 			// 口径与 `_ensurePlugin` 的返回契约一致：装上了 = 随包版本；不等于随包版本就是没装上
@@ -2280,6 +2329,7 @@ export class DshHostSupervisor extends Disposable {
 								bundledRoot,
 								join(pluginProfileDir, 'node_modules'),
 								line => this._appendLog(line),
+								{ excludedPlugin: managedChatSurface ? DSH_CHAT_SURFACE_PLUGIN_NAME : undefined },
 							));
 							if (repairedFiles.length) {
 								this._appendLog(`deps-repair（启动前）: 补回 ${repairedFiles.length} 个随包插件自带文件`);

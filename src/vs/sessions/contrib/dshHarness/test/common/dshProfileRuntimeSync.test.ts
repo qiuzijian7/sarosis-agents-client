@@ -476,4 +476,13 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		assert.match(body, /--dir/, '必须限定 profile 目录');
 		assert.match(body, /_runDshChecked\(/, '复用既有 checked runner');
 	});
+
+	test('以同一份随包归档迁移 chat-surface，锁漂移也不可早退', () => {
+		const src = read(SUPERVISOR);
+		const start = src.indexOf("trace.mark('plugin-plan.begin')");
+		const end = src.indexOf("trace.mark('profile-bundles.begin')", start);
+		assert.ok(start > 0 && end > start);
+		assert.match(src.slice(start, end), /await .*reconcileManagedChatSurface/, '在 Host 启动前对账受管归档');
+		assert.match(src.slice(start, end), /if \(wants.length .*managedChatSurface/, '即使源码版本一致，归档漂移也必须进入 profile 写锁');
+	});
 });

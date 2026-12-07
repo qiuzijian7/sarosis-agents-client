@@ -37,6 +37,7 @@ import { isDevWorkspace } from './dshPluginStaging.js';
 
 export interface IProfileRepairOptions {
 	readonly concurrency?: number;
+	readonly excludedPlugin?: string;
 }
 
 /** Bounded reads retain input order and settle all workers before propagating an error. */
@@ -94,7 +95,7 @@ export async function repairBundledPluginFiles(
 		} catch {
 			return undefined;
 		}
-		if (typeof name !== 'string' || !name) {
+		if (typeof name !== 'string' || !name || name === options?.excludedPlugin) {
 			return undefined;
 		}
 		const destDir = join(installedNmDir, ...name.split('/'));

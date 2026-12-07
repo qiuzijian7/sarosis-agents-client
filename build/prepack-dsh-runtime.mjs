@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { SEED_GENERATOR_REVISION, archiveSeedPlugin, pluginEntryFingerprint, relativizeSeedPaths } from './saros/seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
@@ -445,11 +445,14 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	].filter(p => existsSync(join(p, 'package.json')));
 	const wantPlugins = {};
 	const wantFingerprints = {};
+	let chatSurfaceSource;
 	for (const src of pluginSources) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
 		wantPlugins[pkg.name] = pkg.version;
 		wantFingerprints[pkg.name] = pluginEntryFingerprint(src);
+		if (pkg.name === CHAT_SURFACE_SEED_PACKAGE) { chatSurfaceSource = src; }
 	}
+	if (!chatSurfaceSource) { throw new Error('Missing chat-surface source for profile seed'); }
 	if (existsSync(markerPath)) {
 		const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
 		// ★ 2026-11-30：版本相同但入口 JS 改了也必须重建 —— 否则安装包带着旧种子，
@@ -460,6 +463,11 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			//   而 marker 与清单恰好一致 ⇒ 永不自愈 ⇒ 装机后首启还要 `dsh plugin add`（需 pnpm）✗。
 			//   ⇒ 命中 marker 之后**仍要按磁盘对账**，缺一个/版本不符就重建（而不是"已是最新"）。
 			const gaps = seedPluginGaps(profileDir, wantPlugins);
+			try {
+				await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
+			} catch (error) {
+				gaps.push(String(error?.message ?? error));
+			}
 			if (gaps.length === 0) {
 				// ★ 2026-11-07：marker 命中不代表产物是"干净"的 —— 旧种子里可能还留着上次裁剪
 				//   造成的悬空 junction（gulp 拷贝时 stat ⇒ ENOENT ⇒ 整个打包任务崩）。
@@ -590,8 +598,9 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
 		// 不可变 tgz 避免下一次 pnpm add 重新导入全部 file: 目录；归档留在 profile 内，可搬运。
 		const flat = pkg.name.replace(/^@/, '').replace(/\//g, '-');
-		const archive = join(profileDir, '.vssaros', 'plugins', `${flat}-${pkg.version}.tgz`);
-		await archiveSeedPlugin(src, archive);
+		const archive = pkg.name === CHAT_SURFACE_SEED_PACKAGE
+			? await archiveChatSurfaceSeedPlugin(src, profileDir)
+			: await archiveSeedPlugin(src, join(profileDir, '.vssaros', 'plugins', `${flat}-${pkg.version}.tgz`));
 		dsh(['plugin', '--profile', 'vssaros', 'add', `file:${archive.replace(/\\/g, '/')}`]);
 		const installed = join(profileDir, 'node_modules', ...pkg.name.split('/'), 'package.json');
 		if (!existsSync(installed)) {
@@ -682,6 +691,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		throw new Error(`profile 种子里还有 ${remainingDangling.length} 个悬空链接 ⇒ gulp 的 vinyl-fs stat 会 ENOENT（本次出包必须失败）`);
 	}
 	assertSeedCoversStartupBundles(profileDir, runtimeDir);
+	await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);
 	if (acceptedVersionGates.size) {

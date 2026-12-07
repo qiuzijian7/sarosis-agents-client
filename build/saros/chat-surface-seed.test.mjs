@@ -1,0 +1,231 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import * as seed from './seed-package.mjs';
+import { tryIncrementalSeed } from './incremental-profile-seed.mjs';
+
+const name = '@vssaros/dsh-chat-surface';
+const flat = 'vssaros-dsh-chat-surface';
+const version = '0.2.499';
+const dshVersion = '0.2.3-alpha.4';
+const webApp = '@deepseek-ai/dsh-web-app';
+const sourceDirName = 'vssaros-chat-surface';
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function write(file, data) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+}
+
+function fixture(t) {
+	const root = fs.mkdtempSync(path.join(tmpdir(), 'dsh-chat-surface-seed-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const source = path.join(root, 'dsh-plugins', sourceDirName);
+	const runtimeDir = path.join(root, 'dsh-runtime', dshVersion);
+	const seedDir = path.join(runtimeDir, 'profile-seed');
+	const profile = path.join(seedDir, 'profiles', 'vssaros');
+	const archives = path.join(profile, '.vssaros', 'plugins');
+	const installed = path.join(profile, 'node_modules', '@vssaros', 'dsh-chat-surface');
+	const seedMarker = path.join(seedDir, 'seed.json');
+	write(path.join(source, 'package.json'), { name, version, main: 'lib/index.js' });
+	write(path.join(source, 'lib/index.js'), 'export const value = 1;');
+	write(path.join(source, 'lib/chunk.js'), 'export const chunk = 1;');
+	write(path.join(source, 'assets/options.json'), '{"value":1}');
+	fs.cpSync(source, installed, { recursive: true });
+	write(path.join(source, 'node_modules/dev/index.js'), 'not shipped');
+	for (const modules of [path.join(runtimeDir, 'node_modules'), path.join(profile, 'node_modules')]) {
+		write(path.join(modules, webApp, 'package.json'), { name: webApp, version: dshVersion });
+	}
+	write(seedMarker, { dsh: dshVersion, generatorRevision: seed.SEED_GENERATOR_REVISION, plugins: { [name]: version, [webApp]: dshVersion } });
+	write(path.join(profile, 'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n');
+	const reference = archive => {
+		const spec = 'file:.vssaros/plugins/' + path.basename(archive);
+		write(path.join(profile, 'package.json'), { dependencies: { [name]: spec } });
+		write(path.join(profile, 'pnpm-lock.yaml'), '  ' + name + ':\n    specifier: ' + spec + '\n    version: ' + spec + '\n');
+		return spec;
+	};
+	return { root, source, runtimeDir, seedDir, profile, archives, installed, seedMarker, reference };
+}
+
+async function makeArchive(f, legacy = false) {
+	const oldPath = path.join(f.archives, flat + '-' + version + '.tgz');
+	await seed.archiveSeedPlugin(f.source, oldPath);
+	const archive = legacy ? oldPath : path.join(f.archives, flat + '-' + version + '-' + sha256(fs.readFileSync(oldPath)) + '.tgz');
+	if (!legacy) { fs.renameSync(oldPath, archive); }
+	f.reference(archive);
+	return archive;
+}
+
+test('chat-surface archives under the full SHA-256 filename without changing legacy archive callers', async t => {
+	const f = fixture(t);
+	assert.equal(typeof seed.archiveChatSurfaceSeedPlugin, 'function', 'full seed needs a chat-surface archive publisher');
+	const archive = await seed.archiveChatSurfaceSeedPlugin(f.source, f.profile);
+	const digest = sha256(fs.readFileSync(archive));
+	assert.equal(archive, path.join(f.archives, flat + '-' + version + '-' + digest + '.tgz'));
+	assert.deepEqual(fs.readdirSync(f.archives), [path.basename(archive)]);
+	const other = path.join(f.root, 'other');
+	write(path.join(other, 'package.json'), { name: '@vssaros/demo', version: '1.0.0' });
+	const legacy = path.join(f.archives, 'vssaros-demo-1.0.0.tgz');
+	assert.equal(await seed.archiveSeedPlugin(other, legacy), legacy);
+});
+
+test('chat-surface seed validates the actual packed payload and installed content against the repo', async t => {
+	const f = fixture(t);
+	const archive = await makeArchive(f);
+	assert.equal(typeof seed.validateChatSurfaceSeed, 'function', 'build and release need to verify the actual archive');
+	assert.deepEqual(await seed.validateChatSurfaceSeed(f.profile, f.source), { archive, sha256: sha256(fs.readFileSync(archive)) });
+	write(path.join(f.source, 'node_modules/dev/index.js'), 'still not shipped');
+	await seed.validateChatSurfaceSeed(f.profile, f.source);
+	write(path.join(f.source, 'assets/options.json'), '{"value":2}');
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /archive payload.*assets\/options\.json/i);
+	write(path.join(f.source, 'assets/options.json'), '{"value":1}');
+	write(path.join(f.installed, 'lib/chunk.js'), 'wrong installed chunk');
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /installed payload.*lib\/chunk\.js/i);
+});
+
+test('chat-surface seed rejects nonportable references, duplicate archives, stale locks and a digest mismatch', async t => {
+	const f = fixture(t);
+	const archive = await makeArchive(f);
+	assert.equal(typeof seed.validateChatSurfaceSeed, 'function');
+	const legacy = path.join(f.archives, flat + '-' + version + '.tgz');
+	fs.copyFileSync(archive, legacy);
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /exactly one/i);
+	fs.rmSync(legacy);
+	write(path.join(f.profile, 'package.json'), { dependencies: { [name]: 'file:' + archive.replaceAll('\\', '/') } });
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /relative|portable/i);
+	f.reference(archive);
+	write(path.join(f.profile, 'pnpm-lock.yaml'), 'old ref: file:.vssaros/plugins/' + path.basename(legacy));
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /lock/i);
+	f.reference(archive);
+	fs.appendFileSync(archive, 'tampered');
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /SHA-256/i);
+});
+
+test('only chat-surface lockfile aliases that resolve to its archive are normalized', async t => {
+	const f = fixture(t);
+	const archive = await makeArchive(f);
+	const spec = f.reference(archive);
+	const realProfile = fs.realpathSync(f.profile);
+	const alias = path.join(f.root, 'profile with spaces');
+	fs.symlinkSync(realProfile, alias, 'junction');
+	const alternateSpec = 'file:' + path.relative(realProfile, path.join(alias, path.relative(f.profile, archive))).split(path.sep).join('/');
+	const otherSpec = 'file:' + path.relative(realProfile, path.join(f.root, 'other/vssaros-other-1.0.0.tgz')).split(path.sep).join('/');
+	for (const lock of seed.SEED_PATH_FILES.slice(1)) {
+		write(path.join(f.profile, lock), "  '" + name + "@" + alternateSpec + "':\n    resolution: {tarball: " + alternateSpec + "}\n  other: " + otherSpec + "\n");
+	}
+	seed.relativizeSeedPaths(f.profile);
+	for (const lock of seed.SEED_PATH_FILES.slice(1)) {
+		const text = fs.readFileSync(path.join(f.profile, lock), 'utf8');
+		assert.ok(text.includes(spec) && !text.includes(alternateSpec));
+		assert.ok(text.includes(otherSpec));
+	}
+	await seed.validateChatSurfaceSeed(f.profile, f.source);
+});
+
+test('incremental seed falls back before installing if a same-version payload is stale', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	const options = { root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion };
+	const oldMarker = fs.readFileSync(f.seedMarker, 'utf8');
+	assert.deepEqual(await tryIncrementalSeed(options), { ok: true, changed: [] });
+	write(path.join(f.source, 'assets/options.json'), '{"value":2}');
+	const result = await tryIncrementalSeed(options);
+	assert.equal(result.ok, false, 'same plugin version must not let stale archive contents pass as unchanged');
+	assert.match(result.reason, /chat-surface/);
+	assert.equal(fs.readFileSync(f.seedMarker, 'utf8'), oldMarker);
+});
+
+test('incremental seed refuses a revision 5 marker before reusing its legacy archive', async t => {
+	const f = fixture(t);
+	await makeArchive(f, true);
+	write(f.seedMarker, { dsh: dshVersion, generatorRevision: 5, plugins: { [name]: version, [webApp]: dshVersion } });
+	const result = await tryIncrementalSeed({ root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion });
+	assert.equal(result.ok, false);
+	assert.match(result.reason, /marker/);
+});
+
+function runReleaseGuard(f, args) {
+	const scripts = path.join(f.root, 'build/saros');
+	fs.mkdirSync(scripts, { recursive: true });
+	for (const script of ['check-dsh-release.mjs', 'prune-list.mjs', 'seed-package.mjs', 'strip-before-pack.mjs']) {
+		fs.copyFileSync(new URL(script, import.meta.url), path.join(scripts, script));
+	}
+	const require = createRequire(import.meta.url);
+	const tar = path.dirname(require.resolve('tar/package.json'));
+	const fixtureTar = path.join(f.root, 'node_modules', 'tar');
+	write(path.join(f.root, 'dsh-plugins', 'dsh-compat.json'), { bundled: dshVersion, versions: [{ version: dshVersion }] });
+	write(path.join(f.root, 'package.json'), { packageManager: 'pnpm@11.28.5', devDependencies: { pnpm: '11.28.5' } });
+	write(path.join(f.root, 'node_modules/pnpm/package.json'), { version: '11.28.5' });
+	if (!fs.existsSync(fixtureTar)) { fs.symlinkSync(tar, fixtureTar, 'junction'); }
+	write(path.join(f.runtimeDir, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '');
+	const proc = spawnSync(process.execPath, [path.join(scripts, 'check-dsh-release.mjs'), ...args], { encoding: 'utf8' });
+	assert.ifError(proc.error);
+	return proc;
+}
+
+test('release guard rejects a legacy archive and accepts the current seed including its payload', async t => {
+	const f = fixture(t);
+	const old = await makeArchive(f, true);
+	const red = runReleaseGuard(f, ['--require-runtime']);
+	assert.equal(red.status, 1, red.stdout + red.stderr);
+	assert.match(red.stderr, /chat-surface/);
+	fs.rmSync(old);
+	await makeArchive(f);
+	const green = runReleaseGuard(f, ['--require-runtime']);
+	assert.equal(green.status, 0, green.stdout + green.stderr);
+});
+
+test('artifacts-only release guard skips git versions but still rejects a bogus archive', async t => {
+	const f = fixture(t);
+	const archive = await makeArchive(f);
+	const git = args => {
+		const result = spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+		assert.equal(result.status, 0, result.stdout + result.stderr);
+	};
+	const other = path.join(f.root, 'dsh-plugins/vssaros-other');
+	write(path.join(other, 'package.json'), { name: '@vssaros/other', version: '1.0.0', main: 'lib/index.js' });
+	write(path.join(other, 'lib/index.js'), 'export {};');
+	write(path.join(other, 'lib/chunk.js'), 'export const value = 1;');
+	git(['init', '-q']);
+	git(['add', 'dsh-plugins']);
+	git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'fixture']);
+	write(path.join(other, 'lib/chunk.js'), 'export const value = 2;');
+	const normal = runReleaseGuard(f, ['--require-runtime']);
+	assert.equal(normal.status, 1, normal.stdout + normal.stderr);
+	assert.match(normal.stderr, /@vssaros\/other/);
+	const artifacts = runReleaseGuard(f, ['--require-runtime', '--artifacts-only']);
+	assert.equal(artifacts.status, 0, artifacts.stdout + artifacts.stderr);
+	fs.appendFileSync(archive, 'tampered');
+	const corrupt = runReleaseGuard(f, ['--require-runtime', '--artifacts-only']);
+	assert.equal(corrupt.status, 1, corrupt.stdout + corrupt.stderr);
+	assert.match(corrupt.stderr, /chat-surface.*SHA-256/);
+});
+
+test('release guard rejects missing chat-surface archive in the staged app even when the local seed is valid', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	const dist = path.join(f.root, 'dist');
+	fs.cpSync(path.join(f.root, 'dsh-plugins'), path.join(dist, 'dsh-plugins'), { recursive: true });
+	const distRuntime = path.join(dist, 'dsh-runtime', dshVersion);
+	fs.cpSync(f.runtimeDir, distRuntime, { recursive: true });
+	write(path.join(distRuntime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '');
+	write(path.join(dist, 'tools/pnpm/package.json'), { version: '11.28.5' });
+	write(path.join(dist, 'tools/pnpm/bin/pnpm.mjs'), '');
+	write(path.join(dist, 'tools/pnpm/dist/pnpm.mjs'), Buffer.alloc(1024 * 1024));
+	write(path.join(dist, 'node_modules/@vscode/deviceid/dist/index.js'), '');
+	const green = runReleaseGuard(f, ['--dist=' + dist]);
+	assert.equal(green.status, 0, green.stdout + green.stderr);
+	fs.rmSync(path.join(distRuntime, path.relative(f.runtimeDir, f.archives)), { recursive: true });
+	const red = runReleaseGuard(f, ['--dist=' + dist]);
+	assert.equal(red.status, 1, red.stdout + red.stderr);
+	assert.match(red.stderr, /chat-surface/);
+});

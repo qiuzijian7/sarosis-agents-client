@@ -627,9 +627,7 @@ test('CI only publishes standard/user and archives JSON reports', () => {
 
 test('prepack pins compatible official tools, disables optional peer auto-install, and keeps final config portable', () => {
 	const source = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
-	const seed = fs.readFileSync(path.join(ROOT, 'build/saros/seed-package.mjs'), 'utf8');
-	assert.equal(SEED_GENERATOR_REVISION, 5);
-	assert.match(seed, /SEED_GENERATOR_REVISION = 5/);
+	assert.equal(SEED_GENERATOR_REVISION, 7);
 	assert.match(source, /pnpm_config_package_import_method: 'copy'/);
 	assert.match(source, /pnpm_config_node_linker: 'hoisted'/);
 	assert.match(source, /pnpm_config_auto_install_peers: 'false'/);
@@ -780,7 +778,7 @@ test('seed archives preserve complete plugin payload and are immutable pnpm inpu
 	assert.ok(names.every(name => !name.split('/').includes('node_modules')));
 	await assert.rejects(archiveSeedPlugin(source, archive), /already exists/);
 	const prepack = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
-	assert.match(prepack, /await archiveSeedPlugin\(src, archive\)/);
+	assert.match(prepack, /await archiveSeedPlugin\(src, join\(profileDir, '\.vssaros', 'plugins',/);
 	assert.match(prepack, /marker.generatorRevision === SEED_GENERATOR_REVISION/);
 	assert.match(prepack, /generatorRevision: SEED_GENERATOR_REVISION/);
 });
