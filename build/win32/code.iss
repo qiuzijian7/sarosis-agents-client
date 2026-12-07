@@ -1692,7 +1692,7 @@ begin
 
   if IsNotBackgroundUpdate() and not StopTunnelOtherProcesses() then
      Result := '{#NameShort} is still running a tunnel process. Please stop the tunnel before installing.'
-  else if IsNotBackgroundUpdate() and not WaitForUpdateNativeResources() then
+  else if IsNotBackgroundUpdate() and not WaitForUpdateNativeResources(False) then
     Result := '{#NameShort} native modules are still loaded or could not be checked. Close application processes before retrying.'
   else
   	Result := '';
@@ -2127,8 +2127,10 @@ begin
     exit;
   end;
   StopTunnelServiceIfNeeded();
-  if not WaitForUpdateArchiveUnlock() or not WaitForUpdateNativeResources() then begin
+  if not WaitForUpdateArchiveUnlock() or not WaitForUpdateNativeResources(True) then begin
     Log('Application files are still in use, could not be checked, or update was cancelled.');
+    // No live application files have been replaced. Reopen after setup rolls back.
+    ReopenAfterStagedPreflightFailure := True;
     CancelStagedInstall();
     exit;
   end;
@@ -2231,7 +2233,7 @@ begin
         StopTunnelServiceIfNeeded();
         if not WaitForUpdateArchiveUnlock() then
           RaiseException('Application files are still in use or update was cancelled. Close the application before retrying.');
-        if not WaitForUpdateNativeResources() then
+        if not WaitForUpdateNativeResources(False) then
           RaiseException('Application native modules are still loaded or their state could not be checked. Close the application processes and retry. Replacement was not started.');
         Log('Invoking inno_updater for background update');
         if not Exec(ExpandConstant('{app}\{#VersionedResourcesFolder}\tools\inno_updater.exe'), ExpandConstant('"{app}\{#ExeBasename}.exe" ' + BoolToStr(LockFileExists()) + ' "{cm:UpdatingVisualStudioCode}"' {#ifdef ProxyExeBasename} + ' "{#ProxyExeBasename}.exe"' {#endif}), '', SW_SHOW, ewWaitUntilTerminated, UpdateResultCode) then

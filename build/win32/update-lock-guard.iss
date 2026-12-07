@@ -32,6 +32,7 @@ var
   UpdateOwnerHandle: THandle;
   UpdateOwnerCaptureFailed: Boolean;
   UpdateReplacementFailed: Boolean;
+  ReopenAfterStagedPreflightFailure: Boolean;
 
 function CaptureUpdateOwner(): Boolean;
 var
@@ -234,7 +235,7 @@ begin
   Log('Archive remains locked; original installation has not been replaced.');
 end;
 
-function WaitForUpdateNativeResources(): Boolean;
+function WaitForUpdateNativeResources(ReleaseBundledCua: Boolean): Boolean;
 var
   ScriptPath: String;
   LogPath: String;
@@ -256,6 +257,8 @@ begin
       Params := Params + ' -CancelPath ' + AddQuotes(ExpandConstant('{param:cancel|}'));
     if ExpandConstant('{param:sessionend|}') <> '' then
       Params := Params + ' -SessionEndPath ' + AddQuotes(ExpandConstant('{param:sessionend|}'));
+    if ReleaseBundledCua then
+      Params := Params + ' -ReleaseBundledCua';
     Log('Checking loaded native modules before deleting application resources.');
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
       Log('Native module preflight failed to start: ' + IntToStr(ResultCode));
@@ -273,10 +276,18 @@ begin
 end;
 
 procedure DeinitializeSetup();
+var
+  ResultCode: Integer;
 begin
   DropStagedCommitMutex();
   if UpdateOwnerHandle <> 0 then begin
     UpdateCloseHandle(UpdateOwnerHandle);
     UpdateOwnerHandle := 0;
+  end;
+  // Inno calls this after rolling back the staged files. The startup gate is now released.
+  if ReopenAfterStagedPreflightFailure and not UpdateCancelled() then begin
+    Log('Reopening the existing application after staged preflight failure.');
+    if not Exec(ExpandConstant('{app}\{#ExeBasename}.exe'), '--update-relaunch', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      Log('Unable to reopen the existing application: ' + IntToStr(ResultCode));
   end;
 end;

@@ -1,11 +1,12 @@
 # Copyright (c) Saros. All rights reserved.
-# Read-only native module preflight. Never terminates processes or changes app files.
+# Read-only by default. A committed staged update may release its bundled Windows CUA helper.
 param(
 	[Parameter(Mandatory = $true)][string]$InstallationPath,
 	[string]$CancelPath,
 	[string]$SessionEndPath,
 	[string]$LogPath,
-	[ValidateRange(0, 120)][int]$WaitSeconds = 30
+	[ValidateRange(0, 120)][int]$WaitSeconds = 30,
+	[switch]$ReleaseBundledCua
 )
 $ErrorActionPreference = 'Stop'
 
@@ -40,6 +41,8 @@ function Initialize-VsSarosRestartManager {
 	Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
 namespace VsSarosUpdate {
  public static class RestartManager {
   [StructLayout(LayoutKind.Sequential)] public struct UniqueProcess {
@@ -57,6 +60,28 @@ namespace VsSarosUpdate {
   [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint files, string[] names, uint apps, UniqueProcess[] processes, uint services, string[] serviceNames);
   [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] ProcessInfo[] affected, ref uint reasons);
   [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder image, ref int length);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetLongPathName(string path, StringBuilder image, int length);
+  public static string GetLongPath(string path) {
+   var image = new StringBuilder(32768);
+   uint length = GetLongPathName(path, image, image.Capacity);
+   return length > 0 && length < image.Capacity ? image.ToString() : null;
+  }
+  public static string GetSameUserImage(IntPtr process) {
+   IntPtr token;
+   if (!OpenProcessToken(process, 8, out token)) return null;
+   try {
+    using (var owner = new WindowsIdentity(token))
+    using (var caller = WindowsIdentity.GetCurrent()) {
+     if (!owner.User.Equals(caller.User)) return null;
+    }
+    var image = new StringBuilder(32768);
+    int length = image.Capacity;
+    return QueryFullProcessImageName(process, 0, image, ref length) ? GetLongPath(image.ToString()) : null;
+   } finally { CloseHandle(token); }
+  }
   public static ProcessInfo[] GetOwners(string[] files) {
    if (files.Length == 0) return new ProcessInfo[0];
    uint session;
@@ -98,8 +123,50 @@ function Test-VsSarosUpdateCancelled {
 	return ($Cancel -and (Test-Path -LiteralPath $Cancel)) -or ($SessionEnd -and (Test-Path -LiteralPath $SessionEnd))
 }
 
+function Release-VsSarosBundledCua {
+	param([object[]]$Owners, [string]$Root, [string]$Cancel, [string]$SessionEnd)
+	$installation = [VsSarosUpdate.RestartManager]::GetLongPath([IO.Path]::GetFullPath($Root).TrimEnd('\'))
+	if (-not $installation) { return $false }
+	$runtime = Join-Path $installation 'resources\app\dsh-runtime'
+	$pattern = '^' + [regex]::Escape($runtime) + '\\[^\\]+\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-(x64|arm64)\\dsh-cua-windows\.exe$'
+	$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+	$processes = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+	try {
+		foreach ($owner in $Owners) {
+			try {
+				$process = [Diagnostics.Process]::GetProcessById($owner.Process.ProcessId)
+			} catch [ArgumentException] {
+				continue # The observed owner exited.
+			}
+			$processes.Add($process)
+			if ($process.HasExited) { continue }
+			# Retain the process handle and check Restart Manager's creation time to reject PID reuse.
+			$image = [VsSarosUpdate.RestartManager]::GetSameUserImage($process.Handle)
+			$startTime = ([long]$owner.Process.StartTime.dwHighDateTime -shl 32) -bor ([long]$owner.Process.StartTime.dwLowDateTime -band 4294967295L)
+			if ($process.HasExited) { continue }
+			if ($process.StartTime.ToFileTimeUtc() -ne $startTime -or $process.SessionId -ne $session -or $image -notmatch $pattern) {
+				Write-VsSarosUpdateLockLog ('Resource owner is not a verified bundled Windows CUA helper: pid=' + $process.Id)
+				return $false
+			}
+		}
+		# The shared CUA server can outlive the stopped Host. Only release it when
+		# every remaining owner has been verified as this installation's helper.
+		foreach ($process in $processes) {
+			if (Test-VsSarosUpdateCancelled -Cancel $Cancel -SessionEnd $SessionEnd) { return $false }
+			if (-not $process.HasExited) {
+				Write-VsSarosUpdateLockLog ('Releasing bundled Windows CUA helper: pid=' + $process.Id)
+				$process.Kill()
+				if (-not $process.WaitForExit(5000)) { return $false }
+			}
+		}
+		return $true
+	} finally {
+		foreach ($process in $processes) { $process.Dispose() }
+	}
+}
+
 function Wait-VsSarosUpdateResources {
-	param([string[]]$Files, [int]$Seconds, [string]$Cancel, [string]$SessionEnd)
+	param([string[]]$Files, [int]$Seconds, [string]$Cancel, [string]$SessionEnd, [string]$CuaInstallation)
 	$deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
 	do {
 		if (Test-VsSarosUpdateCancelled -Cancel $Cancel -SessionEnd $SessionEnd) { throw 'Update cancelled before resource replacement.' }
@@ -112,7 +179,13 @@ function Wait-VsSarosUpdateResources {
 		foreach ($owner in $owners) {
 			Write-VsSarosUpdateLockLog ('Native resource still loaded: pid=' + $owner.Process.ProcessId + ' app=' + $owner.AppName + ' status=' + $owner.Status)
 		}
-		if ([DateTime]::UtcNow -ge $deadline) { throw 'Application native modules are still loaded. Close the listed processes, then retry; replacement was not started.' }
+		if ([DateTime]::UtcNow -ge $deadline) {
+			if ($CuaInstallation -and (Release-VsSarosBundledCua -Owners $owners -Root $CuaInstallation -Cancel $Cancel -SessionEnd $SessionEnd)) {
+				$CuaInstallation = '' # Recheck all files once after releasing the verified helper.
+				continue
+			}
+			throw 'Application native modules are still loaded. Close the listed processes, then retry; replacement was not started.'
+		}
 		Start-Sleep -Milliseconds 500
 	} while ($true)
 }
@@ -120,7 +193,8 @@ function Wait-VsSarosUpdateResources {
 try {
 	$resources = @(Get-VsSarosUpdateResources -Root $InstallationPath)
 	Initialize-VsSarosRestartManager
-	Wait-VsSarosUpdateResources -Files $resources -Seconds $WaitSeconds -Cancel $CancelPath -SessionEnd $SessionEndPath
+	$cuaInstallation = if ($ReleaseBundledCua) { $InstallationPath }
+	Wait-VsSarosUpdateResources -Files $resources -Seconds $WaitSeconds -Cancel $CancelPath -SessionEnd $SessionEndPath -CuaInstallation $cuaInstallation
 	exit 0
 } catch {
 	Write-VsSarosUpdateLockLog ('Native resource preflight refused replacement: ' + $_.Exception.Message)

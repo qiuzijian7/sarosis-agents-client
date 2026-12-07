@@ -120,11 +120,15 @@ test('actual installer process failures are reported and late old-process events
 	assert.match(invoke('error', 'updating', [new Error('cannot start')]).state.error, /cannot start/);
 });
 
-test('native module preflight precedes deletion and never terminates owners', () => {
+test('native module preflight precedes deletion and opts into helper release only after staged commit', () => {
 	const part = installer.slice(installer.indexOf('UpdateReplacementFailed := True;'));
-	assert.ok(part.indexOf('WaitForUpdateNativeResources()') < part.indexOf("Log('Invoking inno_updater for background update')"));
-	assert.match(installer, /else if IsNotBackgroundUpdate\(\) and not WaitForUpdateNativeResources\(\) then/);
+	assert.ok(part.indexOf('WaitForUpdateNativeResources(False)') < part.indexOf("Log('Invoking inno_updater for background update')"));
+	assert.match(installer, /else if IsNotBackgroundUpdate\(\) and not WaitForUpdateNativeResources\(False\) then/);
+	const finish = issRoutine(installer, 'procedure FinishStaging');
+	assert.ok(finish.indexOf('WaitForStagedUpdateCommit()') < finish.indexOf('WaitForUpdateNativeResources(True)'));
+	assert.ok(finish.indexOf("CheckForMutexes('{#AppMutex}')") < finish.indexOf('WaitForUpdateNativeResources(True)'));
 	assert.match(guard, /LoadStringFromFile\(LogPath, LogContents\)/);
+	assert.match(guard, /if ReleaseBundledCua then\s*Params := Params \+ ' -ReleaseBundledCua';/);
 	const script = read('build/saros/check-vssaros-update-locks.ps1');
 	assert.ok(!/RmShutdown|TerminateProcess|Stop-Process|taskkill|Remove-Item/.test(script));
 });
@@ -214,7 +218,7 @@ try { Wait-VsSarosUpdateResources -Files $files -Seconds 0 -Cancel $cancel; thro
 if ((Get-Content -LiteralPath $files[0]) -ne 'unchanged') { throw 'Resource modified' }
 } ` + psQuote(temp);
 		const result = runPowerShell(code);
-		assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
+		assert.equal(result.status, 0, result.stdout + result.stderr || result.error?.message);
 	} finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
@@ -239,7 +243,7 @@ try {
 if ($LASTEXITCODE -ne 0) { throw 'Unloaded module should allow replacement' }
 `;
 		const result = runPowerShell(code);
-		assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
+		assert.equal(result.status, 0, result.stdout + result.stderr || result.error?.message);
 	} finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
@@ -310,7 +314,7 @@ test('actual package compiler emits the staged PE file description only for flat
 
 // Runtime cases are explicit opt-in: they run a synthetic user install/uninstall
 // under an isolated path/AppId, never a VsSaros install or a real app process.
-test('isolated setup stages without changing the live install and only commits after owner exit', { skip: process.platform !== 'win32' || process.env.VSSAROS_TEST_STAGED_INSTALLER !== '1', timeout: 80000 }, async () => {
+test('isolated setup applies a committed update or reopens the old app if a file is still locked', { skip: process.platform !== 'win32' || process.env.VSSAROS_TEST_STAGED_INSTALLER !== '1', timeout: 80000 }, async () => {
 	const workspace = fs.mkdtempSync(path.join(process.env.TEMP, 'saros-fixture-'));
 	const children = new Set();
 	const app = path.join(workspace, 'live');
@@ -355,13 +359,14 @@ test('isolated setup stages without changing the live install and only commits a
 		'[Registry]', '#define EnvironmentRootKey "HKCU"', '#define EnvironmentKey "Environment"',
 		'Root: HKCU; Subkey: "Software\\{#RegValueName}"; ValueType: string; ValueName: "Version"; ValueData: "{#Version}"; Flags: uninsdeletekey', '[Code]',
 	].join('\n')).replace('AfterInstall: DisableAppDirInheritance; ', '')
+		.replace(/^DefaultDirName=.*$/m, 'DefaultDirName={tmp}\\' + tag)
 		// Avoid Windows broadcasts to unrelated windows in the user's session.
 		.replace('ChangesEnvironment=true', 'ChangesEnvironment=false')
 		.replace('ChangesAssociations=true', 'ChangesAssociations=false');
 	try {
 		fs.mkdirSync(source);
 		// A harmless executable whose only two effects are explicit fixture files.
-		const cs = 'using System; using System.IO; using System.Threading; public static class Fixture { public static int Main(string[] args) { if (args.Length == 2) { File.WriteAllText(args[0], "alive"); while (!File.Exists(args[1])) { Thread.Sleep(25); } return 0; } File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fixture-launched.txt"), "launched"); return 0; } }';
+		const cs = 'using System; using System.IO; using System.Threading; public static class Fixture { public static int Main(string[] args) { if (args.Length == 2) { File.WriteAllText(args[0], "alive"); while (!File.Exists(args[1])) { Thread.Sleep(25); } return 0; } var root = AppDomain.CurrentDomain.BaseDirectory; File.WriteAllText(Path.Combine(root, "fixture-launched.txt"), File.ReadAllText(Path.Combine(root, "resources/app/version.txt"))); return 0; } }';
 		const csc = runPowerShell('Add-Type -TypeDefinition ' + psQuote(cs) + ' -OutputAssembly ' + psQuote(path.join(source, exeName)) + ' -OutputType ConsoleApplication');
 		assert.equal(csc.status, 0, csc.stderr || csc.stdout || csc.error?.message);
 		const fixture = (name, value) => {
@@ -375,8 +380,15 @@ test('isolated setup stages without changing the live install and only commits a
 		fixture('resources/app/version.txt', 'old');
 		fixture('tools/inno_updater.exe', fs.readFileSync(path.join(ROOT, 'build/win32/inno_updater.exe')));
 		fixture('tools/vcruntime140.dll', fs.readFileSync(path.join(ROOT, 'build/win32/vcruntime140.dll')));
+		const helperPath = 'resources/app/dsh-runtime/fixture/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe';
+		const otherHelperPath = 'resources/app/other/dsh-cua-windows.exe';
+		const fixtureImage = fs.readFileSync(path.join(source, exeName));
+		fixture(helperPath, fixtureImage);
+		fixture(otherHelperPath, fixtureImage);
+		const guardPath = path.join(workspace, 'update-lock-guard.iss');
+		fs.writeFileSync(guardPath, guard.replace(" + ' -LogPath ' + AddQuotes(LogPath);", " + ' -LogPath ' + AddQuotes(LogPath) + ' -WaitSeconds 0';"));
 		const scriptPath = path.join(workspace, 'fixture.iss');
-		fs.writeFileSync(scriptPath, appxAndRegistryFree.replace('#include "update-lock-guard.iss"', '#include "' + path.join(ROOT, 'build/win32/update-lock-guard.iss') + '"')
+		fs.writeFileSync(scriptPath, appxAndRegistryFree.replace('#include "update-lock-guard.iss"', '#include "' + guardPath + '"')
 			// No production stop script can run in this fixture, even on a regression.
 			.replace(/function StopVsSarosRuntimeProcesses\(\): Boolean;[\s\S]*?\nend;/, 'function StopVsSarosRuntimeProcesses(): Boolean; begin Result := True; end;')
 			.replace(/function StopTunnelOtherProcesses\(\): Boolean;[\s\S]*?\nend;/, 'function StopTunnelOtherProcesses(): Boolean; begin Result := True; end;')
@@ -449,6 +461,31 @@ test('isolated setup stages without changing the live install and only commits a
 		assert.equal(fs.readFileSync(stamp, 'utf8'), 'old');
 		assert.ok(!fs.existsSync(launchMarker));
 		expectedRegistryVersion('1.0.0');
+		async function lockAppResource(relativePath, name) {
+			const alive = artifact(name, 'alive');
+			const stop = artifact(name, 'stop');
+			const child = launch(path.join(app, relativePath), [alive, stop]);
+			await waitFor(() => fs.existsSync(alive), 5000, 'locking fixture did not start');
+			return { child, stop };
+		}
+		const helper = await lockAppResource(helperPath, 'helper');
+		const unrelated = await lockAppResource(otherHelperPath, 'unrelated');
+		const blocked = await stage('blocked');
+		fs.writeFileSync(artifact('blocked', 'restart'), 'restart');
+		await waitFor(() => fs.existsSync(artifact('blocked', 'armed')), 5000, 'installer did not arm blocked restart');
+		fs.writeFileSync(artifact('blocked', 'commit'), 'commit');
+		fs.writeFileSync(blocked.stop, 'exit');
+		assert.equal((await finished(blocked.owner)).code, 0);
+		assert.notEqual((await finished(blocked.setup, 25000)).code, 0, failDetails());
+		await waitFor(() => fs.existsSync(launchMarker), 5000, 'old app was not relaunched after preflight failure');
+		assert.equal(fs.readFileSync(launchMarker, 'utf8'), 'old');
+		assert.equal(helper.child.exitCode, null, 'bundled helper must remain running when other owners block replacement');
+		assert.equal(unrelated.child.exitCode, null, 'same-name executable outside the bundled helper path must remain running');
+		expectedRegistryVersion('1.0.0');
+		assert.ok(!fs.existsSync(path.join(app, '_')));
+		fs.unlinkSync(launchMarker);
+		fs.writeFileSync(unrelated.stop, 'exit');
+		assert.equal((await finished(unrelated.child)).code, 0);
 		const commit = await stage('commit');
 		fs.writeFileSync(artifact('commit', 'restart'), 'restart', { flag: 'wx' });
 		await waitFor(() => fs.existsSync(artifact('commit', 'armed')), 5000, 'installer did not arm restart');
@@ -460,17 +497,20 @@ test('isolated setup stages without changing the live install and only commits a
 		fs.writeFileSync(artifact('commit', 'commit'), 'commit', { flag: 'wx' });
 		await delay(1100);
 		assert.equal(commit.setup.exitCode, null, failDetails());
+		assert.equal(helper.child.exitCode, null, 'the installer must leave the helper running until the original app exits');
 		assert.equal(fs.readFileSync(stamp, 'utf8'), 'old');
 		assert.equal(fs.readFileSync(toolPath, 'utf8'), 'old tool');
 		assert.ok(!fs.existsSync(launchMarker));
 		fs.writeFileSync(commit.stop, 'exit');
 		assert.equal((await finished(commit.owner)).code, 0);
 		assert.equal((await finished(commit.setup, 25000)).code, 0, failDetails());
+		await finished(helper.child, 5000);
 		expectedRegistryVersion('2.0.0');
 		assert.equal(fs.readFileSync(stamp, 'utf8'), 'new');
 		assert.equal(fs.readFileSync(toolPath, 'utf8'), 'new tool');
 		assert.ok(!fs.existsSync(path.join(app, '_')));
 		await waitFor(() => fs.existsSync(launchMarker), 5000, 'updated app was not relaunched');
+		assert.equal(fs.readFileSync(launchMarker, 'utf8'), 'new');
 	} finally {
 		const outstanding = [...children];
 		for (const child of outstanding) {
