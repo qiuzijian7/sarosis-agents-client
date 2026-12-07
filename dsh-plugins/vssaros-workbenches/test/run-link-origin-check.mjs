@@ -82,7 +82,7 @@ if (pickSrc) {
 
 // ④ 源码级：/link 里不许再把 dsh.internal 当 origin
 const linkStart = src.indexOf('path: `${PREFIX}/link`');
-const linkSeg = linkStart >= 0 ? src.slice(linkStart, linkStart + 1600) : '';
+const linkSeg = linkStart >= 0 ? src.slice(linkStart, src.indexOf('path: `${PREFIX}/state/write`', linkStart)) : '';
 ck('/link 调用了 pickOrigin（客户端 origin 优先）', /pickOrigin\(claimed, hostHeader, port\)/.test(linkSeg));
 ck('/link 读取客户端上报的 origin 参数', /searchParams\.get\('origin'\)/.test(linkSeg));
 ck('/link 的 500 会透出真实原因', /hasWebServer:/.test(linkSeg) && /error: String/.test(linkSeg));

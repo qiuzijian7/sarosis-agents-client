@@ -15,7 +15,7 @@
 // ① 会话 id 白名单 `^session-[A-Za-z0-9][A-Za-z0-9_-]{6,}$` ⇒ 从根上排除 `..` / 绝对路径 / 盘符；
 // ② 每个待删路径都 `resolve` 后校验**确实在以 DSH_HOME 下 sessions 目录为前缀**（防符号链接绕出）；
 // ③ 只删"名字等于会话 id 的那一层目录"，**从不递归删父目录**、从不按通配删；
-// ④ 请求必须过 `connection.requestRejection(req)`（与其它页面路由同一条围栏）；
+// ④ 路由只接受宿主鉴权通过的请求，新版由 WebServer 提供已认证的 owner Peer；
 // ⑤ body 上限 4KB（这里只需要一个 id）。
 //
 // ⚠ `webServer` / `connection` **不许**写进静态 inject：它们只在 web 模板里存在，
@@ -317,12 +317,14 @@ export function apply(ctx, config) {
 	// Keep unrelated routes available even if the optional workspace registry is missing.
 	ctx.inject(['webServer', 'connection'], page => page.effect(() => {
 		const projects = createProjectWorkspaces(dshHomeOf(config), () => workspaceRegistry);
-		const handler = async (req, res) => {
+		const handler = async (req, res, peer) => {
 			const json = (status, body) => {
 				res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
 				res.end(JSON.stringify(body));
 			};
-			const rejected = page.connection.requestRejection(req);
+			const rejected = typeof page.connection.requestRejection === 'function'
+				? page.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));
@@ -434,7 +436,7 @@ export function apply(ctx, config) {
 				json(status, { ok: false, error: String((e && e.message) || e) });
 			}
 		};
-		const unregister = page.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler });
+		const unregister = page.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler });
 		return () => { projects.dispose(); unregister(); };
 	}), 'vssaros-chat-surface: authenticated routes');
 }

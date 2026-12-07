@@ -194,7 +194,7 @@ check('身份记录推迟到 setImmediate 再写（agent/created 可能在别的
 	/setImmediate\(\(\) => \{[\s\S]{0,240}?void writeBotIdentity\(/.test(binding));
 check('身份投影注册 ≥2 处（preset 作用域 + 顶层）', (idx.match(/register\(botIdentityProjection\(\)\)/g) || []).length >= 2);
 const wsrc = strip(read('vssaros-agents/lib/botIdentityWriter.js'));
-check('appendPluginRecord 以 Host 入口 process.argv[1] 为锚解析', /createRequire\(anchor\)\.resolve\('@deepseek-ai\/dsh-session'\)/.test(wsrc) && /process\.argv\[1\]/.test(wsrc));
+check('appendPluginRecord 以 Host 入口 process.argv[1] 为锚解析', /createRequire\(anchor\)\.resolve\(name\)/.test(wsrc) && wsrc.includes('@deepseek-ai/dsh-session-store') && wsrc.includes("'@deepseek-ai/dsh-session'") && /process\.argv\[1\]/.test(wsrc));
 const pkg = JSON.parse(read('vssaros-agents/package.json'));
 check('agents 包清单含 botIdentity.js / botIdentityWriter.js', pkg.files.includes('lib/core/botIdentity.js') && pkg.files.includes('lib/botIdentityWriter.js'));
 // ★ 2026-11-03：Bots 工作台（sideview.js / detail.js）已随功能整体下线 —— 反向断言：这两个文件不再存在，

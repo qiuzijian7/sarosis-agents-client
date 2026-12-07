@@ -558,7 +558,7 @@ export function apply(ctx, config = {}) {
 			// Older WebServers delegate authorization to the route. Current ones pass an admitted Peer.
 			const rejected = typeof ctx.connection.requestRejection === 'function'
 				? ctx.connection.requestRejection(req)
-				: peer ? undefined : 401;
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain' });
 				res.end(String(rejected));

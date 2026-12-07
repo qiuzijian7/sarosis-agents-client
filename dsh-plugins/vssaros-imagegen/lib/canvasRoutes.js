@@ -137,9 +137,12 @@ export function registerCanvasRoutes(ctx, state) {
 	ctx.inject(['webServer', 'connection'], scope => scope.effect(() => scope.webServer.register({
 		kind: 'prefix',
 		path: CANVAS_ROUTE_PREFIX,
-		handler: async (req, res) => {
+		auth: 'required',
+		handler: async (req, res, peer) => {
 			// ① 鉴权：官方连接服务的拒绝策略（没有它 = 本机任何进程都能读写画布 ✗）。
-			const rejected = scope.connection.requestRejection(req);
+			const rejected = typeof scope.connection.requestRejection === 'function'
+				? scope.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));

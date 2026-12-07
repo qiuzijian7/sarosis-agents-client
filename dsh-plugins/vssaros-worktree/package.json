@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-worktree",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "VsSaros worktree authority in the dsh Host: the single source of truth for git worktree state, exposed to the IDE over /x/worktree/api/*. P0 skeleton: read-only revision snapshot + capability probe; write endpoints fail loudly until P1 wires the official worktree runtime.",
   "private": true,
   "type": "module",

@@ -3369,6 +3369,30 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			if (typeof host.MODE_LIST_PATH !== 'string' || !api || api !== host.MODE_LIST_PATH) {
 				problems.push(`模式目录端点路径两端不一致：前端 ${JSON.stringify(api)} / Host ${JSON.stringify(host.MODE_LIST_PATH)} ✗`);
 			}
+			// Exercise the registered route across both Host admission contracts.
+			const checkRoute = async (connection, peer, expected) => {
+				let route;
+				host.apply({
+					inject: (keys, use) => keys.includes('webServer') && use({
+						connection,
+						webServer: { register: entry => { route = entry; } },
+						effect: register => register(),
+					}),
+				}, {});
+				let status;
+				await route.handler({ url: api, method: 'GET' }, {
+					writeHead: code => { status = code; },
+					end: () => {},
+				}, peer);
+				if (route.auth !== 'required' || status !== expected) {
+					problems.push(`模式目录鉴权异常：auth=${route.auth}，HTTP ${status}（预期 ${expected}）`);
+				}
+			};
+			await checkRoute({ requestRejection: () => undefined }, undefined, 200);
+			await checkRoute({ requestRejection: () => 403 }, undefined, 403);
+			await checkRoute({}, { principal: { kind: 'owner' } }, 200);
+			await checkRoute({}, { principal: { kind: 'reader' } }, 403);
+			await checkRoute({}, undefined, 401);
 			// ② 端到端：临时 profile 里放一个带 `vssarosModePresets` 的第三方包 ⇒ 必须被合并进目录。
 			//    ★ 这正是 2026-11-21「下拉框看不到 deep-ptc」的反向突变点：只验基线会漏掉整条下发链 ✗。
 			const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vssaros-modes-'));

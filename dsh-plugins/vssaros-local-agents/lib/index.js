@@ -58,12 +58,15 @@ export function apply(ctx, config = {}) {
 
 	// ① SSR 设置页（可选依赖）：不在 web 模板 / headless profile 时只是没有页面，能力照常。
 	ctx.inject(['webServer', 'connection'], (page) => {
-		if (!page?.webServer?.register || !page?.connection?.requestRejection || typeof page.effect !== 'function') return;
+		if (!page?.webServer?.register || typeof page.effect !== 'function') return;
 		page.effect(() => page.webServer.register({
 			kind: 'prefix',
 			path: ROUTE_PREFIX,
-			handler: async (req, res) => {
-				const rejected = page.connection.requestRejection(req);
+			auth: 'required',
+			handler: async (req, res, peer) => {
+				const rejected = typeof page.connection.requestRejection === 'function'
+					? page.connection.requestRejection(req)
+					: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 				if (rejected) {
 					res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 					res.end(String(rejected));

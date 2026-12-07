@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-marketplace",
-  "version": "0.3.38",
+  "version": "0.3.39",
   "description": "VsSaros marketplace: real resource discovery, grouped favorites, native and local decorative themes, installation, upgrade, publishing and review in the dsh Host.",
   "private": true,
   "type": "module",

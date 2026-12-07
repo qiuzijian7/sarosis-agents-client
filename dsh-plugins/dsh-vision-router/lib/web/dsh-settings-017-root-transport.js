@@ -34,7 +34,8 @@ function transportRegistry() {
 
 function rootOf(ctx) {
   try {
-    if (objectLike(ctx?.root)) return ctx.root
+    const root = ctx?.[Symbol.for('cordis.root')] ?? ctx?.root
+    if (objectLike(root)) return root
   } catch {}
   return ctx
 }
@@ -159,14 +160,16 @@ function beginSlowMutationWatch(root, requestId) {
   }, SLOW_MUTATION_MS)
 }
 
-function allowLocalSettingsRequest(req, res, connection) {
+function allowLocalSettingsRequest(req, res, connection, peer) {
   // This root-owned route bypasses DVR's usual child-Context WebServer wrapper.
   // Check *both* transport locality and the Host's authenticated browser
   // session before reading or mutating the complete settings namespace.
   let denied = !isLocalUiRequest(req) ? 403 : undefined
   if (denied === undefined) {
     try {
-      if (typeof connection?.requestRejection !== 'function') denied = 403
+      if (typeof connection?.requestRejection !== 'function') {
+        if (peer?.principal?.kind !== 'owner') denied = peer ? 403 : 401
+      }
       else {
         const rejection = connection.requestRejection(req)
         if (rejection !== undefined && rejection !== null) {
@@ -184,8 +187,9 @@ function routeFor(root, state, getConnection) {
   return {
     kind: 'exact',
     path: LOCAL_SETTINGS_PATH,
-    async handler(req, res) {
-      if (!allowLocalSettingsRequest(req, res, getConnection())) return
+    auth: 'required',
+    async handler(req, res, peer) {
+      if (!allowLocalSettingsRequest(req, res, getConnection(), peer)) return
       const requestId = ++state.requestSequence
       trace('handler-enter', { requestId, method: req.method, generation: state.current?.id })
       const settings = currentSettings(state)

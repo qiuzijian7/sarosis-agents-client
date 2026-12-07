@@ -1402,12 +1402,12 @@ async function handleMediaApi(config, { req, res, url, authenticatedUrl }) {
 			// ⚠ origin 必须带端口：`new URL(req.url, 'http://127.0.0.1')` 的 host 里**没有端口**
 			//   （Host 每实例随机端口在 `Host` 头上）⇒ 用头拼，否则签出来的链接指向 80 端口。
 			const hostHeader = String(req.headers?.host ?? '').trim();
-			const origin = hostHeader ? `http://${hostHeader}` : `${url.protocol}//${url.host}`;
+			const origin = hostHeader ? `${req.socket?.encrypted ? 'https:' : 'http:'}//${hostHeader}` : url.origin;
 			let target = '';
 			try {
 				target = typeof authenticatedUrl === 'function' ? String(authenticatedUrl(origin + PAGE_ROUTE)) : '';
 			} catch { target = ''; }
-			if (!target) { reply(501, { ok: false, error: '这台 Host 没有 authenticatedUrl（宿主太旧），无法签外开链接' }); return; }
+			if (!target) { reply(501, { ok: false, error: 'Host 没有提供媒体库外开链接' }); return; }
 			reply(200, { ok: true, url: target });
 			return;
 		}
@@ -1797,8 +1797,11 @@ function applyInner(ctx, config = {}) {
 		const disposeRoute = page.webServer.register({
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
-			const rejected = page.connection.requestRejection(req);
+		auth: 'required',
+		handler: async (req, res, peer) => {
+			const rejected = typeof page.connection.requestRejection === 'function'
+				? page.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));
@@ -1810,10 +1813,24 @@ function applyInner(ctx, config = {}) {
 				//   鉴权已在上面 `connection.requestRejection` 那层做过 ⇒ 这里不再重复判。
 				if (url.pathname.startsWith(API_PREFIX)) {
 					// `authenticatedUrl` 交给 API（「外开」要服务端现签带 token 的深链）。
-					// ⚠ 老 Host / 探针的 connection 可能没有这个方法 ⇒ 传 undefined，端点会如实回 501（不抛）。
-					const signUrl = typeof page.connection?.authenticatedUrl === 'function'
-						? (target => page.connection.authenticatedUrl(target))
-						: undefined;
+					const signUrl = target => {
+						if (typeof page.connection.authenticatedUrl === 'function') {
+							return page.connection.authenticatedUrl(target);
+						}
+						// Alpha.4 exchanges the token at the application root. The media
+						// client uses the fragment to open the standalone page.
+						const destination = new URL(target);
+						const base = new URL('/', destination);
+						const entries = [];
+						page.emit(page.webServer, 'webserver/entry-url', base.href, entries);
+						const entry = entries.find(entry => {
+							const candidate = URL.parse(entry.url);
+							return candidate?.origin === base.origin && candidate.pathname === base.pathname
+								&& candidate.searchParams.getAll('token').length === 1 && !!candidate.searchParams.get('token');
+						});
+						if (!entry) { return ''; }
+						return entry.url + '#vssaros-media';
+					};
 					await handleMediaApi(config, { req, res, url, authenticatedUrl: signUrl });
 					return;
 				}

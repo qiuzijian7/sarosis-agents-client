@@ -36,7 +36,7 @@ export const PRESET_PATH = path.join(DIR, 'cordis.presets.yml');
  * ⇒ 改成**从同一份 baseline 生成**：agent preset = 基座 ⊕ 本 agent 的差量（按行 id 覆盖）。
  *
  * 基座 = baseline 的全部行（去掉官方 persona 行，由 agent 自己的人设行顶替）
- *      + rows 文件里**官方包**（`@deepseek-ai/*`）的补充行（如 `tool-working-directory`）。
+ *      + rows 文件里**官方包**（`@deepseek-ai/*`）的补充行。
  * ⚠ **不含 `@vssaros/*` 行**：它们已在 profile bundles 里（host 层总是加载），preset 再挂一次会重复注册服务
  *   （真机 2026-10-24：`service 'vssarosMediaStore' has been registered` / `vssaros-skills: never started`）。
  * `!!js` 表达式保留成 loader 的 JsExpr 形态 `{ __jsExpr }`（`cordis-plugin-loader` 的 `interpolate` 原样求值）。

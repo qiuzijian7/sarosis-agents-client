@@ -11,7 +11,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { gated } from './gate.mjs';
-import { importHost } from './host.mjs';
+import { importHost, sessionRecords } from './host.mjs';
 import { isDeepPtcSession } from './session-preset.mjs';
 import { projectToolDefinition } from './project-context.mjs';
 import { CARD_SOURCE, NO_SESSION, WRONG_MODE } from './model-view.mjs';
@@ -130,12 +130,6 @@ async function createMessage(content, summary) {
   const create = await messageFactory;
   const source = { kind: BRIEF_SOURCE, form: 'notice', summary };
   return typeof create === 'function' ? create({ content, source }) : { id: randomUUID(), role: 'user', content, source };
-}
-
-export async function sessionRecords() {
-  const { appendPluginRecord } = await importHost('@deepseek-ai/dsh-session');
-  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
-  return appendPluginRecord;
 }
 
 /**

@@ -6,7 +6,7 @@
 // marker. The durable session log and the human transcript keep the original body.
 
 import { NO_SESSION, WRONG_MODE } from './model-view.mjs';
-import { importHost } from './host.mjs';
+import { sessionRecords } from './host.mjs';
 import { isDeepPtcSession } from './session-preset.mjs';
 import { applySkillCommand, blankSkillState, foldSkillState, parseSkillCardView, parseSkillState, removeResults,
   replacementData, skillCardView, skillsToUnload, SKILL_CARD_KEY, SKILL_COMMAND, SKILL_STATE_EVENT } from './skill-card.mjs';
@@ -24,8 +24,7 @@ export function apply(ctx) {
 }
 
 async function install(ctx) {
-  const { appendPluginRecord } = await importHost('@deepseek-ai/dsh-session');
-  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
+  const appendPluginRecord = await sessionRecords();
   const schema = { parse: parseSkillState };
   const projection = await ctx.sessionProjections.register({ key: SKILL_CARD_KEY, stateVersion: 2,
     stateSchema: schema, init: header => blankSkillState(header ?? {}), apply: foldSkillState,

@@ -408,7 +408,10 @@ export function deriveDeepPtc(upstream, options = {}, platform = process.platfor
     id: uniqueRowId(plugins, 'tool-compatibility'), name: 'dsh-deep-ptc-mode/tool-compatibility',
     config: { enabled: options.toolCompatibility !== false, preferences: toolPreferences,
       compact: options.compactToolCatalog !== false, officialModules,
-      sdkProvider: findRow(upstream.plugins, {ids:['tool-executor-ptc'],names:['@deepseek-ai/dsh-tool-executor-ptc']})?.name ?? '@deepseek-ai/dsh-tool-executor-ptc',
+      sdkProvider: findRow(upstream.plugins, {
+        ids: ['tool-registry-ptc', 'tool-executor-ptc'],
+        names: ['@deepseek-ai/dsh-tool-registry-ptc', '@deepseek-ai/dsh-tool-executor-ptc'],
+      })?.name ?? '@deepseek-ai/dsh-tool-executor-ptc',
       skillProvider: findRow(upstream.plugins, {ids:['tool-skill'],names:['@deepseek-ai/dsh-tool-skill']})?.name ?? '@deepseek-ai/dsh-tool-skill' },
   });
 

@@ -398,13 +398,16 @@ export function apply(ctx, config = {}) {
 	ctx.inject(['webServer', 'connection'], scope => scope.effect(() => registerPageRouteOnce(scope, {
 		kind: 'prefix',
 		path: '/x/loop',
-		handler: async (req, res) => {
+		auth: 'required',
+		handler: async (req, res, peer) => {
 			const sendJson = (status, body) => {
 				res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
 				res.end(JSON.stringify(body));
 			};
 			try {
-				const rejected = scope.connection.requestRejection(req);
+				const rejected = typeof scope.connection.requestRejection === 'function'
+					? scope.connection.requestRejection(req)
+					: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 				if (rejected) {
 					res.writeHead(rejected, { 'content-type': 'text/plain' });
 					res.end(String(rejected));

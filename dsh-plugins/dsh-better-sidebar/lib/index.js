@@ -3631,8 +3631,8 @@ async function etagOf(name, chunkDir) {
 * chunk scripts live in (overridable for tests).
 */
 function createBundleRouteHandler(fence, chunkDir = LIB_DIR) {
-	return async (req, res) => {
-		if (!fence(req)) {
+	return async (req, res, peer) => {
+		if (!fence(req, peer)) {
 			res.writeHead(403);
 			res.end("forbidden");
 			return;
@@ -3692,6 +3692,7 @@ function registerBundleRoute(ctx, fence) {
 	return ctx.webServer.register({
 		kind: "prefix",
 		path: "/sidebar/bundle",
+		auth: "required",
 		handler: createBundleRouteHandler(fence)
 	});
 }
@@ -10051,7 +10052,9 @@ async function importLegacyPrefs(ctx, settings, ns) {
 */
 function apply(ctx, config) {
 	const resolved = resolveSidebarConfig(config);
-	const fence = (req) => ctx.connection.requestRejection(req) === void 0;
+	const fence = (req, peer) => typeof ctx.connection.requestRejection === "function"
+		? ctx.connection.requestRejection(req) === void 0
+		: peer?.principal?.kind === "owner";
 	const agentOpenRegistry = new AgentOpenRegistry();
 	let settingsFace;
 	let openToolsDisposers = null;
@@ -10167,8 +10170,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "prefix",
 		path: "/sidebar/api",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				writeJson(res, 403, {
 					ok: false,
 					error: {
@@ -10228,8 +10232,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: "/sidebar/sidechat-image",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				writeError(res, new SidebarError("forbidden", "forbidden", 403));
 				return;
 			}
@@ -10258,8 +10263,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: "/sidebar/upload",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				writeJson(res, 403, {
 					ok: false,
 					error: {
@@ -10303,8 +10309,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: "/sidebar/write",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				writeJson(res, 403, {
 					ok: false,
 					error: {
@@ -10351,8 +10358,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",
 		path: "/sidebar/archive",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				writeJson(res, 403, {
 					ok: false,
 					error: {
@@ -10386,8 +10394,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "prefix",
 		path: "/sidebar/file",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				res.writeHead(403);
 				res.end("forbidden");
 				return;
@@ -10435,8 +10444,9 @@ function apply(ctx, config) {
 	ctx.effect(() => ctx.webServer.register({
 		kind: "prefix",
 		path: "/sidebar/html",
-		handler: async (req, res) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: async (req, res, peer) => {
+			if (!fence(req, peer)) {
 				res.writeHead(403);
 				res.end("forbidden");
 				return;
@@ -10472,8 +10482,9 @@ function apply(ctx, config) {
 	const agentOpenWss = new WebSocketServer({ noServer: true });
 	ctx.effect(() => ctx.webServer.registerUpgrade({
 		path: "/sidebar/ws/agent-opens",
-		handler: (req, socket, head) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: (req, socket, head, peer) => {
+			if (!fence(req, peer)) {
 				socket.destroy();
 				return;
 			}
@@ -10485,8 +10496,9 @@ function apply(ctx, config) {
 	const fsWatchWss = new WebSocketServer({ noServer: true });
 	ctx.effect(() => ctx.webServer.registerUpgrade({
 		path: "/sidebar/ws/fs-watch",
-		handler: (req, socket, head) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: (req, socket, head, peer) => {
+			if (!fence(req, peer)) {
 				socket.destroy();
 				return;
 			}
@@ -10502,8 +10514,9 @@ function apply(ctx, config) {
 	}, "dsh-better-sidebar: side-chat push hub");
 	ctx.effect(() => ctx.webServer.registerUpgrade({
 		path: "/sidebar/ws/sidechat",
-		handler: (req, socket, head) => {
-			if (!fence(req)) {
+		auth: "required",
+		handler: (req, socket, head, peer) => {
+			if (!fence(req, peer)) {
 				socket.destroy();
 				return;
 			}

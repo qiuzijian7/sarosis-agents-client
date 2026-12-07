@@ -628,17 +628,31 @@ function registerRoutes(ctx, store, dataRoot) {
 				let hostHeader = '';
 				try { hostHeader = String(request.headers.get('host') || '').trim(); } catch (e) { hostHeader = ''; }
 				const claimed = String(reqUrl.searchParams.get('origin') || '').trim();
-				const port = ctx.webServer && ctx.webServer.port;
+				const webServer = ctx.webServer;
+				const port = webServer?.port;
 				const origin = pickOrigin(claimed, hostHeader, port);
-				const base = ctx.connection.authenticatedUrl(origin + '/');
+				const baseUrl = new URL('/', origin);
+				let base;
+				if (typeof ctx.connection.authenticatedUrl === 'function') {
+					base = ctx.connection.authenticatedUrl(baseUrl.href);
+				} else if (webServer) {
+					const entries = [];
+					ctx.emit(webServer, 'webserver/entry-url', baseUrl.href, entries);
+					base = entries.find(entry => {
+						const candidate = URL.parse(entry.url);
+						return candidate?.origin === baseUrl.origin && candidate.pathname === baseUrl.pathname
+							&& candidate.searchParams.getAll('token').length === 1 && !!candidate.searchParams.get('token');
+					})?.url;
+				}
+				if (!base) { throw new Error('Host 没有提供工作台外开链接'); }
 				// `alone=1`：告诉前端「这是外开，只显示工作台」⇒ 进入后收起左侧会话栏
 				return Response.json({ url: base + '#wb=' + encodeURIComponent(wb) + '&alone=1', origin }, { headers: NO_STORE });
 			} catch (error) {
 				// ⚠ 这里不能复用通用的 failure()（文案是"读写工作台状态失败"，会掩盖真实原因）
 				return Response.json({
 					error: String((error && error.message) || error || 'unknown'),
-					hasWebServer: !!(ctx && ctx.webServer),
-					port: ctx && ctx.webServer && ctx.webServer.port,
+					hasWebServer: !!ctx.webServer,
+					port: ctx.webServer?.port,
 				}, { status: 500, headers: NO_STORE });
 			}
 		},

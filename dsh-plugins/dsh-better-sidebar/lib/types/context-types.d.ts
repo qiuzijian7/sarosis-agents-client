@@ -68,15 +68,21 @@ export interface SidebarUpgradeSocket {
  *  global leaks into the declaration graph). */
 export type SidebarUpgradeHead = Uint8Array;
 /** One named webserver route (mirror of the host-webserver WebRoute). */
+export interface SidebarPeer {
+    principal?: { kind?: string }
+}
+
 export interface SidebarWebRoute {
     kind: 'exact' | 'prefix';
     path: string;
-    handler: (req: SidebarHttpRequest, res: SidebarHttpResponse) => void | Promise<void>;
+    auth?: 'required';
+    handler: (req: SidebarHttpRequest, res: SidebarHttpResponse, peer?: SidebarPeer) => void | Promise<void>;
 }
 /** One exact-path HTTP upgrade registration (mirror of WebUpgradeRoute). */
 export interface SidebarWebUpgradeRoute {
     path: string;
-    handler: (req: SidebarHttpRequest, socket: SidebarUpgradeSocket, head: SidebarUpgradeHead) => void | Promise<void>;
+    auth?: 'required';
+    handler: (req: SidebarHttpRequest, socket: SidebarUpgradeSocket, head: SidebarUpgradeHead, peer?: SidebarPeer) => void | Promise<void>;
 }
 /** The webServer service face this plugin uses. */
 export interface SidebarWebServer {
@@ -108,7 +114,7 @@ export interface SidebarSessionStore {
  */
 export interface SidebarConnectionService {
     /** Public Host/Origin and authentication policy (DSH 0.2.0-rc.2+). */
-    requestRejection(request: {
+    requestRejection?(request: {
         headers: Record<string, string | string[] | undefined>;
     }): 401 | 403 | undefined;
     state: {

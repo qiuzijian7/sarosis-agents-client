@@ -12,7 +12,7 @@
 
 import { gated } from './gate.mjs';
 import { isDeepPtcSession } from './session-preset.mjs';
-import { importHost } from './host.mjs';
+import { sessionRecords } from './host.mjs';
 import { blockSchema, fillPlaceholders, ICONS, readValues, TONES } from './card-blocks.mjs';
 import { runCardCommand } from './card-runner.mjs';
 import { CARD_EXAMPLES_REGISTRATION, CARD_SKILL_REGISTRATION } from './card-skill.mjs';
@@ -64,13 +64,6 @@ export function apply(ctx, options = {}) {
     }), 'Deep PTC: conversation card guidance') }).await()
     .catch(error => ctx.logger.warn('Deep PTC: conversation card guidance unavailable (%s)', error.message));
   return Promise.all([cards, skill, guidance]);
-}
-
-/** The session module's plugin-record writer; injectable so the card path runs in tests. */
-export async function sessionRecords() {
-  const { appendPluginRecord } = await importHost('@deepseek-ai/dsh-session');
-  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
-  return appendPluginRecord;
 }
 
 /** The runtime the question tool's preset row uses; set once the profile-level layer is installed. */

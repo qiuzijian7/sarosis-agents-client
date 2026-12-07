@@ -7,8 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as tar from 'tar';
 
-/** Revision 5: cache identity includes entry JS content, not only package versions. */
-export const SEED_GENERATOR_REVISION = 5;
+/** Revision 6: rebuild existing seeds to carry the patched Forge GitHub bundle. */
+export const SEED_GENERATOR_REVISION = 6;
 export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar']);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 

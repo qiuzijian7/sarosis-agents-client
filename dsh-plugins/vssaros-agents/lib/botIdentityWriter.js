@@ -20,25 +20,17 @@ let appendLoader;
 export function loadAppendPluginRecord() {
 	if (!appendLoader) {
 		appendLoader = (async () => {
-			const anchors = [process.argv[1]].filter(p => typeof p === 'string' && p);
-			for (const anchor of anchors) {
-				try {
-					const resolved = createRequire(anchor).resolve('@deepseek-ai/dsh-session');
-					const mod = await import(pathToFileURL(resolved).href);
-					if (typeof mod?.appendPluginRecord === 'function') {
-						return mod.appendPluginRecord;
-					}
-				} catch {
-					/* 换下一个锚点 */
+			// Always resolve against the running Host first so the writer shares its Session class.
+			const entry = process.argv[1];
+			for (const anchor of [entry, import.meta.url]) {
+				if (!anchor) { continue; }
+				for (const name of ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']) {
+					try {
+						const resolved = createRequire(anchor).resolve(name);
+						const { appendPluginRecord } = await import(pathToFileURL(resolved).href);
+						if (typeof appendPluginRecord === 'function') { return appendPluginRecord; }
+					} catch { /* Try the other runtime export. */ }
 				}
-			}
-			try {
-				const mod = await import('@deepseek-ai/dsh-session');
-				if (typeof mod?.appendPluginRecord === 'function') {
-					return mod.appendPluginRecord;
-				}
-			} catch {
-				/* 解析不到 */
 			}
 			return null;
 		})();

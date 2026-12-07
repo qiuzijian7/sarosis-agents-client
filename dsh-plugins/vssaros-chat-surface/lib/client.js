@@ -1,5 +1,5 @@
 // CHUNK_BUILD_STAMP 2026-12-07：回合积分标签按实际消耗显示，采样到达后实时刷新。
-// CLIENT_BUILD_STAMP 2026-11-19 单一目录生成投影 + P4 @image 文本 chip（client.imageTokens.js） @ 2026-11-19; 2026-12-05 置顶区固定到会话/Bots 页签上方（client.workspaces.js）；2026-12-06 移除工作区按全部根删登记且本地隐藏覆盖 flat 行（workspaceIdsOfRecord/hiddenWorkspaceKey）；rev 刷新
+// CLIENT_BUILD_STAMP 2026-12-07 DSH 0.2.3-alpha.4 session row; 2026-11-19 单一目录生成投影 + P4 @image 文本 chip（client.imageTokens.js） @ 2026-11-19; 2026-12-05 置顶区固定到会话/Bots 页签上方（client.workspaces.js）；2026-12-06 移除工作区按全部根删登记且本地隐藏覆盖 flat 行（workspaceIdsOfRecord/hiddenWorkspaceKey）；rev 刷新
 window.__ModuleLoader__.load({
 	id: "@vssaros/dsh-chat-surface",
 	factory: require => {

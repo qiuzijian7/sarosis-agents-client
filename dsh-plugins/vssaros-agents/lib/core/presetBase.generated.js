@@ -1,6 +1,6 @@
 // ⚠ 本文件由 `dsh-plugins/preset-sync.mjs --write-agent-base` 生成，**不要手改**（`node dsh-plugins/preset-sync.mjs` 会判红）。
 //
-// ★ 外部锚点：dsh bundled = 0.2.2-rc.5 / baseline sha256 = e40bb192ed3b8353
+// ★ 外部锚点：dsh bundled = 0.2.3-alpha.4 / baseline sha256 = c218f397bd59dc25
 // 每个 agent preset 的**共享基座**（`core/agents.js` 的 `toPresetDefinition` = 本基座 ⊕ 该 agent 的差量）：
 //   · 官方 standard preset（`preset-standard.baseline.yml`）的全部行，去掉官方 persona 行（由 agent 人设行顶替）；
 //   · `preset-vssaros.rows.yml` 里**官方包**（`@deepseek-ai/*`）的补充行；
@@ -34,10 +34,7 @@ export const STANDARD_BASE_ROWS = [
 	},
 	{
 		"id": "tool-fs",
-		"name": "@deepseek-ai/dsh-tool-fs",
-		"config": {
-			"applyPatch": false
-		}
+		"name": "@deepseek-ai/dsh-tool-fs"
 	},
 	{
 		"id": "tool-fs-search",
@@ -188,12 +185,16 @@ export const STANDARD_BASE_ROWS = [
 		}
 	},
 	{
+		"id": "tool-cordis",
+		"name": "@deepseek-ai/dsh-tool-cordis"
+	},
+	{
 		"id": "present",
 		"name": "@deepseek-ai/dsh-tool-present"
 	},
 	{
-		"id": "tool-office",
-		"name": "@deepseek-ai/dsh-tool-office"
+		"id": "tool-document",
+		"name": "@deepseek-ai/dsh-tool-document"
 	},
 	{
 		"id": "tool-plugin-manager",
@@ -206,9 +207,5 @@ export const STANDARD_BASE_ROWS = [
 		"id": "tool-plugin-market",
 		"name": "@deepseek-ai/dsh-plugin-market/tools",
 		"disabled": true
-	},
-	{
-		"id": "tool-working-directory",
-		"name": "@deepseek-ai/dsh-tool-working-directory"
 	}
 ];

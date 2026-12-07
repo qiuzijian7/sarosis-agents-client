@@ -452,8 +452,11 @@ export function apply(ctx, config = {}) {
 	ctx.inject(['webServer', 'connection'], webCtx => webCtx.effect(() => webCtx.webServer.register({
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
-			const rejected = webCtx.connection.requestRejection(req);
+		auth: 'required',
+		handler: async (req, res, peer) => {
+			const rejected = typeof webCtx.connection.requestRejection === 'function'
+				? webCtx.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));

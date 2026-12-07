@@ -151,6 +151,11 @@ window.__ModuleLoader__.load({
 		};
 
 		function apply(ctx) {
+			// The Host first authenticates the browser at the application root.
+			if (window.location.hash === '#vssaros-media') {
+				window.location.replace('/x/media/');
+				return;
+			}
 			try {
 				ctx.inject(['desktopWorkbenches'], (scope) => {
 					const dw = scope.desktopWorkbenches || (scope.get && scope.get('desktopWorkbenches'));

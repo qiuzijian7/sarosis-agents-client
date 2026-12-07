@@ -16,7 +16,7 @@ import { gated } from './gate.mjs';
 import { NO_SESSION, WRONG_MODE, coded } from './model-view.mjs';
 import { PROFILE, alive, cliCommand, dshHome, killTree, sweep, virtualEnv } from './preview.mjs';
 import { isDeepPtcSession } from './session-preset.mjs';
-import { importHost } from './host.mjs';
+import { sessionRecords } from './host.mjs';
 import { cancel as cancelTurn, chat, connect, sessions as listSessions, transcript } from './virtual-client.mjs';
 
 export const VIRTUAL_COMMAND = 'deep-ptc-virtual-dsh';
@@ -56,7 +56,7 @@ export function apply(ctx, options = {}) {
   return ctx.plugin({ name: 'deep-ptc-virtual-dsh', inject: ['commands', 'sessionProjections'], apply: async child => {
     // Leftovers from a run the host could not stop cleanly.
     try { sweep(); } catch (error) { child.logger?.warn?.('Deep PTC: virtual DSH sweep failed (%s)', error.message); }
-    const records = options.records ?? (await importHost('@deepseek-ai/dsh-session')).appendPluginRecord;
+    const records = options.records ?? await sessionRecords();
     const parse = value => { if (value === null || typeof value !== 'object' || value.v !== 1) throw new Error('Invalid virtual DSH state'); return value; };
     const projection = await child.sessionProjections.register({ key: VIRTUAL_KEY, stateVersion: 1, stateSchema: { parse },
       init: () => ({ v: 1, status: { state: 'unknown' }, hash: '' }),

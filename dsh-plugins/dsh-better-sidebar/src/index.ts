@@ -16,7 +16,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { parse as parseYaml } from 'yaml'
-import type { Context, SidebarHttpRequest, SidebarSettingsService } from './context-types.ts'
+import type { Context, SidebarPeer, SidebarHttpRequest, SidebarSettingsService } from './context-types.ts'
 import {
   Config,
   resolveSidebarConfig,
@@ -1439,7 +1439,10 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   const resolved = resolveSidebarConfig(config)
   // Connection owns both deployment trust and authentication; never infer or
   // bypass its policy from invocation flags or a copied trust list.
-  const fence = (req: SidebarHttpRequest): boolean => ctx.connection.requestRejection(req) === undefined
+  const fence = (req: SidebarHttpRequest, peer?: SidebarPeer): boolean =>
+    typeof ctx.connection.requestRejection === 'function'
+      ? ctx.connection.requestRejection(req) === undefined
+      : peer?.principal?.kind === 'owner'
   // The model-facing open-request registry: queues `sidebar_open` requests
   // per session and pushes them to connected sidebar views over the
   // `/sidebar/ws/agent-opens` socket.
@@ -1630,8 +1633,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/sidebar/api',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
         return
       }
@@ -1689,8 +1693,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/sidebar/sidechat-image',
-    handler: async (req, res) => {
-      if (!fence(req)) { writeError(res, new SidebarError('forbidden', 'forbidden', 403)); return }
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) { writeError(res, new SidebarError('forbidden', 'forbidden', 403)); return }
       if (req.method !== 'GET') { writeError(res, new SidebarError('method-error', 'method not allowed', 405)); return }
       try {
         const params = new URL(req.url ?? '/', 'http://dsh.internal').searchParams
@@ -1714,8 +1719,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/sidebar/upload',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
         return
       }
@@ -1752,8 +1758,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/sidebar/write',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
         return
       }
@@ -1805,8 +1812,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/sidebar/archive',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
         return
       }
@@ -1830,8 +1838,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/sidebar/file',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         res.writeHead(403)
         res.end('forbidden')
         return
@@ -1921,8 +1930,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/sidebar/html',
-    handler: async (req, res) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (!fence(req, peer)) {
         res.writeHead(403)
         res.end('forbidden')
         return
@@ -1979,8 +1989,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   const agentOpenWss = new WebSocketServer({ noServer: true })
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: '/sidebar/ws/agent-opens',
-    handler: (req, socket, head) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: (req, socket, head, peer) => {
+      if (!fence(req, peer)) {
         socket.destroy()
         return
       }
@@ -2000,8 +2011,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   const fsWatchWss = new WebSocketServer({ noServer: true })
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: '/sidebar/ws/fs-watch',
-    handler: (req, socket, head) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: (req, socket, head, peer) => {
+      if (!fence(req, peer)) {
         socket.destroy()
         return
       }
@@ -2022,8 +2034,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   ctx.effect(() => () => { sidechatPush.dispose() }, 'dsh-better-sidebar: side-chat push hub')
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: '/sidebar/ws/sidechat',
-    handler: (req, socket, head) => {
-      if (!fence(req)) {
+    auth: 'required',
+    handler: (req, socket, head, peer) => {
+      if (!fence(req, peer)) {
         socket.destroy()
         return
       }

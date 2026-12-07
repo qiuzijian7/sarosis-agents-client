@@ -33,13 +33,13 @@ function send(res, status, value) {
 
 /**
  * @param {{ grants: ReturnType<import('./grants.js').createGrantStore>, handoffs: ReturnType<import('./handoff.js').createHandoffs>,
- *   reject?: (req: unknown) => number | undefined, log?: (line: string) => void, currentUrl?: () => Promise<string | undefined>,
+ *   reject?: (req: unknown, peer?: { principal?: { kind?: string } }) => number | undefined, log?: (line: string) => void, currentUrl?: () => Promise<string | undefined>,
  *   rightbarActivity?: () => number }} deps
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>}
  */
 export function createRouteHandler({ grants, handoffs, reject = () => undefined, log = () => {}, currentUrl = async () => undefined, rightbarActivity = () => 0 }) {
-	return async (req, res) => {
-		const rejected = reject(req);
+	return async (req, res, peer) => {
+		const rejected = reject(req, peer);
 		if (rejected) { res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' }); res.end(String(rejected)); return; }
 		const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 		const path = url.pathname;
@@ -95,7 +95,13 @@ export function registerRoutes(ctx, deps) {
 		ctx.inject(['webServer', 'connection'], page => page.effect(() => page.webServer.register({
 			kind: 'prefix',
 			path: ROUTE_PREFIX,
-			handler: createRouteHandler({ ...deps, reject: req => page.connection.requestRejection(req) }),
+			auth: 'required',
+			handler: createRouteHandler({
+				...deps,
+				reject: (req, peer) => typeof page.connection.requestRejection === 'function'
+					? page.connection.requestRejection(req)
+					: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401,
+			}),
 		})));
 	} catch (error) {
 		deps.log?.(`[vssaros-browser] HTTP 路由没挂上（右栏的授权条 / 交接卡不可用，其余不受影响）：${error instanceof Error ? error.message : String(error)}`);

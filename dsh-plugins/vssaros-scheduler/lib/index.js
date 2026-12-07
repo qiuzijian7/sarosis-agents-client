@@ -411,9 +411,12 @@ export function apply(ctx, config = {}) {
 		//   ⇒ handler 里**任何**异常都会变成"400 空响应"，前端 `res.json()` 只能报
 		//   "Unexpected end of JSON input"，真实原因完全看不见。
 		//   ⇒ 这里自己兜住：一律回 500 + JSON 错误（前端已容错 ⇒ 页面显示真实堆栈）。
-		handler: async (req, res) => {
+		auth: 'required',
+		handler: async (req, res, peer) => {
 			try {
-			const rejected = webCtx.connection.requestRejection(req);
+			const rejected = typeof webCtx.connection.requestRejection === 'function'
+				? webCtx.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain' });
 				res.end(String(rejected));

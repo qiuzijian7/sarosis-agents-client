@@ -2969,8 +2969,11 @@ export function apply(ctx, config = {}) {
 	ctx.inject(['webServer', 'connection'], page => page.effect(() => registerPageRouteOnce(page, {
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
-			const rejected = page.connection.requestRejection(req);
+		auth: 'required',
+		handler: async (req, res, peer) => {
+			const rejected = typeof page.connection.requestRejection === 'function'
+				? page.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));

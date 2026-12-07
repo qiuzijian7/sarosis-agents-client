@@ -1590,9 +1590,12 @@ export async function apply(ctx, config) {
 	ctx.inject(['webServer', 'connection'], webCtx => webCtx.effect(() => registerPageRouteOnce(webCtx, {
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
+		auth: 'required',
+		handler: async (req, res, peer) => {
 			// 鉴权栅栏（与 vssaros-market 同款 ✓）
-			const rejected = webCtx.connection.requestRejection(req);
+			const rejected = typeof webCtx.connection.requestRejection === 'function'
+				? webCtx.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));

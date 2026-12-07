@@ -1,21 +1,16 @@
 # dsh-deep-ptc-mode —— 随包 vendored 的**第三方** Agent 模式插件
 
 ⚠ **这个目录里的东西不是我们写的**：它基于第三方 npm 包 `dsh-deep-ptc-mode@2.3.0`，
-除下述两处**本地集成适配**外均为上游原样副本（含 `LICENSE` / 各 README / `CHANGELOG.md` /
-`TEST_REPORT.md` / `COMPATIBILITY.md` / `compatibility.json`）。
-
-本地适配只有两处，都在 `package.json`：
-① `vssarosModePresets` 声明（运行时模式目录的数据源，见下）；
-② `version` 提到 `2.3.1` —— dsh 伴生安装的判据是「版本 + 入口内容」，只改 `package.json`、
-   入口不变时同版本**不会重装**，已装副本会一直缺这份声明 ⇒ 必须 bump。
-⇒ 本目录字节不再等于 npm 上的 2.3.0；升级整目录替换时记得把这两处带回来（见「升级怎么做」）。
+本地添加了 `package.json` 的 `vssarosModePresets` 声明，并在 `lib/host.mjs` 统一解析会话记录接口。
+DSH 0.2.3 从 `@deepseek-ai/dsh-session-store` 提供该接口，DSH 0.2.2 从 `@deepseek-ai/dsh-session` 提供。
+本地版本为 `2.3.2`，让已安装的副本在产品升级时同步替换。升级上游时需要检查这些适配是否仍适用。
 
 | 项 | 值 |
 | --- | --- |
 | 上游仓库 | https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode |
 | 商城条目 | `awesome-dsh-plugin.com` 策展目录，category `workflow`，安装命令 `dsh plugin --profile web add dsh-deep-ptc-mode` |
 | npm 包名 | `dsh-deep-ptc-mode`（**保留上游名**，不改成 `@vssaros/*`） |
-| 版本 | `2.3.1`（上游内容 = `2.3.0`；本地修订号只为触发 dsh 重装，与 `dshPluginPackages.test.ts` 的 `VENDORED_THIRD_PARTY` 一致 ✓） |
+| 版本 | `2.3.2`（基于上游 `2.3.0`，与 `dshPluginPackages.test.ts` 的 `VENDORED_THIRD_PARTY` 一致） |
 | 许可 | **MIT**（见本目录 `LICENSE`）—— 随分发必须保留 ✓ |
 | 内容 | `lib/**`（Host 侧入口 `lib/index.mjs`、客户端 `lib/client.js`、10 个内置 Skill 与示例）、`locale/*.json`、`assets/icon.png`、`cordis.patch.yml`、`compatibility.json` |
 | 规模 | 89 个文件、≈1.09 MB |
@@ -83,7 +78,7 @@ deep-ptc 派生的 preset **不含`@vssaros/*` 行**，VsSaros 能力全靠 host
 
 ## 升级怎么做（不是"改个版本号"）
 
-1. `npm pack dsh-deep-ptc-mode@<v>`，**整目录替换**本目录内容（保持上游文件原样，只保留 `VENDOR.md`）；
+1. `npm pack dsh-deep-ptc-mode@<v>`，**整目录替换**本目录内容（保留 `VENDOR.md` 并复核本地适配）；
 2. 把 `package.json` 的 `vssarosModePresets` 声明**加回去**，并把 `version` 提到一个高于上游的本地修订号
    （否则 dsh 判「同版本」不重装，已装副本读不到声明 ⇒ 菜单里这个模式会凭空消失）；
 3. 同步 `dshHarness/test/common/dshPluginPackages.test.ts` 的 `VENDORED_THIRD_PARTY['dsh-deep-ptc-mode'].version`

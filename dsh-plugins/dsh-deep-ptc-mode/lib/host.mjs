@@ -42,6 +42,17 @@ export async function importHost(specifier) {
   return import(url);
 }
 
+/** Resolve the durable session-record API from the active Harness. */
+export async function sessionRecords() {
+  // DSH 0.2.3 moved this API from dsh-session to dsh-session-store.
+  const url = resolveHost('@deepseek-ai/dsh-session-store');
+  const { appendPluginRecord } = url === undefined
+    ? await importHost('@deepseek-ai/dsh-session')
+    : await import(url);
+  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
+  return appendPluginRecord;
+}
+
 // The Cordis plugin a module exports: the namespace itself, or its default export.
 export function pluginOf(namespace) {
   if (typeof namespace?.apply === 'function') return namespace;

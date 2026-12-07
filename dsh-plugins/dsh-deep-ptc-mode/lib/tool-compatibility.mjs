@@ -1,9 +1,9 @@
 import z from '@deepseek-ai/schemastery';
 import { failOpen, installToolCompatibility, officialToolSource } from './tool-policy.mjs';
-import { importHost } from './host.mjs';
+import { importHost, sessionRecords } from './host.mjs';
 import { toolDirectory } from './official-names.mjs';
 import { DIRECTORY_TOOL, RESET_COMMAND, STATE_EVENT, searchCatalog, toolSchema } from './tool-catalog.mjs';
-import { registerState, resetText, rootToolState, sessionRecords } from './tool-state.mjs';
+import { registerState, resetText, rootToolState } from './tool-state.mjs';
 
 export const name = 'deep-ptc-tool-compatibility';
 // Discovery and quarantine are an optional layer: a failed preset row rejects the whole preset mount,
@@ -70,7 +70,7 @@ async function install(ctx, config) {
   try { renderer = await importHost(config.sdkProvider); } catch { ctx.logger.warn('Deep PTC: SDK renderer unavailable; retaining the complete host SDK.'); }
   const compacted = failOpen(ctx, 'tool catalog', (assembly, context) => {
     const runtime = ctx.get('ptcRuntime');
-    const render = runtime?.language === 'python' ? renderer.renderToolsSdkPy : runtime?.language === 'typescript' || runtime?.language === 'javascript' ? renderer.renderToolsSdk : undefined;
+    const render = runtime?.language === 'python' ? renderer?.renderToolsSdkPy : runtime?.language === 'typescript' || runtime?.language === 'javascript' ? renderer?.renderToolsSdk : undefined;
     if (!render || !context.scope) return assembly;
     const all = ctx.tools.definitions(context.scope, context.toolSet);
     let cached = sdkCache.get(context.scope);

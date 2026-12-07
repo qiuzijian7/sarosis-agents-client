@@ -1,5 +1,5 @@
 import { NO_SESSION, WRONG_MODE } from './model-view.mjs';
-import { importHost } from './host.mjs';
+import { sessionRecords } from './host.mjs';
 import { isDeepPtcSession } from './session-preset.mjs';
 import { RESET_COMMAND, STATE_EVENT, STATE_KEY, blankState, parseState, foldToolState } from './tool-catalog.mjs';
 
@@ -15,12 +15,6 @@ export function registerState(ctx) {
   return ctx.sessionProjections.register({ key: STATE_KEY, stateVersion: 1,
     stateSchema: schema, init: blankState, apply: foldToolState,
     wire: { viewSchema: schema, view: state => state, summary: false } });
-}
-
-export async function sessionRecords() {
-  const { appendPluginRecord } = await importHost('@deepseek-ai/dsh-session');
-  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
-  return appendPluginRecord;
 }
 
 export function applyRoot(ctx) {

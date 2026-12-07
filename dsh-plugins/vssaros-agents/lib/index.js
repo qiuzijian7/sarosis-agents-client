@@ -2054,15 +2054,18 @@ function applyTopLevel(ctx, config) {
 	ctx.inject(['webServer', 'connection'], page => page.effect(() => page.webServer.register({
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
-		handler: async (req, res) => {
-			// P2：首个页面请求代表 UI 已加载，才启动首轮全量 preset 同步；Host 启动链不再等它。
-			requestAgentsBootSync('page-request');
-			const rejected = page.connection.requestRejection(req);
+		auth: 'required',
+		handler: async (req, res, peer) => {
+			const rejected = typeof page.connection.requestRejection === 'function'
+				? page.connection.requestRejection(req)
+				: peer?.principal?.kind === 'owner' ? undefined : peer ? 403 : 401;
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));
 				return;
 			}
+			// P2：首个页面请求代表 UI 已加载，才启动首轮全量 preset 同步；Host 启动链不再等它。
+			requestAgentsBootSync('page-request');
 			const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 			const pathname = url.pathname;
 			const root = agentsRootOf(config);

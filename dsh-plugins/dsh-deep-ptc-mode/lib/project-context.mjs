@@ -13,7 +13,7 @@ import { PROJECT_SKILL_REGISTRATION } from './card-skill.mjs';
 import { gated } from './gate.mjs';
 import { GUIDE_EVENT, foldGuide, projectGuide } from './project-guide.mjs';
 import { projectPolisher, validDraftId } from './project-polish.mjs';
-import { importHost } from './host.mjs';
+import { sessionRecords } from './host.mjs';
 import { CATEGORIES, DEFAULT_TITLES, blankDoc, mergeProposal, MAX_ITEMS, MODEL_KINDS, REQUIREMENT_STATES, diffItems, diffText, promptCards, promptRules, removeCard,
   writeCard } from './project-cards.mjs';
 import { createProjectStore } from './project-store.mjs';
@@ -99,12 +99,6 @@ export function cardsContextText(ctx, store, context) {
     ctx.logger?.warn?.('Deep PTC: project cards unreadable (%s)', error.message);
     return '';
   }
-}
-
-export async function sessionRecords() {
-  const { appendPluginRecord } = await importHost('@deepseek-ai/dsh-session');
-  if (typeof appendPluginRecord !== 'function') throw new Error('the installed session module has no appendPluginRecord');
-  return appendPluginRecord;
 }
 
 /** Everything the view shows for one session's workspace. */

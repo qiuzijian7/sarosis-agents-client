@@ -9,6 +9,8 @@
 `dsh-better-sidebar`，与 `dsh-ego-browser` / `dsh-vision-router` 同一取舍：装进 profile 后
 与 npm 上是同一个包，用户别处再装一份不会变成两个 provider。
 
+VsSaros 本地版 0.32.2 适配 DSH 0.2.3 的 HTTP 与 WebSocket 鉴权，同时保留 DSH 0.2.2 的请求校验。
+
 产品要求：**VsSaros 内置 `dsh-better-sidebar`**。本仓「内置」的定义（见
 `dsh-plugins/README.md` 与 `vssaros-archify/VENDOR.md`）是随产品分发的 `dsh-plugins/` 目录 +
 启动序列默认自动安装，而不是让用户去插件中心点推荐卡片。

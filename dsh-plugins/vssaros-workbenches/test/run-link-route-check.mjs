@@ -24,7 +24,7 @@ const bad = (n, d = '') => { fail += 1; console.log('  ✗ ' + n + (d ? '  → '
 const ck = (n, c, d = '') => (c ? ok(n) : bad(n, d));
 
 /** 构造一个假宿主 ctx，跑真实的 apply()，把注册的路由抓出来。 */
-function boot({ port = 6474, token = 'TESTTOKEN', hasWebServer = true, injected = [] } = {}) {
+function boot({ port = 6474, token = 'TESTTOKEN', hasWebServer = true, newHost = false, injected = [] } = {}) {
 	const routes = new Map();
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-link-'));
 	const ctx = {
@@ -34,9 +34,14 @@ function boot({ port = 6474, token = 'TESTTOKEN', hasWebServer = true, injected 
 		inject: (deps, cb) => {
 			injected.push(...deps);
 			const webCtx = {
+				emit: (server, name, base, entries) => {
+					if (server === webCtx.webServer && name === 'webserver/entry-url') {
+						entries.push({ url: 'http://other.invalid/?token=WRONG' }, { url: `${base}?token=${token}` });
+					}
+				},
 				connection: {
 					/** 真实实现是 `baseUrl + '?token=<进程 token>'` */
-					authenticatedUrl: (base) => `${base}?token=${token}`,
+					authenticatedUrl: newHost ? undefined : (base) => `${base}?token=${token}`,
 					fetch: { register: (r) => { routes.set(r.path, r); } },
 				},
 			};
@@ -123,6 +128,12 @@ console.log('[link-route] /link 路由（实跑 apply）');
 	const src = fs.readFileSync(SRC, 'utf8');
 	ck('不再用 reqUrl.host 当 origin', !/\$\{reqUrl\.host\}/.test(src));
 	ck('inject 列表含 webServer', /ctx\.inject\(\['connection',\s*'webServer'\]/.test(src));
+}
+
+{
+	const { routes } = boot({ token: 'ALPHA', newHost: true });
+	const { status, body } = await call(routes.get('/api/vssaros-workbenches/link'), 'http://dsh.internal/?wb=demo');
+	ck('Alpha Host uses its webserver entry URL', status === 200 && body.url === 'http://127.0.0.1:6474/?token=ALPHA#wb=demo&alone=1', String(status));
 }
 
 console.log(`\n[link-route] ${pass} passing / ${fail} failing`);
