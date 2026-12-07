@@ -316,11 +316,27 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 			assert.strictEqual(pills.find(p => p.text.startsWith('积分'))?.text, '积分 1.25');
 		});
 
-		test('响应里没有 credit 字段 ⇒ 显示「积分 —」（与"积分 0"区分）', () => {
+		test('网关积分为 0 或缺失时，页脚只显示耗时、tokens 与缓存命中率', () => {
 			const h = makeHarness();
 			h.exports.__test.pushCreditSample({ route: 'vssaros-codebuddy', model: 'hy4-preview-ioa', at: 5_000 });
-			const pills = pillsOf(render(h, makeState(CB)));
-			assert.strictEqual(pills.find(p => p.text.startsWith('积分'))?.text, '积分 —');
+			assert.deepStrictEqual(pillsOf(render(h, makeState(CB))).map(p => p.text), ['12s', '8126.5k', '99.5%']);
+			h.exports.__test.pushCreditSample({ route: 'vssaros-codebuddy', model: 'hy4-preview-ioa', credit: 0, at: 6_000 });
+			assert.deepStrictEqual(pillsOf(render(h, makeState(CB))).map(p => p.text), ['12s', '8126.5k', '99.5%']);
+		});
+
+		test('会话账本显示持久化积分，显式 0 不会被广播样本覆盖', () => {
+			const h = makeHarness();
+			h.exports.__test.pushCreditSample({ route: CB.provider, model: CB.model, credit: 9, at: 5_000 });
+			const renderLedger = (credit: number) => pillsOf(h.render({
+				turn: TURN,
+				useChat: (select: (state: unknown) => unknown) => select(makeState(CB)),
+				useProjection: () => ({ byTurn: { 1: { credit, responses: 2 } } }),
+			})).map(p => p.text);
+			assert.deepStrictEqual([renderLedger(1.25), renderLedger(0.001), renderLedger(0)], [
+				['12s', '8126.5k', '99.5%', '积分 1.25'],
+				['12s', '8126.5k', '99.5%', '积分 <0.01'],
+				['12s', '8126.5k', '99.5%'],
+			]);
 		});
 
 		test('hover 缓存命中率 chip 才出「Token 消耗明细」浮层（六行 + 命中率栏）', () => {
@@ -341,11 +357,11 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 			}
 		});
 
-		test('数据未到时 chip 常驻：0 占位 + 「缓存 —」「积分 —」（与原生面板同口径）', () => {
+		test('数据未到时显示耗时、tokens 和缓存占位', () => {
 			const h = makeHarness();
 			const empty = { nodes: { values: () => [] }, legacy: {} };
 			const tree = h.render({ turn: { turn: 9, start: { time: Date.now() } }, useChat: (sel: any) => sel(empty) });
-			assert.deepStrictEqual(pillsOf(tree).map(p => p.text), ['0s', '0', '缓存 —', '积分 —']);
+			assert.deepStrictEqual(pillsOf(tree).map(p => p.text), ['0s', '0', '缓存 —']);
 		});
 	});
 
@@ -364,7 +380,7 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 				legacy: { partial: { turn: 2, step: 2, blocks: [{ kind: 'text', text: '你好世界' + 'a'.repeat(40) }] } },
 			};
 			const pills = pillsOf(h.renderLive({ useChat: (sel: any) => sel(state) }));
-			assert.strictEqual(pills.length, 4, `应渲染 4 个 pill，实为 ${JSON.stringify(pills.map(p => p.text))}`);
+			assert.strictEqual(pills.length, 3, `应渲染 3 个 pill，实为 ${JSON.stringify(pills.map(p => p.text))}`);
 			assert.match(pills[0].text, /^[67]s$/, '耗时从 timeline 的回合起点算（约 7s）');
 			// 已完成步骤 1050 + 正在输出估算（4 个汉字 + 40/4）= 1064 ⇒ ≈1.1k
 			assert.strictEqual(pills[1].text, '≈1.1k');
@@ -405,8 +421,8 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 
 		test('运行中耗时随 now 增长（组件里由秒级 ticker 驱动刷新）', () => {
 			const turn = { turn: 1, start: { time: 1_000 } };
-			const a = t.deriveTurnFooter({ turn, stepUsages: [], samples: [], now: 4_000 });
-			const b = t.deriveTurnFooter({ turn, stepUsages: [], samples: [], now: 9_000 });
+			const a = t.deriveTurnFooter({ turn, stepUsages: [], now: 4_000 });
+			const b = t.deriveTurnFooter({ turn, stepUsages: [], now: 9_000 });
 			assert.strictEqual(a.running, true);
 			assert.strictEqual(a.ms, 3_000);
 			assert.strictEqual(b.ms, 8_000, '同一回合内耗时必须随 now 增长');
@@ -415,8 +431,8 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 
 		test('★★ 运行中 tokens/命中率按 assistant 步骤 usage 实时累加（每轮 LLM 调用后上涨）', () => {
 			const turn = { turn: 1, start: { time: 1_000 } };
-			const one = t.deriveTurnFooter({ turn, stepUsages: [step(100, 80, 10, 4)], samples: [], now: 2_000 });
-			const two = t.deriveTurnFooter({ turn, stepUsages: [step(100, 80, 10, 4), step(200, 150, 20, 6)], samples: [], now: 2_000 });
+			const one = t.deriveTurnFooter({ turn, stepUsages: [step(100, 80, 10, 4)], now: 2_000 });
+			const two = t.deriveTurnFooter({ turn, stepUsages: [step(100, 80, 10, 4), step(200, 150, 20, 6)], now: 2_000 });
 			assert.strictEqual(one.tokens, 110);
 			assert.strictEqual(two.tokens, 330, '第二步完成后 tokens 必须上涨');
 			assert.strictEqual(two.usage.prompt, 300);
@@ -429,22 +445,26 @@ suite('chat-surface 回合用量（缓存命中率与积分归属）', () => {
 		test('回合结束后改用 turn-tail 的权威汇总（不再用逐步求和）', () => {
 			const turn = { turn: 1, start: { time: 1_000 }, end: { time: 5_000 } };
 			const tailUsage = { inputTokens: 300, cacheReadTokens: 230, uncachedInputTokens: 70, outputTokens: 30, totalTokens: 330 };
-			const info = t.deriveTurnFooter({ turn, tailUsage, stepUsages: [{ totalTokens: 110 }], samples: [], now: 9_999 });
+			const info = t.deriveTurnFooter({ turn, tailUsage, stepUsages: [{ totalTokens: 110 }], now: 9_999 });
 			assert.strictEqual(info.running, false);
 			assert.strictEqual(info.tokens, 330, '结束后用 tail 的权威值');
 			assert.strictEqual(info.ms, 4_000, '结束后耗时取 start/end，不随 now 变');
 		});
 
-		test('运行中积分窗口上端开区间 ⇒ 边跑边计入', () => {
+		test('运行中收到积分样本时，聊天快照无需变化即可显示积分', () => {
+			const h = makeHarness();
 			const turn = { turn: 1, start: { time: 1_000 } };
-			const samples = [{ route: 'vssaros-codebuddy', model: 'hy4-preview-ioa', credit: 1.5, at: 9_000 }];
-			const info = t.deriveTurnFooter({ turn, stepUsages: [], samples, now: 9_500 });
-			assert.strictEqual(info.credit, 1.5);
-			assert.strictEqual(info.creditResponses, 1);
+			const snapshot = { nodes: { values: () => [] }, timeline: { turns: new Map([[1, turn]]) } };
+			const info = t.deriveTurnFooter({ turn, stepUsages: [], now: 9_500 });
+			const useChat = (select: (state: unknown) => unknown, compare?: unknown) => compare ? info : select(snapshot);
+			const renderCredit = () => pillsOf(h.renderLive({ useChat })).find(p => p.text.startsWith('积分'))?.text;
+			assert.strictEqual(renderCredit(), undefined);
+			h.exports.__test.pushCreditSample({ route: CB_STEP.provider, model: CB_STEP.model, credit: 1.5, at: 9_000 });
+			assert.strictEqual(renderCredit(), '积分 1.5');
 		});
 
 		test('没有 start/end 时回落 legacy.turnTimings 的耗时', () => {
-			const info = t.deriveTurnFooter({ turn: { turn: 3 }, stepUsages: [], samples: [], legacyMs: 2_500, now: 1 });
+			const info = t.deriveTurnFooter({ turn: { turn: 3 }, stepUsages: [], legacyMs: 2_500, now: 1 });
 			assert.strictEqual(info.ms, 2_500);
 		});
 	});

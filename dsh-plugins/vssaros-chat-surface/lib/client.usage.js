@@ -14,8 +14,7 @@
 //     `usage` chunk 就地更新（`dsh-client-ui-chat/lib/client.js:7510` `case "usage": {...state, usage}`），
 //     所以每完成一轮 LLM 调用就会看到数字上涨；回合结束后改用 `turn-tail` 节点的权威汇总；
 //  ③ 积分：主进程代理抓到一条推一条（DOM 事件），窗口右端在运行中开区间 ⇒ 立刻计入；
-//  ④ 数据没到时**不隐藏 chip**，用 0 / — 占位常驻（与 VsSaros 原生面板
-//     `agentChatPanel.messages.ts` 的「处理中 0 占位常驻」同口径）。
+//  ④ 耗时、tokens 和缓存命中率可用占位值，积分在本轮有正数消耗时显示。
 //
 // ── 数据来源（都与官方 TurnUsagePanel 同源，不是我们另造）──────────────────────
 // 官方 `TurnUsagePanel` 用的也是这些（`client.js:6606` `TurnUsagePanel({ usage: data.tokenUsage })`），
@@ -147,7 +146,7 @@ window.__ModuleLoader__.load({
 		 * `end === null`（回合运行中）表示窗口上端开区间 ⇒ 边跑边计入。
 		 *
 		 * @returns `{ credit, responses }`：`credit` 仅在**至少一个**样本真的带 credit 字段时给出
-		 * （"响应没有该字段"与"积分 0"必须区分 ⇒ 前者仍显示 `—`）。
+		 * （"响应没有该字段"与"积分 0"在数据层保留不同的值）。
 		 */
 		function creditInWindow(samples, window) {
 			/**
@@ -230,8 +229,9 @@ window.__ModuleLoader__.load({
 			}
 			return null;
 		}
-		/** 积分展示：≥10 取整，否则最多两位小数（`12.3` / `1.23`）。 */
+		/** 积分展示：≥10 取整，低于显示精度的正数用 `<0.01`。 */
 		function formatTurnCredit(v) {
+			if (v > 0 && v < 0.005) { return "<0.01"; }
 			return v >= 10 ? String(Math.round(v)) : String(Math.round(v * 100) / 100);
 		}
 		/**
@@ -242,7 +242,6 @@ window.__ModuleLoader__.load({
 		 * @param input.stepUsages - 本回合各 assistant 步骤的 `usage`（**流式过程中就更新**）⇒ 运行中用它
 		 * @param input.legacyMs - `legacy.turnTimings` 回落的耗时（无 start/end 时用）
 		 * @param input.now - 当前时间（运行中算耗时；由组件秒级 ticker 驱动刷新）
-		 * @param input.samples - 主进程代理推来的积分样本
 		 * @param input.interrupted - 是否被中断
 		 */
 		function deriveTurnFooter(input) {
@@ -263,15 +262,11 @@ window.__ModuleLoader__.load({
 			if (!usage) {
 				usage = sumUsage(input.stepUsages);
 			}
-			const direct = pickCredit(input.tailUsage);
 			const window = {
 				start: startedAt, end: endedAt,
 				provider: usage && usage.routes ? usage.routes.provider : null,
 				model: usage && usage.routes ? usage.routes.model : null,
-				// ⚠ `now` 用于"`start` 缺失时的 10 分钟有界兜底"（否则会累积全池样本 ⇒ 积分越用越大 ✗）
-				now: typeof input.now === "number" ? input.now : undefined,
 			};
-			const viaProxy = direct === null ? creditInWindow(input.samples, window) : null;
 			return {
 				running,
 				ms: ms !== null && ms > 0 ? ms : (running ? 0 : null),
@@ -279,8 +274,7 @@ window.__ModuleLoader__.load({
 				usage,
 				usageKey: usageKeyOf(usage),
 				tokens: usage && usage.total !== null ? usage.total : null,
-				credit: direct !== null ? direct : viaProxy.credit,
-				creditResponses: viaProxy ? viaProxy.responses : 0,
+				credit: pickCredit(input.tailUsage),
 				creditWindow: window,
 				hitRateText: usage ? cacheHitRateText(usage.cacheRead, usage.prompt) : null,
 			};
@@ -437,15 +431,7 @@ window.__ModuleLoader__.load({
 					if (!a || !b) { return false; }
 					return a.ms === b.ms && a.tokens === b.tokens && a.running === b.running
 						&& a.interrupted === b.interrupted
-						// ★★ 2026-10-20（用户报「积分 pill 一直显示 —」）真因：
-						//   这个比较器**不漏 credit**（也不漏命中率）⇒ `useChat(selector)` 认为"没变化"，
-						//   于是返回**缓存的旧 info**（credit: null）。
-						//   `subscribeCredit` 的 `creditTick` 只能让组件重渲染，**不会让选择器重算** ⇒
-						//   样本到了也不显示 —— 只有 `ms` 在变（running 每秒涨）时才"顺带"更新，
-						//   而积分样本通常在 SSE **末块**才到、此时 ms 已固定 ⇒ 最后一次永远进不来 ✗✗
-						&& a.credit === b.credit && a.creditResponses === b.creditResponses
-						&& a.hitRateText === b.hitRateText
-						&& a.credit === b.credit && a.creditResponses === b.creditResponses
+						&& a.credit === b.credit && a.creditWindow.end === b.creditWindow.end
 						&& a.hitRateText === b.hitRateText && a.usageKey === b.usageKey
 						// 运行中的流式估算与起点（漏比较 ⇒ 选择器返回旧值，pill 不涨 ✗）
 						&& a.partialTokens === b.partialTokens && a.startedAt === b.startedAt;
@@ -555,7 +541,15 @@ window.__ModuleLoader__.load({
 					// 积分样本到达（主进程代理推送）时强制重渲染：这些数据不在 dsh store 里，
 					// 不会自己触发订阅更新。
 					const [, creditTick] = react.useState(0);
-					react.useEffect(() => subscribeCredit(() => creditTick(t => t + 1)), []);
+					const latestCreditSample = creditSamples[creditSamples.length - 1];
+					react.useEffect(() => {
+						const refresh = () => creditTick(t => t + 1);
+						const unsubscribe = subscribeCredit(refresh);
+						if (latestCreditSample !== creditSamples[creditSamples.length - 1]) {
+							refresh();
+						}
+						return unsubscribe;
+					}, []);
 					// hover 浮层：固定定位（虚拟列表的祖先带 overflow，绝对定位会被裁掉）⇒ 记锚点矩形。
 					const [popupRect, setPopupRect] = react.useState(null);
 					// 秒级 ticker（运行中刷新耗时/积分窗）；tick 值本身不参与渲染，只用来触发重渲染。
@@ -608,7 +602,7 @@ window.__ModuleLoader__.load({
 							&& s.timeline.turns.get(turn.turn)) || turn;
 						const derived = deriveTurnFooter({
 							turn: rec, tailUsage, stepUsages, legacyMs,
-							now: Date.now(), samples: creditSamples,
+							now: Date.now(),
 							interrupted: reasonKind === "interrupted" || reasonKind === "aborted",
 						});
 						derived.partialTokens = derived.running ? estimatePartialTokens(s.legacy && s.legacy.partial, turn.turn) : 0;
@@ -623,28 +617,6 @@ window.__ModuleLoader__.load({
 						const id = setInterval(() => setTick(t => t + 1), 1000);
 						return () => clearInterval(id);
 					}, [running]);
-					// ★★ 2026-10-20（用户：积分仍显示 `—`）—— 上一轮的修法**无效**，原因在这：
-					//   `useChat(selector)` 的选择器结果**只在 store 变化时重算**；我上一轮把 credit 加进了
-					//   `sameTurnUsage`，但 `subscribeCredit` 的 tick 只让组件**重渲染**、不碰 store
-					//   ⇒ 比较器根本不会被调用 ⇒ `info.credit` 永远停在首算值（那时池里还没样本）✗✗
-					//   ⇒ 正解：积分计算**移出选择器**，用组件自己的 state，由 credit 事件驱动重算。
-					//     （`info.credit` 保留为首屏兜底：selector 首算时若已有样本就直接有值。）
-					const win = info && info.creditWindow ? info.creditWindow : null;
-					const winKey = win ? String(win.start ?? "") + ":" + String(win.end ?? "") : "";
-					// 用一个 useState 持有的可变盒子当"最新窗口"引用（等价 useRef，但不依赖 useRef ——
-					// 宿主的 react 一定有 useState；单测的假 react 也只提供 useState/useEffect）。
-					const [winBox] = react.useState(() => ({ current: null }));
-					const winRef = winBox || { current: null };
-					winRef.current = win;
-					const [liveCredit, setLiveCredit] = react.useState(null);
-					react.useEffect(() => {
-						const recompute = () => {
-							const w = winRef.current;
-							setLiveCredit(w ? creditInWindow(creditSamples, w) : null);
-						};
-						recompute();
-						return subscribeCredit(recompute);
-					}, [winKey]);
 					// ★★ 2026-10-20：**会话账本**（Host 侧投影 `vssaros-credit`，见 vssaros-bridge/lib/credit.js）。
 					//   Host 按 LLM 调用区间把积分归属到 (会话, 回合) 并写进会话日志 ⇒ 这里拿到的是**本会话
 					//   本回合**的准确值，重启/换窗口也还在。`useProjection` 是 session 作用域槽的标准 props
@@ -659,7 +631,7 @@ window.__ModuleLoader__.load({
 						return null;
 					}
 					const pills = [];
-					// 四个 chip **常驻**（数据未到用 0 / — 占位），回合结束后保留最终值。
+					// 耗时、tokens 和缓存命中率常驻，回合结束后保留最终值。
 					const liveMs = info.running && typeof info.startedAt === "number" ? Math.max(0, Date.now() - info.startedAt) : null;
 					pills.push(turnPill("d", "◷", formatTurnMs(liveMs !== null ? liveMs : (info.ms === null ? 0 : info.ms)), "本轮耗时"));
 					// tokens：已完成步骤的真实值 + 正在输出这一步的估算（有估算时前缀 `≈`，tooltip 说明）。
@@ -687,25 +659,18 @@ window.__ModuleLoader__.load({
 							? "缓存命中率：还没有缓存读数（该 provider 未上报 cacheRead/cacheWrite）"
 							: "缓存命中率（hover 看 Token 消耗明细）",
 						null, hoverHandlers));
-					// 积分消耗。取数优先级：
-					//   ① 会话账本（Host 投影，**准确归属**到本会话本回合）；
-					//   ② `liveCredit`（旧链路：广播样本按回合时间窗估算，credit 事件驱动重算）；
-					//   ③ `info.credit`（旧链路选择器首算，兜底）。
-					const liveHas = liveCredit && typeof liveCredit.credit === "number" && isFinite(liveCredit.credit);
-					const creditValue = ledgerEntry ? ledgerEntry.credit : (liveHas ? liveCredit.credit : info.credit);
-					const creditResponses = ledgerEntry ? ledgerEntry.responses
-						: (liveCredit && liveCredit.responses > 0 ? liveCredit.responses : info.creditResponses);
-					pills.push(turnPill("c", "◎",
-						creditValue === null ? "积分 —" : "积分 " + formatTurnCredit(creditValue),
-						ledgerEntry
-							? (creditValue === null
-								? "本轮积分：会话账本记了 " + creditResponses + " 个响应，但网关都没上报 credit"
-								: "本轮积分消耗（会话账本：" + creditResponses + " 个响应）")
-							: creditValue === null
-								? "本轮积分：暂未读到 credit —— 会话账本无记录，样本池 " + creditSamples.length + " 条"
-									+ (win && typeof win.start === "number" ? "，本回合窗口 " + new Date(win.start).toLocaleTimeString() : "")
-									+ (win && typeof win.end === "number" ? "–" + new Date(win.end).toLocaleTimeString() : "–现在")
-								: "本轮积分消耗（估算：按回合时间窗汇总 " + creditResponses + " 个响应）"));
+					// 只有缺少本回合账本和直接读数时才估算。每次渲染读最新的窗口与样本。
+					const estimatedCredit = !ledgerEntry && info.credit === null
+						? creditInWindow(creditSamples, { ...info.creditWindow, now: Date.now() })
+						: null;
+					const creditValue = ledgerEntry?.credit ?? info.credit ?? estimatedCredit?.credit;
+					if (creditValue > 0) {
+						const title = ledgerEntry?.credit != null
+							? "本轮积分消耗（会话账本：" + ledgerEntry.responses + " 个响应）"
+							: estimatedCredit ? "本轮积分消耗（按回合时间窗汇总 " + estimatedCredit.responses + " 个响应）"
+								: "本轮积分消耗";
+						pills.push(turnPill("c", "◎", "积分 " + formatTurnCredit(creditValue), title));
+					}
 					if (info.interrupted) {
 						pills.push(turnPill("i", "⏹", "已中断", "本轮被中断", {
 							color: "var(--dsw-alias-state-warn-primary, currentColor)",

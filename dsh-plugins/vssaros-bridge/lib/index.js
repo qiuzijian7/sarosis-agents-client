@@ -598,7 +598,7 @@ export function apply(ctx, config = {}) {
 	// → 写进会话日志（官方插件记录）→ 投影 `vssaros-credit` 自动推给页面。
 	//
 	// ⚠ 本仓插件原则上不 import `@deepseek-ai/*`（profile 侧解析不到、跨版本不稳）。这里是**唯一例外**：
-	//   `appendPluginRecord` 只从 `@deepseek-ai/dsh-session` 导出（`session.append` 写未知类型会让会话
+	//   `appendPluginRecord` 在新版由 dsh-session-store 提供，旧版由 dsh-session 提供（`session.append` 写未知类型会让会话
 	//   **重载时整条打不开**，绝不能用）。所以从**正在运行的 Host 入口**解析它 —— 拿到的就是 Host 自己
 	//   那份模块实例（`#appendRecord` 是私有字段，必须同一个类），版本也永远与 Host 一致。
 	//   解析失败 ⇒ 账本不写记录（返回 appended:false），页面自动退回旧的时间窗口径，不会坏 ✓。
@@ -607,10 +607,17 @@ export function apply(ctx, config = {}) {
 		try {
 			const entry = process.argv[1];
 			if (!entry) { throw new Error('process.argv[1] is empty'); }
-			const resolved = createRequire(entry).resolve('@deepseek-ai/dsh-session');
-			const mod = await import(pathToFileURL(resolved).href);
-			if (typeof mod.appendPluginRecord !== 'function') { throw new Error('appendPluginRecord is not exported'); }
-			appendPluginRecordFn = mod.appendPluginRecord;
+			const resolve = createRequire(entry).resolve;
+			for (const name of ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']) {
+				let resolved;
+				try { resolved = resolve(name); } catch { continue; }
+				const { appendPluginRecord } = await import(pathToFileURL(resolved).href);
+				if (typeof appendPluginRecord === 'function') {
+					appendPluginRecordFn = appendPluginRecord;
+					break;
+				}
+			}
+			if (!appendPluginRecordFn) { throw new Error('appendPluginRecord is not exported'); }
 			console.log('[vssaros-bridge] credit ledger ready (appendPluginRecord from Host runtime)');
 		} catch (e) {
 			console.warn(`[vssaros-bridge] credit ledger disabled: cannot load appendPluginRecord (${String(e?.message ?? e)})`);

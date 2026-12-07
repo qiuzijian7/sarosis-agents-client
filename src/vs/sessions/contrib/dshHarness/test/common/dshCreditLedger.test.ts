@@ -182,7 +182,7 @@ suite('积分会话账本（Host 侧归属 + 投影）', () => {
 			assert.deepStrictEqual(view.outside, { credit: 9, responses: 1 });
 		});
 
-		test('响应都没带 credit ⇒ credit 保持 null（页面显示「—」而不是「0」）', () => {
+		test('响应都没带 credit ⇒ credit 字段保持 null', () => {
 			const { view } = fold([rec({ turn: 1 }), rec({ turn: 1 })]);
 			assert.deepStrictEqual(view.byTurn, { 1: { credit: null, responses: 2 } });
 		});
@@ -225,8 +225,10 @@ suite('积分会话账本（Host 侧归属 + 投影）', () => {
 			assert.match(src, /case 'credit\.record':/);
 			assert.match(src, /ctx\.on\('llm\/stream'/, '必须挂在根 ctx 上（收得到全部会话的调用）');
 			assert.match(src, /sessionProjections\.register\(creditProjection\(\)\)/);
-			assert.match(src, /createRequire\(entry\)\.resolve\('@deepseek-ai\/dsh-session'\)/,
-				'只能从运行中的 Host 入口解析（拿到同一模块实例）—— 不能静态 import');
+			assert.match(src, /const resolve = createRequire\(entry\)\.resolve;/,
+				'只能从运行中的 Host 入口解析（拿到同一模块实例）');
+			assert.match(src, /for \(const name of \['@deepseek-ai\/dsh-session-store', '@deepseek-ai\/dsh-session'\]\) \{\s*let resolved;\s*try \{ resolved = resolve\(name\);/,
+				'优先使用新版 Host 的 session-store，兼容旧版 session');
 			assert.doesNotMatch(src, /^import .* from '@deepseek-ai\//m, '仍然不许静态 import @deepseek-ai/*');
 			assert.doesNotMatch(src, /session\.append\(\s*CREDIT_RECORD_TYPE/, '绝不能用 session.append 写自定义类型（重载时整条会话打不开）');
 		});
@@ -247,7 +249,6 @@ suite('积分会话账本（Host 侧归属 + 投影）', () => {
 			assert.match(src, /props\.useProjection\(CREDIT_PROJECTION_KEY\)/);
 			assert.match(src, /const CREDIT_PROJECTION_KEY = "vssaros-credit";/);
 			assert.strictEqual(c.CREDIT_PROJECTION_KEY, 'vssaros-credit');
-			assert.match(src, /ledgerEntry \? ledgerEntry\.credit :/, '账本有该回合时必须用账本值（不能再被时间窗估算覆盖）');
 		});
 	});
 });

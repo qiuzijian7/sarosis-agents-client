@@ -336,7 +336,8 @@ export class DshCreditProxy extends Disposable {
 				res.end(JSON.stringify(result.status === 200 ? { object: 'list', data: result.models ?? [] } : {}));
 				return;
 			}
-			await this._forward(req, res, route, upstreamBase + endpoint + query);
+			const collectCredit = req.method === 'POST' && /^\/(?:chat\/completions|responses|messages)\/?$/.test(endpoint);
+			await this._forward(req, res, route, upstreamBase + endpoint + query, collectCredit);
 		} catch (e) {
 			const message = String((e as Error)?.message ?? e);
 			if (!res.headersSent) {
@@ -347,7 +348,7 @@ export class DshCreditProxy extends Disposable {
 	}
 
 	/** 原样转发一次请求，并在回传过程中抓积分。 */
-	private async _forward(req: IncomingMessage, res: ServerResponse, route: string, target: string): Promise<void> {
+	private async _forward(req: IncomingMessage, res: ServerResponse, route: string, target: string, collectCredit: boolean): Promise<void> {
 		const headers: Record<string, string> = {};
 		for (const [key, value] of Object.entries(req.headers)) {
 			const name = key.toLowerCase();
@@ -380,11 +381,13 @@ export class DshCreditProxy extends Disposable {
 			// 大 body 时回 `invalid character 'S' looking for beginning of value`（从半截开始解析）；
 			// 直连同一请求 200。本地复现：观察者挂 body ⇒ 上游收到 0/40105 字节；挂 req ⇒ 40105/40105 ✓。
 			// `req` 上挂 `'data'` 再 `pipe(body)` 是安全的：同一次 emit 会同时喂给观察者与 pipe 目标。
-			req.on('data', (chunk: Buffer) => {
-				if (requestHead.length < REQUEST_HEAD_BYTES) {
-					requestHead += chunk.toString('utf8');
-				}
-			});
+			if (collectCredit) {
+				req.on('data', (chunk: Buffer) => {
+					if (requestHead.length < REQUEST_HEAD_BYTES) {
+						requestHead += chunk.toString('utf8');
+					}
+				});
+			}
 			req.pipe(body);
 		}
 
@@ -417,7 +420,7 @@ export class DshCreditProxy extends Disposable {
 		//   （客户端断开后 drain 永远不来 ⇒ 原来会一直挂着）。
 		let recorded = false;
 		const recordOnce = () => {
-			if (recorded) {
+			if (!collectCredit || recorded) {
 				return;
 			}
 			recorded = true;
@@ -439,7 +442,9 @@ export class DshCreditProxy extends Disposable {
 						if (!value) {
 							continue;
 						}
-						tail = (tail + Buffer.from(value).toString('utf8')).slice(-RESPONSE_TAIL_CHARS);
+						if (collectCredit) {
+							tail = (tail + Buffer.from(value).toString('utf8')).slice(-RESPONSE_TAIL_CHARS);
+						}
 						if (res.destroyed) {
 							continue;   // 下游已断：不再写，但继续把上游尾巴读完（积分在末块）—— 若上游已被 abort，下一次 read 会抛出
 						}

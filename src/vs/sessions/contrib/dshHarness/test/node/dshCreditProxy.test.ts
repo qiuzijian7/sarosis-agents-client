@@ -211,6 +211,16 @@ suite('dshHarness / dshCreditProxy（HTTP 转发与积分采样）', function ()
 		const forwarded = await fetch(`${other}/models`);
 		await forwarded.text();
 		assert.strictEqual(gw.requests(), 1);
+		assert.deepStrictEqual(p.recentSamples, [], '模型目录请求不能占用积分样本池');
+	});
+
+	test('CodeBuddy 模型目录走通用转发时也不记积分样本', async () => {
+		const gw = await fakeGateway(10);
+		const { samples, url } = await proxyWith(gw.base);
+		const response = await fetch(`${url}/models`);
+		await response.text();
+		assert.strictEqual(gw.requests(), 1);
+		assert.deepStrictEqual(samples, []);
 	});
 
 	test('★ 读到 usage 末块后客户端 abort（pi-ai 的真实行为）⇒ 仍记下样本与 credit', async () => {
