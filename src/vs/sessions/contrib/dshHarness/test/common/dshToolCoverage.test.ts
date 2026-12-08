@@ -31,8 +31,7 @@ const SCRIPTS_REL = join('poc', 'dsh-p0', 'scripts');
 
 /**
  * 指定探针的路径：默认仍在 `poc/dsh-p0/scripts/` 下；以 `dsh-plugins/` 开头时按仓库根解析，
- * 允许复用插件自带的行为级测试（例如 `vssaros-computer/test/index.test.mjs`），避免为守卫
- * 再复制一份空探针。
+ * 允许复用插件自带的行为级测试，避免为守卫再复制一份空探针。
  */
 function probePath(root: string, probe: string): string {
 	return probe.startsWith('dsh-plugins/') ? join(root, probe) : join(root, SCRIPTS_REL, probe);
@@ -58,9 +57,6 @@ const COVERED_BY: ReadonlyMap<string, readonly string[]> = new Map([
 	// agents（2026-10-13，P2 生命周期工具）：p3-54 钉注册形态/闸行为/hostHalf/toolsOnly/四工具 execute ✓
 	['vssaros-agents', ['p3-54-agents-tools.mjs']],
 	['vssaros-browser', ['p3-32-browser-plugin.mjs']],
-	// 2026-11-21：`vssaros-computer` 的默认 `computer` 工具已有插件内行为级测试
-	// （工具定义 / op enum / pre-execute 档位闸 / dispose）⇒ 直接复用，不另造空探针。
-	['vssaros-computer', ['dsh-plugins/vssaros-computer/test/index.test.mjs']],
 	// codebase（2026-10-12）：p3-11 盯**读侧**（页面/轻路径/契约 vs 真图）；p3-40 盯**写侧**（P1 影子索引：
 	// 落点/锁/增量/审批闸/以及"影子优先"的负对照）✓ —— 新增的 `codebase_index` / `codebase_index_status`
 	// 由两份共同覆盖，漏一边就可能出现"闸改了、行为探针还在绿"✗。

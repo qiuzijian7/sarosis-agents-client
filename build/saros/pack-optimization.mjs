@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import policy from './pack-policy.cjs';
-import { SEED_GENERATOR_REVISION, isRepoSeedPlugin } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, assertSeedComputerUsePolicy, isRepoSeedPlugin } from './seed-package.mjs';
 import { WHISPER_MODEL, WHISPER_MANIFEST_FILE, validateModelSpec } from '../../dsh-plugins/vssaros-web-content-import/lib/whisperModel.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -228,6 +228,7 @@ export function checkBundledSeed(repoRoot = REPO_ROOT) {
 	if (!fs.existsSync(path.join(profile, 'package.json')) || !fs.existsSync(path.join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'))) {
 		throw new Error('Bundled seed or runtime entry is missing');
 	}
+	assertSeedComputerUsePolicy(profile, marker.plugins);
 	const workspace = fs.readFileSync(path.join(profile, 'pnpm-workspace.yaml'), 'utf8');
 	if (/dangerouslyAllowAllBuilds\s*:\s*true/.test(workspace)
 		|| !/^autoInstallPeers:\s*false$/m.test(workspace)

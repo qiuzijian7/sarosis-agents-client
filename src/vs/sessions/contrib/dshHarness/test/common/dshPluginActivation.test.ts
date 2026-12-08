@@ -7,6 +7,7 @@ import assert from 'assert';
 import {
 	DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
 	DSH_UNDISABLABLE_BUNDLES, isBundleDisableForbidden, isBundleEnabled, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseHmrPatchState, parseProfileBundles, serializeProfilePackageJson, setBundleEnabled, setRowDisabledOverride,
+	migrateOfficialComputerUse,
 } from '../../common/dshPluginActivation.js';
 
 /** 真实 profile package.json 的形态（取自 poc/dsh-p0/.dsh-home/profiles/vssaros/package.json）。 */
@@ -107,6 +108,38 @@ suite('dshPluginActivation（启停 = profile 组合的 bundles 成员）', () =
 		assert.deepStrictEqual(migrateRetiredEgoBundles(onlyOld).removed, []);
 		// 干净 profile（只有新插件）⇒ 无变化。
 		assert.deepStrictEqual(migrateRetiredEgoBundles([builtin]).removed, []);
+	});
+
+	const officialCua = '@deepseek-ai/dsh-cua-bundle';
+	const legacyCua = '@vssaros/dsh-computer';
+
+	test('官方 CUA 默认启用一次；用户用原生 bundle 开关关闭后不重开', () => {
+		const pkg = profile(['base', legacyCua, 'other']);
+		const migrated = migrateOfficialComputerUse(pkg, true);
+		assert.deepStrictEqual(parseProfileBundles(migrated.packageJson), ['base', 'other', officialCua]);
+		assert.strictEqual(migrated.changed, true);
+		assert.deepStrictEqual(migrated.packageJson['dependencies'], pkg.dependencies);
+		assert.deepStrictEqual(parseProfileBundles(pkg), ['base', legacyCua, 'other']);
+		assert.strictEqual(isBundleDisableForbidden(officialCua), false);
+		const disabled = setBundleEnabled(migrated.packageJson, officialCua, false).packageJson;
+		const restarted = migrateOfficialComputerUse(disabled, true);
+		assert.strictEqual(restarted.changed, false);
+		assert.deepStrictEqual(parseProfileBundles(restarted.packageJson), ['base', 'other']);
+	});
+
+	test('官方 CUA 不可用时只退役旧 bundle；之后可用才应用默认值', () => {
+		const unavailable = migrateOfficialComputerUse(profile(['base', legacyCua]), false);
+		assert.deepStrictEqual(parseProfileBundles(unavailable.packageJson), ['base']);
+		assert.strictEqual(migrateOfficialComputerUse(unavailable.packageJson, false).changed, false);
+		assert.deepStrictEqual(parseProfileBundles(migrateOfficialComputerUse(unavailable.packageJson, true).packageJson), ['base', officialCua]);
+	});
+
+	test('先前已启用的官方 CUA 不重排，再手动关闭仍然有效', () => {
+		const existing = profile(['base', officialCua, 'other']);
+		const migrated = migrateOfficialComputerUse(existing, true);
+		assert.deepStrictEqual(parseProfileBundles(migrated.packageJson), ['base', officialCua, 'other']);
+		const off = setBundleEnabled(migrated.packageJson, officialCua, false).packageJson;
+		assert.strictEqual(migrateOfficialComputerUse(off, true).changed, false);
 	});
 
 	test('★ 默认官方模式：清理旧 disabled 覆盖；legacy 模式：写回 disabled', () => {

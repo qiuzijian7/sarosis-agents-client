@@ -1016,12 +1016,6 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 			// office-template（2026-11-02，新插件）：过闸的是 `office_template_write`（按模板出稿并落盘）；
 			// `office_template` 只读（拿段落/run ID）⇒ 放行。
 			{ dir: 'vssaros-office-template', gate: 'hook' },
-			// computer（2026-11-16，新插件）：走**自己发起**审批（gate=self）——
-			//   `lib/gates.js` 的 requestConsent 调 `approval.request`，只认 `allowed-once`（否则 deny，
-			//   fail-closed），服务用 `ctx.get?.('approval')` 惰性取；`lib/index.js` 的 `tools/pre-execute`
-			//   只做默认只读 + 控制类 op 放行 + preGate 拦截，避免同一动作弹两次窗。
-			//   ⚠ 不能标 hook：那条判据要求钩子里返回 `kind: 'ask'`，而这里刻意把审批放在 execute 的官方缝。
-			{ dir: 'vssaros-computer', gate: 'self' },
 			// scheduler（2026-11-02，自研调度引擎重写后重新登记）：过闸的是 create / update / delete
 			// （都写 `<数据根>/scheduler/tasks.json`）；list / history 只读 ⇒ 放行。
 			{ dir: 'vssaros-scheduler', gate: 'hook' },

@@ -63,6 +63,13 @@ function inputKey(root, relative, context = {}) {
 		if (typeof spec !== 'string' || !spec.startsWith('file:')) { continue; }
 		const directory = path.resolve(scope, spec.slice(5));
 		if (!directory.startsWith(path.resolve(root) + path.sep) && directory !== path.resolve(root)) { throw new Error('Local dependency outside repository'); }
+		// A file: spec may point to a package directory or to a packed tarball (e.g. the vendored
+		// @nut-tree/nut-js tarball). A tarball has no package.json to read; its bytes are the identity.
+		const stat = fs.statSync(directory);
+		if (stat.isFile()) {
+			local[name] = digest(fs.readFileSync(directory));
+			continue;
+		}
 		local[name] = manifestInput(json(path.join(directory, 'package.json')));
 		const lock = inputs['package-lock.json'];
 		const key = path.relative(scope, directory).replace(/\\/g, '/');

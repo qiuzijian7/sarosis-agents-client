@@ -29,7 +29,7 @@ import {
 	statSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, assertSeedComputerUsePolicy, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
 
 /** 与 prepack-dsh-runtime.mjs 的 UNSCOPED_VENDORED 保持一致（新增同类包要两边同步）。 */
 const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
@@ -43,6 +43,7 @@ function discoverRepoPluginDirs(baseDir) {
 		const packagePath = join(dir, 'package.json');
 		if (!existsSync(packagePath)) { continue; }
 		const name = JSON.parse(readFileSync(packagePath, 'utf8'))?.name;
+		if (name === '@vssaros/dsh-computer') { continue; }
 		if (typeof name === 'string' && (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_VENDORED.has(name))) {
 			out.push(dir);
 		}
@@ -128,6 +129,7 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 		}
 
 		const repoDirs = discoverRepoPluginDirs(join(root, 'dsh-plugins'));
+		assertSeedComputerUsePolicy(profileDir, marker.plugins);
 		const officialDirs = officialPluginSources(runtimeDir);
 		const repoDirByName = new Map();
 		const wantPlugins = {};

@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-/** Revision 7: rebuild the seed with the Forge patch and content-addressed chat-surface archive. */
-export const SEED_GENERATOR_REVISION = 7;
+/** Revision 8: retire the local desktop relay; select official CUA on the Host, not in the seed. */
+export const SEED_GENERATOR_REVISION = 8;
 export const CHAT_SURFACE_SEED_PACKAGE = '@vssaros/dsh-chat-surface';
 const CHAT_SURFACE_ARCHIVE_PREFIX = 'vssaros-dsh-chat-surface-';
 const PROFILE_ARCHIVES = '.vssaros/plugins';
@@ -45,7 +45,20 @@ export function relativizeSeedPaths(profileDir) {
 }
 
 export function isRepoSeedPlugin(name) {
-	return typeof name === 'string' && (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_SEED_PLUGINS.includes(name));
+	return typeof name === 'string' && name !== '@vssaros/dsh-computer'
+		&& (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_SEED_PLUGINS.includes(name));
+}
+
+/** CUA is selected once in the managed profile; neither desktop bundle belongs to its build-time seed. */
+export function assertSeedComputerUsePolicy(profileDir, plugins) {
+	const manifest = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'));
+	const bundles = manifest.dsh?.profile?.bundles ?? [];
+	for (const name of ['@vssaros/dsh-computer', '@deepseek-ai/dsh-cua-bundle']) {
+		if (bundles.includes(name) || Object.hasOwn(manifest.dependencies ?? {}, name) || Object.hasOwn(plugins, name)
+			|| fs.existsSync(path.join(profileDir, 'node_modules', ...name.split('/'), 'package.json'))) {
+			throw new Error(`profile seed violates computer-use policy: unexpected ${name}`);
+		}
+	}
 }
 
 /**

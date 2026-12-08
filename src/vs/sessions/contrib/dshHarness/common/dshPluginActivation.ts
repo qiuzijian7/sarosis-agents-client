@@ -55,7 +55,6 @@ export const DSH_UNDISABLABLE_BUNDLES: readonly string[] = [
  *   · kanban        —— 看板（拿不到工作区时本来就只打一行"正常不可用"）
  *   · dashboard     —— 仪表盘
  *   · loop          —— 循环编排
- *   · computer      —— 计算机操作（CUA）
  *   · unreal        —— Unreal 集成
  * ⚠ 不要把 `dsh-kb` / `dsh-media` / `dsh-agents` / `dsh-mcp` / `dsh-bridge` 放进来：它们在首屏链上。
  */
@@ -83,9 +82,12 @@ export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
 	'@vssaros/dsh-kanban',
 	'@vssaros/dsh-dashboard',
 	'@vssaros/dsh-loop',
-	'@vssaros/dsh-computer',
 	'@vssaros/dsh-unreal',
 ];
+
+export const DSH_OFFICIAL_CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle';
+export const DSH_RETIRED_COMPUTER_BUNDLE = '@vssaros/dsh-computer';
+const OFFICIAL_CUA_DEFAULT_APPLIED = 'officialComputerUseDefaultApplied';
 
 /** 0.2.2-rc.2 官方实验会话搜索 bundle：会挂 `optional-tool-session-query` 并注册 `session_search`。 */
 export const DSH_OFFICIAL_SESSION_SEARCH_BUNDLE = '@deepseek-ai/dsh-experimental-session-search';
@@ -132,6 +134,68 @@ export function isBundleDisableForbidden(pluginName: string): boolean {
 
 function readObject(value: unknown): Record<string, unknown> | undefined {
 	return !!value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function withProfileBundles(pkg: Record<string, unknown>, bundles: readonly string[]): Record<string, unknown> {
+	const dsh = readObject(pkg['dsh']);
+	return { ...pkg, dsh: { ...dsh, profile: { ...readObject(dsh?.['profile']), bundles: [...bundles] } } };
+}
+
+/** Apply the product default once, without installing packages or changing either bundle's data or permissions. */
+export function migrateOfficialComputerUse(profilePackageJson: unknown, available: boolean):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean; readonly enabled: boolean; readonly retired: boolean } {
+	const pkg = readObject(profilePackageJson) ?? {};
+	const current = parseProfileBundles(pkg);
+	const state = readObject(pkg['vssaros']);
+	const applyDefault = available && state?.[OFFICIAL_CUA_DEFAULT_APPLIED] !== true;
+	const retired = current.includes(DSH_RETIRED_COMPUTER_BUNDLE);
+	const enabled = applyDefault && !current.includes(DSH_OFFICIAL_CUA_BUNDLE);
+	if (!retired && !applyDefault) {
+		return { packageJson: pkg, changed: false, enabled, retired };
+	}
+	const bundles = current.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE);
+	if (enabled) {
+		bundles.push(DSH_OFFICIAL_CUA_BUNDLE);
+	}
+	const next = enabled || retired ? withProfileBundles(pkg, bundles) : { ...pkg };
+	if (applyDefault) {
+		next['vssaros'] = { ...state, [OFFICIAL_CUA_DEFAULT_APPLIED]: true };
+	}
+	return { packageJson: next, changed: true, enabled, retired };
+}
+
+/** Seed composition is not a user choice. Transfer only the current profile's CUA membership and migration marker. */
+export function preserveOfficialComputerUseChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	const seedBundles = parseProfileBundles(seedPackageJson);
+	const current = readObject(currentPackageJson);
+	const currentEnabled = isBundleEnabled(current, DSH_OFFICIAL_CUA_BUNDLE);
+	const currentApplied = readObject(current?.['vssaros'])?.[OFFICIAL_CUA_DEFAULT_APPLIED] === true;
+	const seedState = readObject(seedPackageJson['vssaros']);
+	const cleaned = seedBundles.filter(name => name !== DSH_OFFICIAL_CUA_BUNDLE && name !== DSH_RETIRED_COMPUTER_BUNDLE);
+	if (currentEnabled) {
+		cleaned.push(DSH_OFFICIAL_CUA_BUNDLE);
+	}
+	const bundlesChanged = cleaned.length !== seedBundles.length || cleaned.some((name, i) => name !== seedBundles[i]);
+	const markerChanged = currentApplied || (seedState !== undefined && OFFICIAL_CUA_DEFAULT_APPLIED in seedState);
+	if (!bundlesChanged && !markerChanged) {
+		return { packageJson: seedPackageJson, changed: false };
+	}
+	const next = bundlesChanged ? withProfileBundles(seedPackageJson, cleaned) : { ...seedPackageJson };
+	if (markerChanged) {
+		const state = { ...seedState };
+		if (currentApplied) {
+			state[OFFICIAL_CUA_DEFAULT_APPLIED] = true;
+		} else {
+			delete state[OFFICIAL_CUA_DEFAULT_APPLIED];
+		}
+		if (Object.keys(state).length) {
+			next['vssaros'] = state;
+		} else {
+			delete next['vssaros'];
+		}
+	}
+	return { packageJson: next, changed: true };
 }
 
 /** 读 profile 组合里的 bundle 列表（`dsh.profile.bundles`）；缺省 / 非法一律当作空列表。 */
@@ -271,11 +335,7 @@ export function setBundleEnabled(profilePackageJson: unknown, pluginName: string
 		return { packageJson: pkg, changed: false };
 	}
 	const next = enabled ? [...bundles, name] : bundles.filter(b => b !== name);
-	const dsh = { ...(readObject(pkg['dsh']) ?? {}) };
-	const profile = { ...(readObject(dsh['profile']) ?? {}) };
-	profile['bundles'] = next;
-	dsh['profile'] = profile;
-	return { packageJson: { ...pkg, dsh }, changed: true };
+	return { packageJson: withProfileBundles(pkg, next), changed: true };
 }
 
 // ─── HMR（改完组合是"热重载"还是"需重启"的判断依据）─────────────────────────────

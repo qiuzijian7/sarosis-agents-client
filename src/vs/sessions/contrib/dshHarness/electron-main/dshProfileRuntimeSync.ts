@@ -32,11 +32,33 @@
  *   不再 rename 整个 profile（Windows 上会被旧 Host 占用而 EPERM）。任一步失败都由调用方保留旧 marker，下次启动重试。
  */
 
+import { createRequire } from 'node:module';
 import { existsSync, readFileSync, promises as fsp } from 'fs';
-import { dirname, join } from '../../../../base/common/path.js';
+import { dirname, join, resolve } from '../../../../base/common/path.js';
+import { DSH_OFFICIAL_CUA_BUNDLE, preserveOfficialComputerUseChoice, serializeProfilePackageJson } from '../common/dshPluginActivation.js';
 import { copyDirectoryConcurrently, copyFileWithRetry } from './dshConcurrentCopy.js';
 import { stagePluginDir } from './dshPluginStaging.js';
 import { isSharedProfile } from './dshSharedProfile.js';
+
+/** Check the pinned runtime's installed bundle and corresponding provider without loading native code. */
+export function hasBundledOfficialComputerUse(dshBin: string, platform: NodeJS.Platform): boolean {
+	if (platform !== 'win32' && platform !== 'darwin') {
+		return false;
+	}
+	try {
+		const fromRuntime = createRequire(resolve(dshBin));
+		const bundleManifestPath = fromRuntime.resolve(`${DSH_OFFICIAL_CUA_BUNDLE}/package.json`);
+		const manifest = JSON.parse(readFileSync(bundleManifestPath, 'utf8')) as { dsh?: { bundle?: { patch?: string; platforms?: string[] } } };
+		const bundle = manifest.dsh?.bundle;
+		if (!bundle?.platforms?.includes(platform) || !bundle.patch || !existsSync(join(dirname(bundleManifestPath), bundle.patch))) {
+			return false;
+		}
+		const provider = platform === 'win32' ? '@deepseek-ai/dsh-cua-windows' : '@deepseek-ai/dsh-cua-macos';
+		return existsSync(createRequire(bundleManifestPath).resolve(provider));
+	} catch {
+		return false;
+	}
+}
 
 /** profile 里的版本标记（轻量，只记是哪个 dsh 版本建的插件层）。 */
 export const PROFILE_RUNTIME_MARKER_REL = join('.vssaros', 'runtime-version.json');
@@ -284,6 +306,17 @@ export async function syncProfilePluginLayer(
 	const profileEntries = await fsp.readdir(profileDir);
 	const restoredUserData = profileEntries.filter(name => !seedNames.has(name)).sort();
 
+	const profileManifest = join(profileDir, 'package.json');
+	let currentManifest: unknown;
+	try {
+		currentManifest = JSON.parse(await fsp.readFile(profileManifest, 'utf8'));
+	} catch (error) {
+		if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+			throw error;
+		}
+	}
+	const computerUse = preserveOfficialComputerUseChoice(seedManifest, currentManifest);
+
 	for (const entry of seedEntries) {
 		const from = join(seedDir, entry.name);
 		const to = join(profileDir, entry.name);
@@ -297,6 +330,17 @@ export async function syncProfilePluginLayer(
 		const isDirectory = sourceStat.isDirectory();
 		if (targetStat && targetStat.isDirectory() !== isDirectory) {
 			await fsp.rm(to, { recursive: true, force: true }).catch(() => undefined);
+		}
+		// Publish the combined manifest atomically; a partial upgrade must not erase the user choice.
+		if (entry.name === 'package.json' && computerUse.changed) {
+			const temp = `${to}.runtime-sync-${process.pid}`;
+			try {
+				await fsp.writeFile(temp, serializeProfilePackageJson(computerUse.packageJson), 'utf8');
+				await fsp.rename(temp, to);
+			} finally {
+				await fsp.rm(temp, { force: true }).catch(() => undefined);
+			}
+			continue;
 		}
 		await copyEntry(from, to, isDirectory);
 	}

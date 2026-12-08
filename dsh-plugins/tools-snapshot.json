@@ -1,6 +1,6 @@
 {
   "note": "由 dsh-plugins/tools-snapshot.mjs 生成；被 dshHarness/test/common/dshToolSnapshot.test.ts 钉住。不要手改，跑 --write。",
-  "total": 149,
+  "total": 148,
   "plugins": {
     "vssaros-agents": [
       {
@@ -347,20 +347,6 @@
           "targetName"
         ],
         "descriptionHash": "0a363f0b081f"
-      }
-    ],
-    "vssaros-computer": [
-      {
-        "name": "computer",
-        "required": [
-          "op"
-        ],
-        "params": [
-          "appKey",
-          "op",
-          "params"
-        ],
-        "descriptionHash": "5165c7b2d834"
       }
     ],
     "vssaros-dashboard": [

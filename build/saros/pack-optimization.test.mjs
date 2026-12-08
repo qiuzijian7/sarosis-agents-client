@@ -660,7 +660,7 @@ test('CI only publishes standard/user and archives JSON reports', () => {
 
 test('prepack pins compatible official tools, disables optional peer auto-install, and keeps final config portable', () => {
 	const source = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
-	assert.equal(SEED_GENERATOR_REVISION, 7);
+	assert.equal(SEED_GENERATOR_REVISION, 8);
 	assert.match(source, /pnpm_config_package_import_method: 'copy'/);
 	assert.match(source, /pnpm_config_node_linker: 'hoisted'/);
 	assert.match(source, /pnpm_config_auto_install_peers: 'false'/);
@@ -719,7 +719,7 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	f.write('repo/dsh-plugins/dsh-compat.json', JSON.stringify({ bundled }));
 	assert.throws(() => checkBundledSeed(f.repo), /ENOENT/);
 	f.write(`repo/dsh-runtime/${bundled}/node_modules/@deepseek-ai/dsh/lib/bin.js`, 'runtime-entry');
-	f.write(`${prefix}/profiles/vssaros/package.json`, '{}');
+	const profileManifestFile = f.write(`${prefix}/profiles/vssaros/package.json`, '{}');
 	const safeWorkspace = [
 		'autoInstallPeers: false',
 		'strictPeerDependencies: false',
@@ -741,6 +741,11 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 		f.write(`${prefix}/profiles/vssaros/node_modules/${name}/package.json`, JSON.stringify({ name, version }));
 	}
 	assert.deepEqual(checkBundledSeed(f.repo), { bundled, plugins: 3 });
+	for (const name of ['@vssaros/dsh-computer', '@deepseek-ai/dsh-cua-bundle']) {
+		fs.writeFileSync(profileManifestFile, JSON.stringify({ dsh: { profile: { bundles: [name] } } }));
+		assert.throws(() => checkBundledSeed(f.repo), /computer-use policy/);
+	}
+	fs.writeFileSync(profileManifestFile, '{}');
 	fs.writeFileSync(workspaceFile, `${safeWorkspace}\ndangerouslyAllowAllBuilds: true\n`);
 	assert.throws(() => checkBundledSeed(f.repo), /workspace/);
 	fs.writeFileSync(workspaceFile, safeWorkspace.replace('autoInstallPeers: false', 'autoInstallPeers: true'));
@@ -849,6 +854,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 	const directories = ['vssaros-foundation', 'vssaros-archify', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar'];
 	for (let i = 0; i < names.length; i++) { f.write(`repo/dsh-plugins/${directories[i]}/package.json`, JSON.stringify({ name: names[i], version: '1.0.0' })); }
 	f.write('repo/dsh-plugins/not-shipped/package.json', JSON.stringify({ name: 'unapproved-package', version: '1.0.0' }));
+	f.write('repo/dsh-plugins/retired-computer/package.json', JSON.stringify({ name: '@vssaros/dsh-computer', version: '1.0.0' }));
 	for (const reused of [false, true]) {
 		let installed = reused;
 		const discover = () => runInNewContext(`(async () => {\n${program}\n})()`, {

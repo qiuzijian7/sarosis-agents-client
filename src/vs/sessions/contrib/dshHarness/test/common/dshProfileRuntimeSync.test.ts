@@ -23,6 +23,7 @@ import assert from 'assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
 
 import {
 	copyProfileSeed, detectBundledLockDrift, planProfileRuntimeSync, PROFILE_RUNTIME_MARKER_REL, profileSeedDirFor,
@@ -217,6 +218,35 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 			assert.strictEqual(fs.readFileSync(path.join(profile, 'my-session.json'), 'utf8'), 'USER-DATA', '★ 用户数据不许丢');
 			assert.strictEqual(fs.readFileSync(path.join(profile, 'user-custom', 'a.txt'), 'utf8'), 'KEEP-ME');
 			assert.deepStrictEqual(fs.readdirSync(root).sort(), ['profile', 'seed'], '★ 不再生成 .bak-runtime 目录');
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('runtime 换版对账保留官方 CUA 开关，不采纳种子的旧 bundle 或默认值', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-layer-cua-'));
+		try {
+			const official = '@deepseek-ai/dsh-cua-bundle';
+			const legacy = '@vssaros/dsh-computer';
+			const seed = path.join(root, 'seed'), profile = path.join(root, 'profile');
+			fs.mkdirSync(seed);
+			fs.mkdirSync(profile);
+			const manifest = (bundles: string[]) => ({ dsh: { profile: { bundles } } });
+			const current = { ...manifest(['old-base', official]), vssaros: { officialComputerUseDefaultApplied: true } };
+			const profileManifest = path.join(profile, 'package.json');
+			const seedManifest = path.join(seed, 'package.json');
+			for (const enabled of [false, true]) {
+				for (const seedBundles of [['new-base'], ['new-base', official, legacy]]) {
+					const live = setBundleEnabled(current, official, enabled).packageJson;
+					fs.writeFileSync(profileManifest, JSON.stringify(live));
+					fs.writeFileSync(seedManifest, JSON.stringify(manifest(seedBundles)));
+					await syncProfilePluginLayer(seed, profile);
+					const upgraded = JSON.parse(fs.readFileSync(profileManifest, 'utf8'));
+					assert.deepStrictEqual(parseProfileBundles(upgraded), enabled ? ['new-base', official] : ['new-base']);
+					assert.strictEqual(upgraded.vssaros?.officialComputerUseDefaultApplied, true);
+					assert.deepStrictEqual(parseProfileBundles(JSON.parse(fs.readFileSync(seedManifest, 'utf8'))), seedBundles);
+				}
+			}
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

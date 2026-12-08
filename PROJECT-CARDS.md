@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F16,Q1 -->
+<!-- deep-ptc:project-cards v1 next=R20,F18,Q2 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=14 updated=2026-12-08T00:40:11.903Z -->
+<!-- card id=features kind=features rev=17 updated=2026-12-08T03:55:58.214Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -61,6 +61,8 @@
 - **F13** F13 Build #373 修复 @nut-tree/nut-js 撤包导致的 npm install 404：撤包前原始 tarball（43582 字节）vendored 到 build/saros/vendor/nut-js-4.2.0.tgz，package.json/package-lock.json 与三个 extensions/*/package-lock.json 改 file: 指向，.gitignore 放行，.ci/scripts/install-deps.ps1 加存在性与 SHA512 硬校验。验证：干净缓存等价 CI 安装 1906 包成功、真实工作区安装 exit 0、232 项打包门禁 pass 231/fail 0/skip 1、compile-check-ts-native 与守卫通过；真机 CI 重新出包未验证、未部署。
 - **F14** F14 修复 valid-layers-check 基线失败：layersChecker.ts 在 preload 规则之后补 '**/vs/sessions/**' 的 skip 规则（178 处 NATIVE_TYPES 误报全在该顶层定制层），4 个 build/checker/tsconfig.{worker,node,electron-main,electron-utility}.json 的 exclude 补 '**/*.test.ts' 与 '**/__tests__/**'，worker 补 types:['node']，worker/node 移除 editContext.d.ts 排除。验证：完整 valid-layers-check EXIT=0、6 个 tsconfig 各 0 错误、compile-check-ts-native EXIT=0、HEAD 反向突变复现 178 违规+124 错误；另确认上轮所称 ERESOLVE 为误报（根 .npmrc 已有 legacy-peer-deps=true，干净缓存等价 CI 安装 EXIT=0）。
 - **F15** F15 修复 project_cards 工具『未就绪』：根因是 profile 装 dsh-deep-ptc-mode@2.3.1 而宿主 DSH 0.2.3 把 appendPluginRecord 从 dsh-session 迁到 dsh-session-store，install() 首行失败使 projectRuntime.api 永不赋值。用 plugin_manager install_bundle 官方通道升级到宿主 seed 自带的 2.3.2（含 sessionRecords 兼容），文件与 seed 逐字节一致；重启 DSH 后验证：project_cards read 成功、include:deep-ptc-settings 行 fiberPhase=active。
+- **F16** F16 修复 Build #374 的『Dependency cache planning failed』：build/saros/dependency-cache.cjs 的 inputKey 原先只把 file: 依赖当目录读 package.json，F13 vendored 的 nut-js-4.2.0.tgz 是 tarball 文件 ⇒ ENOENT 读 <tgz>/package.json 使 --plan 失败。现在按 statSync 判断：文件型用 tarball 字节 sha256 作缓存身份（不计 lock 的 packages[key]），目录型保留原 manifestInput 行为；dependency-cache.test.mjs 新增 tarball 回归（键敏感于 tarball 字节变化）。验证：真实工作区 --plan EXIT=0、反向突变精确复现 ENOENT、19 项 dependency-cache 测试全过、233 项打包门禁 pass 232/fail 0/skip 1、compile 相关守卫未受影响。
+- **F17** VsSaros 受管默认配置改用随附 DSH 的官方自动电脑操作：受支持宿主新装或首次升级时只默认启用一次，之后关闭及 runtime 换版保留用户选择。退役旧 dsh-computer 及其专用中继、托盘和探针；不改变官方应用授权、系统输入默认策略或远程被控及 nut-js。类型、分层、53 项配置回归、74 项打包/缓存回归通过。旧本地种子被发行守卫拒绝，需重建；未部署。
 
 
 ## Completed tasks / 已完成任务
@@ -124,3 +126,9 @@
 - **T56** [done] 查清 session-feee9475-5afb-4774-85dc-296da4ab5a43 在 worktree 中 — 查明该会话 worktree 图标缺失根因：create_worktree 与官方 Forge 投影体系不相交，附会话日志、源码 file:line 与 GUI DOM 实证 (12/06)
 - **T57** [done] 修复 worktree 图标不显示：让会话行的 badge 与补位图标在 forgeWorktree 为空时回退读官方 — 修复 worktree 图标：两处渲染入口回退读 row.projections.values.worktree.created[]，单测/守卫/离线复现/真机 GUI 全验收 (12/06)
 - **T58** [done] 提交当前改动、push 到远端、merge 到 main — 两个提交推送到工蜂与 GitHub 的 main；本地/工蜂/GitHub 三方 main 均为 7cce15eb2b0，工作区干净，类型检查与守卫通过，无需额外 merge（本就在 main） (12/06)
+
+
+## User requirements / 用户要求
+<!-- card id=requirements kind=requirements rev=1 updated=2026-12-08T03:55:58.229Z -->
+
+- **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。

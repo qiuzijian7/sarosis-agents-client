@@ -44,7 +44,7 @@ import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgrad
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
 import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
-import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, mergeMissingBundles, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
+import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateOfficialComputerUse, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
 import { dshStartupId, DshStartupTrace } from '../common/dshStartupTrace.js';
 import { renderSessionSearchCompatPreload } from '../common/dshSessionSearchCompat.js';
@@ -65,7 +65,7 @@ import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
 import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
 import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
 import { repairBundledPluginFiles, repairProfileDeps } from './dshProfileDepsRepair.js';
-import { detectBundledLockDrift, copyProfileSeed, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
+import { detectBundledLockDrift, copyProfileSeed, hasBundledOfficialComputerUse, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
 import { createSharedProfile, isSharedProfile, isSharedSeedInRuntimeTree, materializeSharedProfile, removeProfileSafely, sharedProfileEnabled, unlinkSharedNodeModules } from './dshSharedProfile.js';
 import { DshRuntimeError, DshRuntimeManager, injectBundledPnpm, IResolvedDsh, IResolvedNode, sanitizedEnv } from './dshRuntimeManager.js';
 import { IDshHealthReport, IHostActivity, summarizeHealth } from '../common/dshUpgrade.js';
@@ -3259,7 +3259,7 @@ export class DshHostSupervisor extends Disposable {
 	): Promise<void> {
 		const pkgFile = this._profileManifest(profile, env);
 		try {
-			const json = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as { dsh?: { profile?: { bundles?: unknown } } };
+			const json = JSON.parse(await fsp.readFile(pkgFile, 'utf8')) as Record<string, unknown>;
 			/** 本轮要从 profile 现有列表里摘掉的"默认关闭"项（见下面那段注释：merge 只加不减）。 */
 			let optionalOffBundles: readonly string[] = [];
 			// 期望清单：优先随包种子（权威、且顺序是构建期校验过的）
@@ -3287,6 +3287,8 @@ export class DshHostSupervisor extends Disposable {
 			if (!desired.includes(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE)) {
 				desired.push(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE);
 			}
+			// A stale seed must neither bring back the retired relay nor override the native CUA switch.
+			desired = desired.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE && name !== DSH_OFFICIAL_CUA_BUNDLE);
 			// ★ 2026-11-28：对标官方 OPTIONAL_BUNDLES，将非首屏随包插件默认关闭（可用 VSSAROS_ENABLE_OPTIONAL_PLUGINS 恢复）
 			{
 				const enabled = new Set((process.env['VSSAROS_ENABLE_OPTIONAL_PLUGINS'] ?? '')
@@ -3302,6 +3304,7 @@ export class DshHostSupervisor extends Disposable {
 				optionalOffBundles = off;
 			}
 			const current = parseProfileBundles(json);
+			const dshManifest = json['dsh'] as { profile?: Record<string, unknown> } | undefined;
 			const merged = mergeMissingBundles(json, desired);
 			const worktreeMigrated = migrateOfficialWorktreeBundles(merged.next);
 			const egoMigrated = migrateRetiredEgoBundles(worktreeMigrated.next);
@@ -3316,6 +3319,14 @@ export class DshHostSupervisor extends Disposable {
 					return true;
 				})
 				: migrated.next;
+			const mergedManifest = { ...json, dsh: { ...dshManifest, profile: { ...dshManifest?.profile, bundles: [...finalBundles] } } };
+			// Only VsSaros' own bundled Host/profile gets this product default. External profiles
+			// and diagnostic runtime overrides keep their own CUA selection.
+			const managed = profile === DSH_DEFAULT_PROFILE && !!this._opts.defaultDshHome && !!env.DSH_HOME
+				&& normalizeExistingPath(env.DSH_HOME) === normalizeExistingPath(this._opts.defaultDshHome);
+			const computerUse = managed
+				? migrateOfficialComputerUse(mergedManifest, dsh.source === 'bundled' && hasBundledOfficialComputerUse(dsh.bin, process.platform))
+				: { packageJson: mergedManifest, changed: false, enabled: false, retired: false };
 			if (removedOptional.length) {
 				this._appendLog(`optional plugins removed from profile (${removedOptional.length}): ${removedOptional.join(', ')}`);
 			}
@@ -3337,18 +3348,16 @@ export class DshHostSupervisor extends Disposable {
 			await this._syncOfficialSessionSearchRows(pkgFile, finalBundles, legacySessionSearch);
 			// ★ 2026-11-28：`removedOptional` 也必须触发写盘 —— 否则"默认关闭"只改了内存里的
 			//   `finalBundles`（日志显示 39 项），磁盘上仍是 52 项，下一轮又原样装回来。
-			if (!merged.changed) {
-				if (!migrated.removed.length && !removedOptional.length) {
-					return;
-				}
+			if (!merged.changed && !migrated.removed.length && !removedOptional.length && !computerUse.changed) {
+				return;
 			}
-			json.dsh = json.dsh ?? {};
-			json.dsh.profile = json.dsh.profile ?? {};
-			json.dsh.profile.bundles = [...finalBundles];
 			// 原子写：dsh 可能同时读这份 package.json（写一半被读到 ⇒ profile 解析失败）
 			const tmp = pkgFile + '.tmp-' + process.pid;
-			await fsp.writeFile(tmp, JSON.stringify(json, null, 2), 'utf8');
+			await fsp.writeFile(tmp, serializeProfilePackageJson(computerUse.packageJson), 'utf8');
 			await fsp.rename(tmp, pkgFile);
+			if (computerUse.enabled || computerUse.retired) {
+				this._appendLog(`profile bundles: official CUA ${computerUse.enabled ? 'enabled by default' : 'unchanged'}${computerUse.retired ? '; retired legacy computer bundle' : ''}`);
+			}
 			// profile 组合变化后不能复用旧 keepAlive Host（它内存里还是旧 bundle 集合）。
 			this._pluginsStale = true;
 			this._appendLog(`profile bundles: 补登记 ${merged.added.length} 个插件（${merged.added.slice(0, 6).join(', ')}${merged.added.length > 6 ? ' …' : ''}）`

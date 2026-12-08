@@ -83,6 +83,16 @@ test('file dependency product versions are ignored but their dependency identiti
 	assert.notEqual(cache.inputKey(f.root, 'extensions/demo', CONTEXT), key);
 });
 
+test('file: tarball dependencies use their bytes as identity, not a package.json', t => {
+	const f = fixture(t);
+	f.write('build/saros/vendor/nut-js-4.2.0.tgz', 'tarball-bytes-000');
+	f.write('extensions/demo/package.json', { name: 'demo', dependencies: { 'nut-js': 'file:../../build/saros/vendor/nut-js-4.2.0.tgz' } });
+	const key = cache.inputKey(f.root, 'extensions/demo', CONTEXT);
+	assert.match(key, /^[0-9a-f]{64}$/);
+	f.write('build/saros/vendor/nut-js-4.2.0.tgz', 'tarball-bytes-111');
+	assert.notEqual(cache.inputKey(f.root, 'extensions/demo', CONTEXT), key);
+});
+
 test('same-size same-mtime corruption, missing files and unexpected files invalidate cache', t => {
 	const f = fixture(t);
 	const file = path.join(f.root, 'extensions/demo/node_modules/tiny/index.js');

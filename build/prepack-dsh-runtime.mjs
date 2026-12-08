@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
@@ -339,6 +339,7 @@ function discoverRepoPluginDirs(baseDir) {
 		if (!existsSync(packagePath)) { continue; }
 		const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 		const name = typeof pkg?.name === 'string' ? pkg.name : '';
+		if (name === '@vssaros/dsh-computer') { continue; } // Retired even if a local checkout still has the source.
 		if (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_VENDORED.has(name)) {
 			out.push(dir);
 		} else {
@@ -464,6 +465,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			//   ⇒ 命中 marker 之后**仍要按磁盘对账**，缺一个/版本不符就重建（而不是"已是最新"）。
 			const gaps = seedPluginGaps(profileDir, wantPlugins);
 			try {
+				assertSeedComputerUsePolicy(profileDir, marker.plugins);
 				await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 			} catch (error) {
 				gaps.push(String(error?.message ?? error));
@@ -691,6 +693,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		throw new Error(`profile 种子里还有 ${remainingDangling.length} 个悬空链接 ⇒ gulp 的 vinyl-fs stat 会 ENOENT（本次出包必须失败）`);
 	}
 	assertSeedCoversStartupBundles(profileDir, runtimeDir);
+	assertSeedComputerUsePolicy(profileDir, wantPlugins);
 	await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);

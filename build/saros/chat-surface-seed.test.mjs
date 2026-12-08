@@ -153,6 +153,22 @@ test('incremental seed refuses a revision 5 marker before reusing its legacy arc
 	assert.match(result.reason, /marker/);
 });
 
+test('incremental seed ignores retired source and rejects stale desktop bundles before reuse', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	write(path.join(f.root, 'dsh-plugins/retired-computer/package.json'), { name: '@vssaros/dsh-computer', version: '1.0.0' });
+	const options = { root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion };
+	assert.deepEqual(await tryIncrementalSeed(options), { ok: true, changed: [] });
+	const manifestFile = path.join(f.profile, 'package.json');
+	const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+	for (const bundle of ['@vssaros/dsh-computer', '@deepseek-ai/dsh-cua-bundle']) {
+		write(manifestFile, { ...manifest, dsh: { profile: { bundles: [bundle] } } });
+		const result = await tryIncrementalSeed(options);
+		assert.equal(result.ok, false);
+		assert.match(result.reason, /computer-use policy/);
+	}
+});
+
 function runReleaseGuard(f, args) {
 	const scripts = path.join(f.root, 'build/saros');
 	fs.mkdirSync(scripts, { recursive: true });

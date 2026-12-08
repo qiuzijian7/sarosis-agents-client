@@ -89,11 +89,6 @@ function entryOf(definition) {
  */
 const CONFIG_OVERRIDES = {
 	'vssaros-workbenches': () => ({ root: path.join(os.tmpdir(), 'vssaros-snapshot-wb-root') }),
-	// 2026-11-11：`vssaros-computer` 默认 enabled:false（fail-closed），空 config 跑 apply 会在
-	//   lib/index.js 直接 return ⇒ `computer` 工具成了快照盲区（改名 / 改参数 / 被 agent 引用
-	//   都没有守卫知道）。这里只为抽取工具定义临时打开，不写真目录、不连中继；真机是否启用
-	//   仍由 profile 的 cordis.patch.yml 决定（默认关）。与 workbenches 的临时 root 同一口径。
-	'vssaros-computer': () => ({ enabled: true, level: 'view' }),
 };
 
 /**

@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// DS Bot 三能力兼容层的一键自检（2026-11-09）。
+// DS Bot 兼容层的一键自检。
 //
 // 把前几轮新增的守卫与测试收在一个入口，便于本地/CI 一次跑完：
-//   ① 契约探针   ② 本地 Agent P0/P1/P2   ③ 电脑操控 P0/P1/P2
-//   ④ 策略单测   ⑤ 浏览器兼容层          ⑥ 两份静态对账守卫
+//   契约探针、本地 Agent P0/P1/P2、浏览器兼容层，以及相关静态对账守卫。
 //
 // ★ 已挂在 `package.json` 的 `check:dsh-plugins` 链尾（2026-11-09 收敛后追加）。
 //   本脚本会逐个跑完再汇总，任一失败则退出 1（不会因为 `&&` 短路漏跑后面的检查）。
@@ -18,10 +17,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CHECKS = [
 	{ label: '契约探针 · rc.2 LlmAdapter', args: ['dsh-plugins/test/llm-adapter-contract.test.mjs'] },
 	{ label: '本地 Agent · P0/P1/P2', args: ['dsh-plugins/vssaros-local-agents/test/run-local-agents-check.mjs'] },
-	{ label: '电脑操控 · P0/P1/P2', args: ['dsh-plugins/vssaros-computer/test/run-computer-check.mjs'] },
-	{ label: '主进程策略单测 · desktopControl', args: ['src/vs/sessions/contrib/dshHarness/test/run-dshharness-tests.mjs', '--common', '--only', 'desktopControl'] },
 	{ label: '浏览器兼容层 · 别名/体积闸', args: ['dsh-plugins/vssaros-browser/test/compat.test.mjs'] },
-	{ label: '静态守卫 · 电脑操控不变量', args: ['dsh-plugins/check-computer-control.mjs'] },
 	{ label: '静态守卫 · 浏览器兼容层', args: ['dsh-plugins/check-browser-compat.mjs'] },
 	{ label: '静态守卫 · 引擎徽标三份对账', args: ['dsh-plugins/check-local-agent-badge.mjs'] },
 	{ label: '静态守卫 · chat-surface chunk 接线', args: ['dsh-plugins/check-chat-surface-chunks.mjs'] },
