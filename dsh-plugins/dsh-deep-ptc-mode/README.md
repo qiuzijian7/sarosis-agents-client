@@ -97,7 +97,7 @@ Install the plugin, choose an environment under **Settings → Deep PTC**, and s
 
 ## Skill context card (1.8.5)
 
-After each turn, a card at the end of that turn in the conversation (where official plan cards appear) lists only the skills that are **still in context and not closed** — not the whole skill catalog. Each row shows the name, description and a switch, on by default; the card also offers **Keep all / Close all** and says how many skills leave after the next message. More than four rows fold behind “Show all”. Only the latest turn shows the card.
+At the end of the latest turn, Skills in context starts as one row with the title, loaded count and pending removals. Click anywhere on the row to expand or collapse the card. The expanded card shows names, descriptions, individual switches, and **Keep all / Close all**. Use “Show all” when there are more than four rows. The card lists only skills in context, including any pending removal, not the full catalog.
 
 - A switch changes the next turn only. It is fixed when you send the next message and applied before the first model step of that turn.
 - A kept skill stays in context without a reload; a closed skill has its tool-result body replaced with a short marker, while the durable log and human transcript keep the original text.
@@ -157,7 +157,7 @@ People write the way they talk: goals, limits, background and pleasantries in on
   - A1 [confirmed] 给一张按时间排好的表格
   ```
 
-- The card shows at the end of the turn that last changed it, and Task brief in the side panel is always there. Switch it off under Settings → Deep PTC → Cards.
+- The card shows at the end of the turn that last changed it, collapsed to its title and item count. Click anywhere on the row to expand the full brief; click again to collapse it. Task brief in the side panel is always there. Switch it off under Settings → Deep PTC → Cards.
 
 ## Panel, settings page and visual effects
 

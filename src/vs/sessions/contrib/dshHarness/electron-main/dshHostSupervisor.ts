@@ -43,8 +43,8 @@ import { auditBundledPluginVersions, isVersionNewer, renderBundledVersionAudit }
 import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgradableSpecOf } from '../common/dshPluginUpgrade.js';
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
-import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
-import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateOfficialComputerUse, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
+import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
+import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateBrowserDefault, migrateImagesGenDefault, migrateOfficialComputerUse, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
 import { dshStartupId, DshStartupTrace } from '../common/dshStartupTrace.js';
 import { renderSessionSearchCompatPreload } from '../common/dshSessionSearchCompat.js';
@@ -1313,7 +1313,15 @@ export class DshHostSupervisor extends Disposable {
 	}
 
 	start(options: IDshHostStartOptions = {}): Promise<IDshHostStatus> {
-		if (this._appUpdatePreparing || this._appUpdatePrepared || this._pluginPatchRunning || existsSync(join(this.profileDirectory(), DSH_PLUGIN_PATCH_LOCK))) {
+		if (this._appUpdatePreparing || this._appUpdatePrepared || this._pluginPatchRunning) {
+			return Promise.reject(new Error('stop-failed: 更新操作进行中或插件恢复未完成，暂时不能启动 Host'));
+		}
+		// Startup itself can hold the plugin lock while synchronizing bundled packages.
+		// Join that result instead of treating the lock as a failed recovery.
+		if (this._starting) {
+			return this._starting;
+		}
+		if (existsSync(join(this.profileDirectory(), DSH_PLUGIN_PATCH_LOCK))) {
 			return Promise.reject(new Error('stop-failed: 更新操作进行中或插件恢复未完成，暂时不能启动 Host'));
 		}
 		// `_keepAlive` 只在真正新起/接管 Host 时由那次 `options` 决定（见 `_doStart` / `_adoptLease`）。
@@ -1341,20 +1349,18 @@ export class DshHostSupervisor extends Disposable {
 				return Promise.resolve(this._status);
 			}
 		}
-		if (!this._starting) {
-			this._starting = (async () => {
-				await this._stopping;
-				if (this._status.state === 'running') {
-					// 只有 `_pluginsStale` 能走到这里（上面的复用早退已把常态挡掉）：换进程，
-					// 让 Host 重新 require 磁盘上的新插件代码。代价是这一次启动变慢，换来"版本一致"。
-					this._pluginsStale = false;
-					this._requestedOptions = undefined;
-					this._appendLog('start: a bundled plugin changed while the Host was running — restarting the Host so it loads the new plugin code');
-					await this.stop();
-				}
-				return this._doStart(options);
-			})().finally(() => this._starting = undefined);
-		}
+		this._starting = (async () => {
+			await this._stopping;
+			if (this._status.state === 'running') {
+				// 只有 `_pluginsStale` 能走到这里（上面的复用早退已把常态挡掉）：换进程，
+				// 让 Host 重新 require 磁盘上的新插件代码。代价是这一次启动变慢，换来"版本一致"。
+				this._pluginsStale = false;
+				this._requestedOptions = undefined;
+				this._appendLog('start: a bundled plugin changed while the Host was running — restarting the Host so it loads the new plugin code');
+				await this.stop();
+			}
+			return this._doStart(options);
+		})().finally(() => this._starting = undefined);
 		return this._starting;
 	}
 
@@ -1444,6 +1450,7 @@ export class DshHostSupervisor extends Disposable {
 			const env = sanitizedEnv({
 				...(dshHome ? { DSH_HOME: dshHome } : {}),
 				...(dataRootEnv ? { VSSAROS_DATA_ROOT: dataRootEnv } : {}),
+				VSSAROS_DSH_FULL_ACCESS_APPROVAL: dsh.source === 'bundled' ? '1' : '0',
 				// ★ 2026-11-21（方案 A）：默认 0 ⇒ 本仓 vssaros-sessions 不注册 session_search；
 				//   只有显式回退时置 1，并同步禁用官方 group，避免同名工具重复注册。
 				VSSAROS_LEGACY_SESSION_SEARCH: options.legacySessionSearch === true ? '1' : '0',
@@ -1521,6 +1528,7 @@ export class DshHostSupervisor extends Disposable {
 			// （实测伴生插件全部升不上去，dev 实例长期跑旧插件）。这里装插件前无条件校正一次
 			// （幂等：只在值不一致时写），新种子与既有 profile 都覆盖。
 			await trace.measure('store-metadata', () => this._repairSeededStoreMetadata(this._profileDir(profile, env)));
+			const imagesGenSource = await this._managedImagesGenSource(profile, env);
 			// 伴生插件逐个安装（profile 的 pnpm 锁决定了并行没收益），进度报给状态区。
 			const plugins: [string, string | undefined, string][] = [
 				// ⚠ **要先装它**：dsh 官方 web app 提供 `webServer` / `connection` 两个服务。缺它时
@@ -1552,6 +1560,7 @@ export class DshHostSupervisor extends Disposable {
 				[DSH_BRIDGE_PLUGIN_NAME, this._opts.bridgePluginDir, 'companion plugin'],
 				// chat-surface（聊天框绑定会话）：装不上不影响启动，聊天框退回官方默认形态（不绑定会话）。
 				[DSH_CHAT_SURFACE_PLUGIN_NAME, this._opts.chatSurfacePluginDir, 'chat-surface plugin'],
+				...(imagesGenSource ? [[DSH_IMAGES_GEN_PLUGIN_NAME, imagesGenSource, 'chat creation plugin'] satisfies [string, string, string]] : []),
 				// 知识库 `@` 引用源（P1-1）：纯客户端插件**装不上不影响启动**，只是聊天框里没有「知识库」那组候选。
 				[DSH_KB_REFS_PLUGIN_NAME, this._opts.kbRefsPluginDir, 'kb-refs plugin'],
 				// ★ Host 侧的 `browser` / `unreal_*`（README 4.69 Step 1）：这两族原先经反向通道交给 IDE 进程
@@ -2066,8 +2075,7 @@ export class DshHostSupervisor extends Disposable {
 				// 会在**每次工具调用**的 grant 阶段失败 —— 用户端是一排
 				// `SetNamedSecurityInfoW failed (Win32 5): grantWrite(<workspace>)`，而 runner 的设计是
 				// "绝不无沙箱启动子进程" ⇒ **不降级、直接失败** ✗✗（且 IDE 日志里毫无痕迹，只能看聊天）。
-				// 探不通就用覆盖层把模式降成 `danger-full-access` ✓ —— **只降沙箱、不动审批**
-				// （审批行的策略读 `DSH_PERMISSION_MODE` 环境变量，我们不碰它 ⇒ 审批闸照旧 `ask` ✓）。
+				// 探不通就用兼容覆盖层。保持历史权限组合不变；审批服务按当前会话的有效预设决定是否自动批准。
 				// ⚠ 探**真实目标路径**：dsh 那行的 `workspaceRoot` 是 `process.cwd()`（没工作区时就等于它）
 				// ⇒ 探针也跟着指同一个目录，绝不用 `os.tmpdir()` 之类"差不多的地方"代替（那是假阳性 ✓
 				// ——首版就这么写的，实测在本机返回 ok=true 而工作区下根本写不了标签 ✗✗）。
@@ -2084,7 +2092,7 @@ export class DshHostSupervisor extends Disposable {
 				if (sandboxFallback && !this._sandboxProbeLogged) {
 					this._sandboxProbeLogged = true;   // 只 warn 一次（Host 会被反复重启）
 					this._appendLog(`sandbox unusable on this machine — downgrading dsh sandbox mode to ${SANDBOX_FALLBACK_MODE}: ${sandboxProbe.detail}`);
-					this._appendLog('warning: the file sandbox is disabled; cross-root shell writes are not confined, approval (ask) is the only gate. Do not rely on danger-full-access for multi-root authorization.');
+					this._appendLog('warning: the file sandbox is disabled; cross-root shell writes are not confined. In managed Full access sessions, tool approval requests can be granted automatically.');
 				}
 				// ★ 2026-10-19：内置 agent 目录（由 `common/builtinAgents.ts` 这份**代码真源**生成 md 副本）。
 				//   生成失败**不致命**：只是列表里少一档内置 agent，不能因此起不来 Host（方法内自己吞错）。
@@ -3288,12 +3296,14 @@ export class DshHostSupervisor extends Disposable {
 				desired.push(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE);
 			}
 			// A stale seed must neither bring back the retired relay nor override the native CUA switch.
-			desired = desired.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE && name !== DSH_OFFICIAL_CUA_BUNDLE);
+			const managed = this._isManagedDefaultProfile(profile, env);
+			desired = desired.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE && name !== DSH_OFFICIAL_CUA_BUNDLE && name !== DSH_IMAGES_GEN_PLUGIN_NAME && (!managed || name !== DSH_BROWSER_PLUGIN_NAME));
 			// ★ 2026-11-28：对标官方 OPTIONAL_BUNDLES，将非首屏随包插件默认关闭（可用 VSSAROS_ENABLE_OPTIONAL_PLUGINS 恢复）
 			{
 				const enabled = new Set((process.env['VSSAROS_ENABLE_OPTIONAL_PLUGINS'] ?? '')
 					.split(',').map(name => name.trim()).filter(Boolean));
-				const off = DEFAULT_OFF_BUNDLED_PLUGINS.filter(name => !enabled.has(name));
+				const optional = managed ? DEFAULT_OFF_BUNDLED_PLUGINS : [...DEFAULT_OFF_BUNDLED_PLUGINS, DSH_BROWSER_PLUGIN_NAME];
+				const off = optional.filter(name => !enabled.has(name));
 				if (off.length) {
 					const before = desired.length;
 					desired = desired.filter(name => !off.includes(name));
@@ -3322,11 +3332,15 @@ export class DshHostSupervisor extends Disposable {
 			const mergedManifest = { ...json, dsh: { ...dshManifest, profile: { ...dshManifest?.profile, bundles: [...finalBundles] } } };
 			// Only VsSaros' own bundled Host/profile gets this product default. External profiles
 			// and diagnostic runtime overrides keep their own CUA selection.
-			const managed = profile === DSH_DEFAULT_PROFILE && !!this._opts.defaultDshHome && !!env.DSH_HOME
-				&& normalizeExistingPath(env.DSH_HOME) === normalizeExistingPath(this._opts.defaultDshHome);
 			const computerUse = managed
 				? migrateOfficialComputerUse(mergedManifest, dsh.source === 'bundled' && hasBundledOfficialComputerUse(dsh.bin, process.platform))
 				: { packageJson: mergedManifest, changed: false, enabled: false, retired: false };
+			const imagesGen = managed
+				? migrateImagesGenDefault(computerUse.packageJson, this._hasInstalledBundle(pluginProfileDir, DSH_IMAGES_GEN_PLUGIN_NAME))
+				: { packageJson: computerUse.packageJson, changed: false };
+			const browser = managed
+				? migrateBrowserDefault(imagesGen.packageJson, this._hasInstalledBundle(pluginProfileDir, DSH_BROWSER_PLUGIN_NAME))
+				: { packageJson: imagesGen.packageJson, changed: false };
 			if (removedOptional.length) {
 				this._appendLog(`optional plugins removed from profile (${removedOptional.length}): ${removedOptional.join(', ')}`);
 			}
@@ -3348,13 +3362,19 @@ export class DshHostSupervisor extends Disposable {
 			await this._syncOfficialSessionSearchRows(pkgFile, finalBundles, legacySessionSearch);
 			// ★ 2026-11-28：`removedOptional` 也必须触发写盘 —— 否则"默认关闭"只改了内存里的
 			//   `finalBundles`（日志显示 39 项），磁盘上仍是 52 项，下一轮又原样装回来。
-			if (!merged.changed && !migrated.removed.length && !removedOptional.length && !computerUse.changed) {
+			if (!merged.changed && !migrated.removed.length && !removedOptional.length && !computerUse.changed && !imagesGen.changed && !browser.changed) {
 				return;
 			}
 			// 原子写：dsh 可能同时读这份 package.json（写一半被读到 ⇒ profile 解析失败）
 			const tmp = pkgFile + '.tmp-' + process.pid;
-			await fsp.writeFile(tmp, serializeProfilePackageJson(computerUse.packageJson), 'utf8');
+			await fsp.writeFile(tmp, serializeProfilePackageJson(browser.packageJson), 'utf8');
 			await fsp.rename(tmp, pkgFile);
+			if (browser.changed) {
+				this._appendLog('profile bundles: applied the browser bundle default');
+			}
+			if (imagesGen.changed) {
+				this._appendLog('profile bundles: applied the chat creation bundle default');
+			}
 			if (computerUse.enabled || computerUse.retired) {
 				this._appendLog(`profile bundles: official CUA ${computerUse.enabled ? 'enabled by default' : 'unchanged'}${computerUse.retired ? '; retired legacy computer bundle' : ''}`);
 			}
@@ -3723,6 +3743,48 @@ export class DshHostSupervisor extends Disposable {
 		//   找 dsh-runtime/ 里的 profile 种子；modulePluginDirs / browserPluginDir 都空时不该直接放弃。
 		const sample = this._opts.modulePluginDirs[0]?.[1] ?? this._opts.browserPluginDir ?? this._opts.bridgePluginDir;
 		return sample ? dirname(sample) : undefined;
+	}
+
+	private _isManagedDefaultProfile(profile: string, env: NodeJS.ProcessEnv): boolean {
+		return profile === DSH_DEFAULT_PROFILE && !!this._opts.defaultDshHome && !!env.DSH_HOME
+			&& normalizeExistingPath(env.DSH_HOME) === normalizeExistingPath(this._opts.defaultDshHome);
+	}
+
+	private _hasInstalledBundle(profileDir: string, name: string): boolean {
+		const installed = join(profileDir, 'node_modules', ...name.split('/'));
+		const manifest = join(installed, 'package.json');
+		return this._readPkgField(manifest, 'name') === name
+			&& !!this._readPkgVersion(manifest) && existsSync(join(installed, 'cordis.patch.yml'))
+			&& this._readEntryFile(installed) !== undefined;
+	}
+
+	private async _managedImagesGenSource(profile: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+		const root = this._bundledPluginsRoot();
+		if (!root || !this._isManagedDefaultProfile(profile, env)) {
+			return undefined;
+		}
+		const source = join(root, DSH_IMAGES_GEN_PLUGIN_DIR);
+		// Keep this companion off the CLI installer, which automatically adds bundle membership.
+		if (!this._canInstallLocally(DSH_IMAGES_GEN_PLUGIN_NAME, source)) {
+			return undefined;
+		}
+		const profileDir = this._profileDir(profile, env);
+		try {
+			const manifest = JSON.parse(await fsp.readFile(this._profileManifest(profile, env), 'utf8')) as { dependencies?: Record<string, string> };
+			const spec = manifest.dependencies?.[DSH_IMAGES_GEN_PLUGIN_NAME];
+			if (typeof spec === 'string' && spec.startsWith('file:')) {
+				const target = resolve(profileDir, spec.slice('file:'.length));
+				const staging = normalizeExistingPath(join(profileDir, '.vssaros', 'plugins'));
+				if (normalizeExistingPath(target) === normalizeExistingPath(source)
+					|| (normalizeExistingPath(dirname(target)) === staging && basename(target).startsWith(`${DSH_IMAGES_GEN_PLUGIN_NAME}-`))) {
+					return source;
+				}
+			}
+			// Existing non-product dependency specs and unregistered installs are not ours to replace.
+			return spec === undefined && !existsSync(join(profileDir, 'node_modules', DSH_IMAGES_GEN_PLUGIN_NAME, 'package.json')) ? source : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
 	public resumeAfterAppUpdate(): void {

@@ -6,13 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-/** Revision 8: retire the local desktop relay; select official CUA on the Host, not in the seed. */
-export const SEED_GENERATOR_REVISION = 8;
+/** Revision 9: ship the creative bundle, but leave activation to the managed Host. */
+export const SEED_GENERATOR_REVISION = 9;
 export const CHAT_SURFACE_SEED_PACKAGE = '@vssaros/dsh-chat-surface';
+export const IMAGES_GEN_SEED_PACKAGE = 'vssaros-images-gen';
 const CHAT_SURFACE_ARCHIVE_PREFIX = 'vssaros-dsh-chat-surface-';
 const PROFILE_ARCHIVES = '.vssaros/plugins';
 const CHAT_SURFACE_LOCK_RE = /file:[^\r\n"'{}\[\],]*?\/vssaros-dsh-chat-surface-[0-9A-Za-z.+-]+\.tgz/g;
-export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar']);
+export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', IMAGES_GEN_SEED_PACKAGE]);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 
 export function relativizeSeedPaths(profileDir) {
@@ -47,6 +48,24 @@ export function relativizeSeedPaths(profileDir) {
 export function isRepoSeedPlugin(name) {
 	return typeof name === 'string' && name !== '@vssaros/dsh-computer'
 		&& (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_SEED_PLUGINS.includes(name));
+}
+
+/** DSH `plugin add` registers newly added bundles; the seed must not select this optional bundle. */
+export function leaveSeedImagesGenInactive(profileDir) {
+	const file = path.join(profileDir, 'package.json');
+	const manifest = readJson(file);
+	const profile = manifest.dsh?.profile;
+	if (profile?.bundles?.includes(IMAGES_GEN_SEED_PACKAGE)) {
+		profile.bundles = profile.bundles.filter(name => name !== IMAGES_GEN_SEED_PACKAGE);
+		fs.writeFileSync(file, JSON.stringify(manifest, undefined, 2) + '\n');
+	}
+}
+
+export function assertSeedImagesGenInactive(profileDir) {
+	const manifest = readJson(path.join(profileDir, 'package.json'));
+	if (manifest.dsh?.profile?.bundles?.includes(IMAGES_GEN_SEED_PACKAGE)) {
+		throw new Error(`profile seed must not activate ${IMAGES_GEN_SEED_PACKAGE}`);
+	}
 }
 
 /** CUA is selected once in the managed profile; neither desktop bundle belongs to its build-time seed. */

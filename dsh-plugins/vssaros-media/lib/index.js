@@ -125,6 +125,9 @@ function ideMissingOp(what) {
 /** 产物下载上限（视频可能很大）：超过就**不入库**，只把 URL 回给会话。 */
 const IMPORT_MAX_BYTES = 512 * 1024 * 1024;
 const IMPORT_TIMEOUT_MS = 3 * 60 * 1000;
+const GENERATED_MEDIA_LIMIT = 4;
+const MEDIA_ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const VIDEO_PREVIEW_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
 
 /** content-type → { mime, ext }（认不出来的按 kind 兜底）。 */
 function mimeInfoOf(contentType, kind, urlStr) {
@@ -212,7 +215,7 @@ async function importExternalOutput(store, { kind, url, prompt, model, posterUrl
  */
 async function importOutputs(store, kind, list, prompt, model) {
 	const out = [];
-	for (const item of (Array.isArray(list) ? list : []).slice(0, 4)) {
+	for (const item of (Array.isArray(list) ? list : []).slice(0, GENERATED_MEDIA_LIMIT)) {
 		const one = await importExternalOutput(store, {
 			kind,
 			url: item?.url,
@@ -847,6 +850,18 @@ function toolDefinitions(state, config) {
 						+ (value.media?.length ? `（已入库 ${value.media.length} 条并归档）` : '（产物没下下来，只留了 URL）')
 					: `生成失败：${value.error ?? '未知原因'}`,
 			}],
+			presentationMeta: (_args, value) => {
+				if (value?.ok !== true || !Array.isArray(value.videos)) { return null; }
+				// Only persist media-store IDs, never the provider URL, poster, or archive path.
+				// `media` omits failed entries; IDs are an ordered list of playable candidates,
+				// not positions in `videos`. This projection also serves the conversation gallery.
+				const total = value.videos.length;
+				const assetIds = Array.isArray(value.media) ? value.media
+					.map(asset => asset?.id)
+					.filter(id => typeof id === 'string' && MEDIA_ASSET_ID.test(id))
+					.slice(0, Math.min(total, GENERATED_MEDIA_LIMIT)) : [];
+				return { videoPreview: { version: 1, total, assetIds } };
+			},
 		},
 		execute: async (params) => {
 			const prompt = String(params?.prompt ?? '').trim();
@@ -871,8 +886,21 @@ function toolDefinitions(state, config) {
 				if (videos.length === 0) { throw new Error('LightAI 视频生成完成但没返回视频 URL'); }
 				// ★ 2026-10-27：产物**下载入库**（入库即自动归档）—— 以前只回 URL，库里有图没视频。
 				//   best-effort：下不来就只留 URL（见 importExternalOutput 的三条不变量）。
-				const media = await importOutputs(ownStoreOf(config), 'video', videos, prompt, out.modelId);
-				return { ok: true, videos, model: out.modelId, ...(media.length ? { media } : {}) };
+				let store;
+				try { store = ownStoreOf(config); } catch { /* 媒体库无法打开时，仍返回既有视频结果。 */ }
+				const media = store ? await importOutputs(store, 'video', videos, prompt, out.modelId) : [];
+				// Alpha.4 validates lossless JSON before projecting the tool result. Omit absent
+				// optional fields (LightAI sets posterUrl to undefined when no cover is returned).
+				return {
+					ok: true,
+					videos: videos.map(({ url, posterUrl, coverUrl }) => ({
+						url,
+						...(posterUrl !== undefined ? { posterUrl } : {}),
+						...(coverUrl !== undefined ? { coverUrl } : {}),
+					})),
+					...(out.modelId !== undefined ? { model: out.modelId } : {}),
+					...(media.length ? { media: media.map(({ id, archivePath }) => archivePath ? { id, archivePath } : { id }) } : {}),
+				};
 			}
 			const hint = needLightAIDefault(state, target);
 			if (hint) { throw new Error(hint); }
@@ -1511,14 +1539,23 @@ async function handleMediaApi(config, { req, res, url, authenticatedUrl }) {
 		}
 		if (path.startsWith('bytes/') && method === 'GET') {
 			const id = decodeURIComponent(path.slice('bytes/'.length));
+			const videoPreview = url.searchParams.get('preview') === 'video';
 			// ★ 2026-10-26（真机卡顿）：这里原来 `readFileSync` ⇒ 一次要几十个大文件（尤其**视频**）时
 			//   Host 主线程被同步 I/O 顶住，整个 dsh 界面连切页签都卡。改成异步读。
 			const loaded = await store.readBytesAsync(id);
 			if (!loaded) { reply(404, { ok: false, error: '没有这张资产（或文件已不在）' }); return; }
+			// Chat opts into safe video playback without changing existing raw media-library reads.
+			const mime = loaded.asset.mime || 'application/octet-stream';
+			if (videoPreview && (loaded.asset.kind !== 'video' || !VIDEO_PREVIEW_TYPES.has(mime))) {
+				reply(415, { ok: false, error: '不支持预览此视频格式' });
+				return;
+			}
 			res.writeHead(200, {
-				'content-type': loaded.asset.mime || 'application/octet-stream',
+				'content-type': mime,
 				'content-length': String(loaded.bytes.length),
-				'cache-control': 'private, max-age=31536000, immutable',
+				// Revalidate availability in chat on the next load, including after a purge.
+				'cache-control': videoPreview ? 'no-store' : 'private, max-age=31536000, immutable',
+				...(videoPreview ? { 'x-content-type-options': 'nosniff' } : {}),
 			});
 			res.end(loaded.bytes);
 			return;

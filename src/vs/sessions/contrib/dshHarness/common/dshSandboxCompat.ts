@@ -31,9 +31,8 @@
  * ⇒ 启动时自己探一次（`probeLabelWriteOnce`），探不通就把沙箱模式降到
  * {@link SANDBOX_FALLBACK_MODE}（`danger-full-access`：文件沙箱不再限制，也就不再需要 ACL grant ✓）。
  *
- * ⚠ **只降沙箱、不动审批**：`approval` 行（`cordis.patch.yml:245`）读的是 `DSH_PERMISSION_MODE`
- * 环境变量，默认 `workspace-write` ⇒ `ask`。我们**不改那个环境变量** —— 一改，`approval` 会一起变成
- * `never` ✗✗（等于顺手把审批闸也拆了）。降级只经覆盖层打 `sandbox-policy` 这一行 ✓。
+ * 兼容覆盖层保留历史 `(danger-full-access, ask)` 组合，不改 `DSH_PERMISSION_MODE`。
+ * 受管宿主的审批服务根据会话有效预设处理自动批准，而不是根据文件沙箱状态推断。
  */
 
 import { homedir } from 'os';

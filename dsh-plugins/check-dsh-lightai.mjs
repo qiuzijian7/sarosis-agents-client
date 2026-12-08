@@ -211,6 +211,23 @@ const fastSleep = () => new Promise(r => setTimeout(r, 1));
 	if (!failed('④')) { ok('④ 旧会话被拒 ⇒ 开登录页 ⇒ cookie 变了才校验 ⇒ 落盘 + 关 tab'); }
 }
 
+// A failed silent lookup must not prevent an interactive login.
+{
+	const credentials = fakeCredentials({ [la.LIGHTAI_COOKIE_REF]: 'sessionid=bad; uid=bad' });
+	const br = fakeBrowser({ afterOpen: jarOf(SID, UID), afterPolls: 1 });
+	const cookies = br.loginSession.cookies;
+	br.loginSession.cookies = async name => { if (!br.opens.length) { throw new Error('silent browser unavailable'); } return cookies(name); };
+	const svc = la.createLightAIService({ credentials, browser: () => br, fetchImpl: fakeLightAI(), sleep: fastSleep });
+	await svc.signIn().catch(e => fail('④-续 静默浏览器失败后应打开登录页：' + e.message));
+	if (br.opens.length !== 1 || !(await svc.status()).signedIn) { fail('④-续 应成功通过交互窗口登录'); }
+	br.loginSession.open = async () => { throw new Error('visible browser unavailable'); };
+	const failedLogin = la.createLightAIService({ credentials: fakeCredentials({ [la.LIGHTAI_COOKIE_REF]: 'sessionid=bad; uid=bad' }), browser: () => br, fetchImpl: fakeLightAI(), sleep: fastSleep });
+	br.loginSession.cookies = async () => [];
+	await failedLogin.signIn().catch(() => undefined);
+	const status = await failedLogin.status();
+	if (!status.expired || !/visible browser unavailable/.test(status.error ?? '')) { fail('④-续 过期提示不能覆盖开窗错误'); }
+}
+
 // ── ⑤ 取消 / 没有浏览器插件 ────────────────────────────────────────────────
 {
 	const credentials = fakeCredentials();
@@ -361,6 +378,7 @@ const fastSleep = () => new Promise(r => setTimeout(r, 1));
 	else {
 		if (/rightbarFile/.test(lhBlock)) { fail('⑩ 登录专用 CdpHost 不许接 rightbarFile（会被右栏抢回去）✗'); }
 		if (!/dedicatedOnly:\s*true/.test(lhBlock)) { fail('⑩ 登录专用 CdpHost 只该认自己拉起的实例 ✗'); }
+		if (!/dynamicDedicatedPort:\s*true/.test(lhBlock)) { fail('⑩ 登录专用浏览器必须使用动态端口'); }
 		if (!/browser-profile-login/.test(lhBlock)) { fail('⑩ 登录窗口必须用独立 profile（不能与主 host 抢 Chrome 实例）✗'); }
 	}
 	if (!/baseClient:\s*loginBaseClient/.test(browserIdx) || !/loginInvoke\(\{ op: 'command'/.test(browserIdx)) { fail('⑩ 登录会话的页面 / cookie 调用没走独立宿主 ✗'); }

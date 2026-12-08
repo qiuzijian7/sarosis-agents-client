@@ -35,7 +35,8 @@
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, promises as fsp } from 'fs';
 import { dirname, join, resolve } from '../../../../base/common/path.js';
-import { DSH_OFFICIAL_CUA_BUNDLE, preserveOfficialComputerUseChoice, serializeProfilePackageJson } from '../common/dshPluginActivation.js';
+import { DSH_IMAGES_GEN_PLUGIN_NAME } from '../common/dshHarness.js';
+import { DSH_OFFICIAL_CUA_BUNDLE, preserveBrowserChoice, preserveImagesGenChoice, preserveOfficialComputerUseChoice, serializeProfilePackageJson } from '../common/dshPluginActivation.js';
 import { copyDirectoryConcurrently, copyFileWithRetry } from './dshConcurrentCopy.js';
 import { stagePluginDir } from './dshPluginStaging.js';
 import { isSharedProfile } from './dshSharedProfile.js';
@@ -144,7 +145,7 @@ export interface IBundledPluginSyncOptions {
 }
 
 /** 与 prepack 的 `discoverRepoPluginDirs` 同口径：只同步仓库自带插件，不碰官方/用户插件。 */
-const BUNDLED_REPO_UNSCOPED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
+const BUNDLED_REPO_UNSCOPED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode', DSH_IMAGES_GEN_PLUGIN_NAME]);
 
 export function isBundledRepoPluginName(name: string): boolean {
 	return name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || BUNDLED_REPO_UNSCOPED.has(name);
@@ -316,6 +317,8 @@ export async function syncProfilePluginLayer(
 		}
 	}
 	const computerUse = preserveOfficialComputerUseChoice(seedManifest, currentManifest);
+	const imagesGen = preserveImagesGenChoice(computerUse.packageJson, currentManifest);
+	const browser = preserveBrowserChoice(imagesGen.packageJson, currentManifest);
 
 	for (const entry of seedEntries) {
 		const from = join(seedDir, entry.name);
@@ -332,10 +335,10 @@ export async function syncProfilePluginLayer(
 			await fsp.rm(to, { recursive: true, force: true }).catch(() => undefined);
 		}
 		// Publish the combined manifest atomically; a partial upgrade must not erase the user choice.
-		if (entry.name === 'package.json' && computerUse.changed) {
+		if (entry.name === 'package.json' && (computerUse.changed || imagesGen.changed || browser.changed)) {
 			const temp = `${to}.runtime-sync-${process.pid}`;
 			try {
-				await fsp.writeFile(temp, serializeProfilePackageJson(computerUse.packageJson), 'utf8');
+				await fsp.writeFile(temp, serializeProfilePackageJson(browser.packageJson), 'utf8');
 				await fsp.rename(temp, to);
 			} finally {
 				await fsp.rm(temp, { force: true }).catch(() => undefined);
@@ -348,7 +351,7 @@ export async function syncProfilePluginLayer(
 }
 
 /**
- * 版本对应的 profile 种子目录；不存在/缺 `package.json` ⇒ `undefined`（绝不返回半成品目录）。
+ * 只选择带匹配完成标记和 `package.json` 的种子；构建期间清单会先于归档校验写入。
  *
  * @param runtimeRoot **dsh-runtime 目录本身**（打包版 `<appPath>/dsh-runtime`，dev 仓库根 `dsh-runtime/`），
  *   其内部按 `<version>/profile-seed/profiles/<profile>` 组织。注意不是 `<appPath>`：
@@ -358,8 +361,14 @@ export function profileSeedDirFor(runtimeRoot: string | undefined, dshVersion: s
 	if (!runtimeRoot || !dshVersion || !profile) {
 		return undefined;
 	}
-	const dir = join(runtimeRoot, dshVersion, 'profile-seed', 'profiles', profile);
-	return existsSync(join(dir, 'package.json')) ? dir : undefined;
+	const seedRoot = join(runtimeRoot, dshVersion, 'profile-seed');
+	const dir = join(seedRoot, 'profiles', profile);
+	try {
+		const marker = JSON.parse(readFileSync(join(seedRoot, 'seed.json'), 'utf8')) as { dsh?: string } | null;
+		return marker?.dsh === dshVersion && existsSync(join(dir, 'package.json')) ? dir : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**

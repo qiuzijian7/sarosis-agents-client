@@ -23,7 +23,10 @@ import assert from 'assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
+import { DSH_BROWSER_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
+import { DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
+import { DshHostSupervisor } from '../../electron-main/dshHostSupervisor.js';
+import { DshRuntimeManager } from '../../electron-main/dshRuntimeManager.js';
 
 import {
 	copyProfileSeed, detectBundledLockDrift, planProfileRuntimeSync, PROFILE_RUNTIME_MARKER_REL, profileSeedDirFor,
@@ -153,6 +156,11 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 			const seed = path.join(root, 'dsh-runtime', '0.2.1-rc.2', 'profile-seed', 'profiles', 'vssaros');
 			fs.mkdirSync(seed, { recursive: true });
 			fs.writeFileSync(path.join(seed, 'package.json'), '{}');
+			const marker = path.join(seed, '..', '..', 'seed.json');
+			assert.strictEqual(profileSeedDirFor(path.join(root, 'dsh-runtime'), '0.2.1-rc.2', 'vssaros'), undefined, '构建期间已写下清单但尚未发布完成标记');
+			fs.writeFileSync(marker, '{');
+			assert.strictEqual(profileSeedDirFor(path.join(root, 'dsh-runtime'), '0.2.1-rc.2', 'vssaros'), undefined, '写到一半的完成标记不可用');
+			fs.writeFileSync(marker, JSON.stringify({ dsh: '0.2.1-rc.2' }));
 			assert.strictEqual(profileSeedDirFor(path.join(root, 'dsh-runtime'), '0.2.1-rc.2', 'vssaros'), seed,
 				'runtimeRoot 本身就是 dsh-runtime 目录，不许再拼一层');
 			assert.strictEqual(profileSeedDirFor(path.join(root, 'dsh-runtime'), '0.2.1-alpha.3', 'vssaros'), undefined,
@@ -265,6 +273,157 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		assert.match(body, /plan\.kind === 'warn-no-seed'/, '没种子必须只警告');
 		assert.ok(!/if \(existsSync\(manifest\)\) \{\s*\n\s*return;/.test(body),
 			'★ 旧「存在即 return」不许回来（那正是 11-12 控制桥不可用的根因）');
+	});
+
+	test('runtime 换版保留创作插件的实际开关和独立默认标记', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-layer-images-'));
+		try {
+			const images = 'vssaros-images-gen';
+			const seed = path.join(root, 'seed');
+			const profile = path.join(root, 'profile');
+			fs.mkdirSync(seed);
+			fs.mkdirSync(profile);
+			const profileManifest = path.join(profile, 'package.json');
+			const seedManifest = path.join(seed, 'package.json');
+			for (const applied of [false, true]) {
+				for (const enabled of [false, true]) {
+					const live = {
+						dsh: { profile: { bundles: enabled ? ['old-base', images] : ['old-base'] } },
+						...(applied ? { vssaros: { imagesGenDefaultApplied: true } } : {}),
+					};
+					const seedJson = {
+						dsh: { profile: { bundles: enabled ? ['new-base'] : ['new-base', images] } },
+						vssaros: { imagesGenDefaultApplied: true, unrelated: 1 },
+					};
+					fs.writeFileSync(profileManifest, JSON.stringify(live));
+					fs.writeFileSync(seedManifest, JSON.stringify(seedJson));
+					await syncProfilePluginLayer(seed, profile);
+					const upgraded = JSON.parse(fs.readFileSync(profileManifest, 'utf8'));
+					assert.deepStrictEqual(parseProfileBundles(upgraded), enabled ? ['new-base', images] : ['new-base']);
+					assert.strictEqual(upgraded.vssaros.imagesGenDefaultApplied, applied ? true : undefined);
+					assert.strictEqual(upgraded.vssaros.unrelated, 1);
+					assert.deepStrictEqual(JSON.parse(fs.readFileSync(seedManifest, 'utf8')), seedJson);
+				}
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('内置浏览器仅在受管配置第一次启动或升级时默认启用，换版后保留关闭', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-start-browser-'));
+		const home = path.join(root, 'owned');
+		const seed = path.join(root, 'seed');
+		const name = DSH_BROWSER_PLUGIN_NAME;
+		const supervisor = new DshHostSupervisor({
+			runtime: new DshRuntimeManager(root, () => undefined), runDir: root,
+			foundationPluginDir: undefined, bridgePluginDir: undefined, chatSurfacePluginDir: undefined,
+			modulePluginDirs: [], defaultDshHome: home, instanceId: 'browser-default-test', log: () => undefined,
+		});
+		try {
+			fs.mkdirSync(seed);
+			const seeded = { dsh: { profile: { bundles: [DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, name] } } };
+			fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify(seeded));
+			for (const scenario of ['fresh', 'upgrade', 'external'] as const) {
+				const targetHome = scenario === 'external' ? path.join(root, 'external') : home;
+				const dir = path.join(targetHome, 'profiles', DSH_DEFAULT_PROFILE);
+				const manifest = path.join(dir, 'package.json');
+				const dsh = { bin: path.join(root, 'runtime', 'bin.js'), version: '0.2.3-alpha.4', source: 'setting' } as const;
+				const startup = () => supervisor['_ensureProfileBundles'](DSH_DEFAULT_PROFILE, dsh, { DSH_HOME: targetHome }, [[name, undefined, name]], dir);
+				const readProfile = () => JSON.parse(fs.readFileSync(manifest, 'utf8'));
+				fs.mkdirSync(dir, { recursive: true });
+				const base = [DSH_OFFICIAL_SESSION_SEARCH_BUNDLE];
+				fs.writeFileSync(manifest, JSON.stringify(scenario === 'fresh' ? { ...seeded, dsh: { profile: { bundles: base } } } : { dsh: { profile: { bundles: base } }, vssaros: { imagesGenDefaultApplied: true } }));
+				await startup();
+				assert.deepStrictEqual(parseProfileBundles(readProfile()), base);
+				assert.strictEqual(readProfile().vssaros?.browserDefaultApplied, undefined);
+				const installed = path.join(dir, 'node_modules', ...name.split('/'));
+				fs.mkdirSync(installed, { recursive: true });
+				fs.writeFileSync(path.join(installed, 'package.json'), JSON.stringify({ name, version: '0.4.31', main: './index.js' }));
+				fs.writeFileSync(path.join(installed, 'cordis.patch.yml'), '[]');
+				fs.writeFileSync(path.join(installed, 'index.js'), 'export {};');
+				await startup();
+				const after = readProfile();
+				const managed = scenario !== 'external';
+				assert.strictEqual(parseProfileBundles(after).includes(name), managed);
+				assert.strictEqual(after.vssaros?.browserDefaultApplied, managed ? true : undefined);
+				if (managed) {
+					fs.writeFileSync(manifest, JSON.stringify(setBundleEnabled(after, name, false).packageJson));
+					await syncProfilePluginLayer(seed, dir);
+					await startup();
+					assert.deepStrictEqual(parseProfileBundles(readProfile()), base);
+					assert.strictEqual(readProfile().vssaros.browserDefaultApplied, true);
+				}
+				// Leave the next scenario a clean installation fixture.
+				fs.rmSync(installed, { recursive: true, force: true });
+			}
+		} finally {
+			supervisor.dispose();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('开发运行时仅给受管默认 profile 应用创作插件默认值，且不替换手装来源', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-start-images-'));
+		const home = path.join(root, 'owned');
+		const pluginRoot = path.join(root, 'dsh-plugins');
+		const images = DSH_IMAGES_GEN_PLUGIN_NAME;
+		const source = path.join(pluginRoot, images);
+		const sourceManifest = { name: images, version: '0.2.0', main: './lib/index.js' };
+		const supervisor = new DshHostSupervisor({
+			runtime: new DshRuntimeManager(root, () => undefined),
+			runDir: root,
+			foundationPluginDir: undefined,
+			bridgePluginDir: path.join(pluginRoot, 'vssaros-bridge'),
+			chatSurfacePluginDir: undefined,
+			modulePluginDirs: [],
+			defaultDshHome: home,
+			instanceId: 'creative-start-test',
+			log: () => undefined,
+		});
+		try {
+			fs.mkdirSync(source, { recursive: true });
+			fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify(sourceManifest));
+			for (const [dshHome, profile, enabled] of [
+				[home, DSH_DEFAULT_PROFILE, true],
+				[path.join(root, 'custom-home'), DSH_DEFAULT_PROFILE, false],
+				[home, 'custom-profile', false],
+			] as const) {
+				const profileDir = path.join(dshHome, 'profiles', profile);
+				const manifestPath = path.join(profileDir, 'package.json');
+				const dsh = { bin: path.join(root, 'runtime', 'bin.js'), version: '0.2.3-alpha.4', source: 'setting' } as const;
+				const env = { DSH_HOME: dshHome };
+				const startup = () => supervisor['_ensureProfileBundles'](profile, dsh, env, [[images, source, images]], profileDir);
+				const readProfile = () => JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+				fs.mkdirSync(profileDir, { recursive: true });
+				const initial = { dsh: { profile: { bundles: [DSH_OFFICIAL_SESSION_SEARCH_BUNDLE] } } };
+				fs.writeFileSync(manifestPath, JSON.stringify(initial));
+				assert.strictEqual(await supervisor['_managedImagesGenSource'](profile, env), enabled ? source : undefined);
+				await startup();
+				assert.deepStrictEqual(readProfile(), initial);
+
+				const installed = path.join(profileDir, 'node_modules', images);
+				fs.mkdirSync(path.join(installed, 'lib'), { recursive: true });
+				fs.writeFileSync(path.join(installed, 'package.json'), JSON.stringify(sourceManifest));
+				fs.writeFileSync(path.join(installed, 'cordis.patch.yml'), '[]');
+				fs.writeFileSync(path.join(installed, 'lib', 'index.js'), 'export {};');
+				const manual = { ...initial, dependencies: { [images]: '0.9.0' } };
+				fs.writeFileSync(manifestPath, JSON.stringify(manual));
+				assert.strictEqual(await supervisor['_managedImagesGenSource'](profile, env), undefined);
+				await startup();
+				const after = readProfile();
+				assert.strictEqual(parseProfileBundles(after).includes(images), enabled);
+				assert.strictEqual(after.vssaros?.imagesGenDefaultApplied, enabled ? true : undefined);
+				assert.deepStrictEqual(after.dependencies, manual.dependencies);
+				const disabled = setBundleEnabled(after, images, false).packageJson;
+				fs.writeFileSync(manifestPath, JSON.stringify(disabled));
+				await startup();
+				assert.deepStrictEqual(readProfile(), disabled);
+			}
+		} finally {
+			supervisor.dispose();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test('7) supervisor 仍不引用 state.json 指针语义（多版本机制没有复活）', () => {

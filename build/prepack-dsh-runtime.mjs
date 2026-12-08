@@ -32,15 +32,16 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, leaveSeedImagesGenInactive, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
 import { patchDshSessionSurface } from './saros/patch-dsh-session-surface.mjs';
 import { patchDshForgeGithub } from './saros/patch-dsh-forge-github.mjs';
+import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approval.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
+const UNSCOPED_VENDORED = new Set([...UNSCOPED_SEED_PLUGINS, 'dsh-deep-ptc-mode']);
 const manifestPath = join(root, 'dsh-plugins', 'dsh-compat.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
@@ -248,6 +249,7 @@ if (existsSync(bin) && !force) {
 		patchDshMultiRootAcl(target);
 		patchDshSessionSurface(target);
 		patchDshForgeGithub(target);
+		patchDshFullAccessApproval(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
 		process.exit(0);
@@ -287,6 +289,7 @@ patchDshProfileMoves(target);
 patchDshMultiRootAcl(target);
 patchDshSessionSurface(target);
 patchDshForgeGithub(target);
+patchDshFullAccessApproval(target);
 prune(target);
 console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
 
@@ -466,6 +469,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			const gaps = seedPluginGaps(profileDir, wantPlugins);
 			try {
 				assertSeedComputerUsePolicy(profileDir, marker.plugins);
+				assertSeedImagesGenInactive(profileDir);
 				await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 			} catch (error) {
 				gaps.push(String(error?.message ?? error));
@@ -610,6 +614,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		}
 		console.log(`[prepack-dsh] seed plugin: ${pkg.name}@${pkg.version}`);
 	}
+	leaveSeedImagesGenInactive(profileDir);
 	// 起一次 Host 让 web 模板依赖全部落盘（首启的 pnpm 下载就发生在这步），看到 URL 行即杀。
 	console.log('[prepack-dsh] booting Host once against the seed to materialize web-template deps…');
 	const { spawn } = await import('node:child_process');
@@ -694,6 +699,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	}
 	assertSeedCoversStartupBundles(profileDir, runtimeDir);
 	assertSeedComputerUsePolicy(profileDir, wantPlugins);
+	assertSeedImagesGenInactive(profileDir);
 	await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);

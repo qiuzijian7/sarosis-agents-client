@@ -396,6 +396,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 			//   的完整性门禁按整目录逐文件比对，会直接判 criticalMissing。
 			'dsh-plugins/*/locale/**',
 			'dsh-plugins/*/assets/**',
+			'dsh-plugins/vssaros-images-gen/icon.svg',
 			'dsh-plugins/*/compatibility.json',
 			'dsh-plugins/*/*.md',
 			], { base: '.', allowEmpty: true });

@@ -205,6 +205,8 @@ async function referenceBytes(ref, fetchImpl) {
 }
 
 const abortError = () => Object.assign(new Error('已取消'), { name: 'AbortError' });
+const safeStatusCode = value => Number.isSafeInteger(value) && Math.abs(value) <= 999_999 ? value : null;
+const safeHttpStatus = value => Number.isInteger(value) && value >= 100 && value < 600 ? value : null;
 
 /**
  * @param {object} deps
@@ -240,10 +242,13 @@ export function createFloodClient({ context, onAuthFailure = () => { }, fetchImp
 		return h;
 	};
 
-	const getVoucher = async (ctx, signal) => {
+	const getVoucher = async (ctx, signal, trace) => {
 		const res = await fetchImpl(`${base(ctx)}/api/light_flood/canvas/get_voucher`, { headers: headers(ctx, '', false), signal });
+		trace.httpStatus = safeHttpStatus(res.status);
 		const j = res.ok ? await res.json().catch(() => null) : null;
 		if (!res.ok || !j || j.code !== 200 || !j.data) {
+			trace.reason = res.ok ? 'voucher-rejected' : 'http-error';
+			if (res.ok) { trace.upstreamCode = safeStatusCode(j?.code); }
 			onAuthFailure();
 			throw new Error(res.ok ? 'LightAI 编排凭证获取失败（会话可能已过期，请在 设置 → 模型 → LightAI 重新登录）' : `获取 LightAI 编排凭证失败：HTTP ${res.status}`);
 		}
@@ -265,9 +270,10 @@ export function createFloodClient({ context, onAuthFailure = () => { }, fetchImp
 		return j.download_url;
 	};
 
-	const createTask = async (ctx, voucher, modelId, taskParams, prompt, apiName, signal) => {
+	const createTask = async (ctx, voucher, modelId, taskParams, prompt, apiName, signal, trace) => {
 		const def = FLOOD_MODELS[modelId];
 		const taskId = randomUUID();
+		trace.taskId = taskId;
 		const body = {
 			parent_id: 0,
 			estimated_light_points: def.lightPoints,
@@ -298,38 +304,64 @@ export function createFloodClient({ context, onAuthFailure = () => { }, fetchImp
 			}],
 		};
 		const res = await fetchImpl(`${base(ctx)}/api/task/create`, { method: 'POST', headers: headers(ctx, voucher), body: JSON.stringify(body), signal });
-		if (!res.ok) { throw new Error(`创建 LightAI 编排任务失败：HTTP ${res.status} ${String(await res.text().catch(() => '')).slice(0, 200)}`); }
+		trace.httpStatus = safeHttpStatus(res.status);
+		if (!res.ok) {
+			trace.reason = 'http-error';
+			throw new Error(`创建 LightAI 编排任务失败：HTTP ${trace.httpStatus ?? 'unknown'}`);
+		}
 		const j = await res.json().catch(() => null);
-		if (!j || j.code !== 200) { throw new Error(`创建 LightAI 编排任务失败：${j?.message || 'code=' + j?.code}`); }
+		if (!j || j.code !== 200) {
+			trace.reason = 'create-rejected';
+			trace.upstreamCode = safeStatusCode(j?.code);
+			throw new Error(`创建 LightAI 编排任务失败：code=${trace.upstreamCode ?? 'unknown'}`);
+		}
 		log(`[vssaros-lightai] 任务已创建 ${modelId} task_id=${taskId}`);
 		return taskId;
 	};
 
-	const poll = async (ctx, voucher, modelId, taskId, signal) => {
+	const poll = async (ctx, voucher, modelId, taskId, signal, trace) => {
 		const def = FLOOD_MODELS[modelId];
 		const started = now();
+		trace.attempts = 0;
 		while (now() - started < def.timeoutMs) {
 			if (signal?.aborted) { throw abortError(); }
 			await wait(pollMs, signal);
 			if (signal?.aborted) { throw abortError(); }
 			let j = null;
+			trace.attempts++;
+			delete trace.httpStatus;
+			delete trace.upstreamStatus;
 			try {
 				const res = await fetchImpl(`${base(ctx)}/api/task/list_status`, { method: 'POST', headers: headers(ctx, voucher), body: JSON.stringify({ task_id_list: [taskId] }), signal });
+				trace.httpStatus = safeHttpStatus(res.status);
+				trace.lastPoll = res.ok ? 'invalid-response' : 'http-error';
 				if (!res.ok) { continue; }   // HTTP 错误：继续重试（同扩展）
 				j = await res.json().catch(() => null);
 			} catch (e) {
 				if (signal?.aborted) { throw abortError(); }
+				trace.lastPoll = 'network-error';
 				continue;                       // 网络异常：继续重试（同扩展）
 			}
 			const st = j?.[taskId];
+			if (st) { trace.upstreamStatus = safeStatusCode(st.status); }
+			trace.lastPoll = st ? 'task-status' : j ? 'missing-task' : 'invalid-response';
 			if (!st || st.status === 0 || st.status === 1) { continue; }
-			if (st.status !== 2) { throw new Error(`LightAI 编排任务失败：${st.message || `status=${st.status}`}`); }
+			if (st.status !== 2) {
+				trace.reason = 'upstream-status';
+				// Preserve the known moderation hint, but never forward arbitrary provider text.
+				const detail = st.message === '内容审核未通过' ? '内容审核未通过' : `status=${trace.upstreamStatus ?? 'unknown'}`;
+				throw new Error(`LightAI 编排任务失败：${detail}`);
+			}
 			const result = st.data?.result ?? {};
 			const urls = extractByKeys(result, def.resultKeys);
 			const posters = def.posterKeys ? extractByKeys(result, def.posterKeys) : [];
-			if (urls.length === 0) { throw new Error(`LightAI 编排任务完成但未返回产物 URL：${JSON.stringify(result).slice(0, 200)}`); }
+			if (urls.length === 0) {
+				trace.reason = 'missing-result-url';
+				throw new Error('LightAI 编排任务完成但未返回产物 URL');
+			}
 			return { urls, posters, result };
 		}
+		trace.reason = 'timeout';
 		throw new Error(`LightAI 编排任务超时（${Math.round(def.timeoutMs / 1000)}s），task_id=${taskId}`);
 	};
 
@@ -348,15 +380,32 @@ export function createFloodClient({ context, onAuthFailure = () => { }, fetchImp
 		}
 		if (def.kind !== kind) { throw new Error(`模型 ${modelId} 不是${{ image: '图片', video: '视频', model3d: '3D', audio: '音频' }[kind] ?? kind}模型`); }
 		if (kind === 'image' && !params.prompt && !params.imageInput) { throw new Error('缺少提示词或参考图'); }
-		const ctx = await context();
-		if (signal?.aborted) { throw abortError(); }
-		const voucher = await getVoucher(ctx, signal);
-		const imageUrl = params.imageInput ? await upload(ctx, voucher, params.imageInput, signal) : undefined;
-		const { taskParams, apiName } = buildTaskParams(modelId, params, imageUrl);
-		const taskId = await createTask(ctx, voucher, modelId, taskParams, kind === 'audio' ? String(params.prompt || '').trim() : params.prompt, apiName, signal);
-		// 轮询前重取一次凭证（同扩展：建任务与轮询各取一次）
-		const pollVoucher = await getVoucher(ctx, signal);
-		const { urls, posters, result } = await poll(ctx, pollVoucher, modelId, taskId, signal);
+		let trace = { stage: 'context', reason: 'context-error' };
+		let generation;
+		try {
+			const ctx = await context();
+			if (signal?.aborted) { throw abortError(); }
+			trace = { stage: 'create-voucher', reason: 'request-error' };
+			const voucher = await getVoucher(ctx, signal, trace);
+			trace = { stage: 'prepare', reason: 'prepare-error' };
+			const imageUrl = params.imageInput ? await upload(ctx, voucher, params.imageInput, signal) : undefined;
+			const { taskParams, apiName } = buildTaskParams(modelId, params, imageUrl);
+			trace = { stage: 'create', reason: 'request-error' };
+			const taskId = await createTask(ctx, voucher, modelId, taskParams, kind === 'audio' ? String(params.prompt || '').trim() : params.prompt, apiName, signal, trace);
+			// 轮询前重取一次凭证（同扩展：建任务与轮询各取一次）
+			trace = { stage: 'poll-voucher', reason: 'request-error', taskId };
+			const pollVoucher = await getVoucher(ctx, signal, trace);
+			trace = { stage: 'poll', reason: 'poll-error', taskId };
+			generation = await poll(ctx, pollVoucher, modelId, taskId, signal, trace);
+		} catch (error) {
+			if (kind === 'image') {
+				if (signal?.aborted) { trace.reason = 'cancelled'; }
+				// Only locally assigned stages, task UUIDs and numeric upstream fields cross this boundary.
+				try { log(`[vssaros-lightai] image-generation-failed ${JSON.stringify({ modelId, ...trace })}`); } catch { /* Preserve original error. */ }
+			}
+			throw error;
+		}
+		const { urls, posters, result } = generation;
 		switch (kind) {
 			case 'image': return { modelId, images: urls.map(url => ({ url })) };
 			case 'video': return { modelId, videos: urls.map((url, i) => ({ url, posterUrl: posters[i] })) };

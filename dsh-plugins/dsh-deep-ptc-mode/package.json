@@ -1,6 +1,6 @@
 {
   "name": "dsh-deep-ptc-mode",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "description": "Deep PTC for DeepSeek Harness: interruptible jobs, selectable shells, interactive conversation cards with a precise model view, a task brief that files your goals and constraints, versioned project cards, a sortable side panel, on-demand tools and skills, and a virtual DSH for testing plugins.",
   "type": "module",
   "keywords": [

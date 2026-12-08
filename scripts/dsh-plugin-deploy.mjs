@@ -269,6 +269,9 @@ for (const dir of pluginDirs) {
 	let pkg;
 	try { pkg = JSON.parse(fs.readFileSync(path.join(srcRoot, 'package.json'), 'utf8')); } catch { continue; }
 	if (!pkg.name) { continue; }
+	// This optional bundle shares its name with user-installed copies. The managed Host
+	// owns its bundled source; this cross-profile sync cannot distinguish it from manual installs.
+	if (pkg.name === 'vssaros-images-gen') { continue; }
 
 	const entryRel = clientEntryOf(pkg);
 	const dests = [];

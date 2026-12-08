@@ -215,6 +215,7 @@ window.__ModuleLoader__.load({ id: 'dsh-deep-ptc-mode', factory: require => {
   });
   Object.assign(dictionaries.zh, {
     skillTitle: '当前上下文中的 Skill', skillLoaded: '{count} 个已加载', skillClosing: '{count} 个将在下一条消息后移除',
+    skillClosingShort: '{count} 待移除',
     skillHint: '关闭的 Skill 会在你发送下一条消息时移出上下文，历史记录不受影响。',
     skillKeepAll: '全部保留', skillCloseAll: '全部关闭', skillNoDescription: '无描述', skillThisTurn: '本轮',
     // Summaries of Deep PTC's own skills for the skill card, in the display language.
@@ -409,6 +410,7 @@ window.__ModuleLoader__.load({ id: 'dsh-deep-ptc-mode', factory: require => {
   });
   Object.assign(dictionaries.en, {
     skillTitle: 'Skills in context', skillLoaded: '{count} loaded', skillClosing: '{count} leave after your next message',
+    skillClosingShort: '{count} pending',
     skillHint: 'A closed skill leaves the model context when you send your next message. The history stays complete.',
     skillKeepAll: 'Keep all', skillCloseAll: 'Close all', skillNoDescription: 'No description', skillThisTurn: 'this turn',
     // Summaries of Deep PTC's own skills for the skill card, in the display language.
@@ -645,7 +647,16 @@ ${DARK} .dpt-card{--dpt-card-fill:var(--dsw-static-neutral-850,#1a1f29)}
 .dpt-card-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dpt-card-sub{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#667085);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dpt-card-sub [data-tone="warn"]{color:var(--dsw-alias-state-warn-primary,#b45309)}
+.dpt-skill-summary{gap:8px;padding:6px 12px;cursor:pointer;list-style:none}
+.dpt-skill-summary .dpt-card-icon{width:24px;height:24px;border-radius:7px}
+.dpt-skill-summary .dpt-card-titles{flex-direction:row;align-items:center;gap:8px}
+.dpt-skill-summary .dpt-card-sub{flex:none}
+.dpt-skills{container-type:inline-size}
+.dpt-skill-pending{flex:none;white-space:nowrap;color:var(--dsw-alias-state-warn-primary,#b45309);font-size:11px}
+.dpt-skill-pending-short{display:none}
+@container (max-width:420px){.dpt-skill-pending-long{display:none}.dpt-skill-pending-short{display:inline}}
 .dpt-card-actions{flex:none;display:flex;gap:6px}
+.dpt-skills>.dpt-card-actions{justify-content:flex-end;padding:2px 12px 6px}
 .dpt-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;border:1px solid color-mix(in srgb,var(--dpt-accent) 35%,transparent);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#101828);font:inherit;font-size:12px;font-weight:500;line-height:18px;white-space:nowrap;cursor:pointer;transition:background-color 120ms,border-color 120ms,opacity 120ms}
 .dpt-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dpt-accent) 8%,var(--dsw-alias-bg-base,#fff))}
 .dpt-card .dpt-btn{border:.5px solid var(--dsw-alias-border-l3,#c9d0db);background:var(--dsw-alias-button-floating-fill,#fff);font-weight:400}
@@ -898,6 +909,21 @@ ${DARK} .dpt-virtual{background:var(--dsw-static-neutral-850,#1b1f27)}
 .dpt-cards-live{display:flex;flex-direction:column;gap:8px;margin:0 0 8px;max-height:min(55vh,520px);overflow:auto}
 .dpt-cards-live-note{margin:0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#667085)}
 .dpt-tb{--cc-accent:var(--cc-s3)}
+.dpt-tb-summary{cursor:pointer;list-style:none;align-items:center}
+:is(.dpt-tb-summary,.dpt-skill-summary)::-webkit-details-marker{display:none}
+.dpt-tb-summary:hover{background:var(--cc-track)}
+.dpt-tb-summary:focus-visible{outline:2px solid var(--cc-ink-2);outline-offset:-3px;border-radius:inherit}
+.dpt-skill-summary:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}
+.dpt-skill-summary:focus-visible{outline:2px solid var(--dpt-accent,#3370ff);outline-offset:-3px;border-radius:inherit}
+.dpt-card-chevron{display:grid;place-items:center;flex:none;margin-left:auto;color:var(--dsw-alias-label-tertiary,#667085)}
+.dpt-tb .dpt-card-chevron{color:var(--cc-ink-3)}
+details[open]>summary .dpt-card-chevron{transform:rotate(90deg)}
+.dpt-tb:not([open])>.dpt-tb-summary{padding:6px 12px;gap:8px}
+.dpt-tb:not([open]) .dpt-tb-summary .dpt-cc-icon{width:24px;height:24px;border-radius:7px}
+.dpt-tb:not([open]) .dpt-tb-summary .dpt-cc-titles{flex-direction:row;align-items:center;gap:8px;padding:0}
+.dpt-tb:not([open]) .dpt-tb-summary .dpt-cc-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dpt-tb:not([open]) .dpt-tb-summary .dpt-cc-sub{flex:none;white-space:nowrap}
+.dpt-tb:not([open]) .dpt-tb-summary [data-brief-expanded]{display:none}
 .dpt-tb-body{display:flex;flex-direction:column;gap:10px;padding:6px 14px 10px}
 .dpt-tb-group{display:flex;flex-direction:column;gap:4px}
 .dpt-tb-group-label{font-size:11px;line-height:15px;font-weight:600;letter-spacing:.04em;color:var(--cc-ink-3)}
@@ -1513,6 +1539,9 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
   const SkillIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
     h('path', { d: 'M3.5 2.75h6.25L12.5 5.5v7.75H3.5z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
     h('path', { d: 'M9.5 2.75V5.75h3M5.75 8.5h4.5M5.75 10.75h3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }));
+  const DisclosureChevron = () => h('span', { className: 'dpt-card-chevron', 'aria-hidden': true },
+    h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none' },
+      h('path', { d: 'm6 4 4 4-4 4', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' })));
 
   function SkillSwitch({ on, disabled, label, onChange }) {
     return h('button', { type: 'button', role: 'switch', className: 'dpt-switch', 'aria-checked': on, 'aria-label': label, title: label, disabled,
@@ -1551,19 +1580,23 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       try { await action(); } catch { /* the projection is authoritative */ } finally { setBusy(false); }
     }
     const closing = state.skills.filter(row => !row.enabled).length;
+    const closingText = closing ? tf(t, 'skillClosing', { count: closing }) : '';
     const rows = expanded ? state.skills : state.skills.slice(0, SKILL_ROWS);
-    return h('section', { className: 'dpt-card dpt-skills', 'aria-label': t('skillTitle') },
-      h('header', { className: 'dpt-card-head' },
+    return h('details', { className: 'dpt-card dpt-skills', 'aria-label': t('skillTitle') },
+      h('summary', { className: 'dpt-card-head dpt-skill-summary' },
         h('span', { className: 'dpt-card-icon' }, h(SkillIcon)),
-        h('div', { className: 'dpt-card-titles' },
+        h('span', { className: 'dpt-card-titles' },
           h('span', { className: 'dpt-card-title' }, t('skillTitle')),
-          h('span', { className: 'dpt-card-sub' }, tf(t, 'skillLoaded', { count: state.skills.length }),
-            closing ? h(React.Fragment, null, ' · ', h('span', { 'data-tone': 'warn' }, tf(t, 'skillClosing', { count: closing }))) : null)),
-        h('div', { className: 'dpt-card-actions' },
-          h('button', { type: 'button', className: 'dpt-btn', disabled: busy || closing === 0, 'aria-busy': busy,
-            onClick: () => { void run(() => setAll(true)); } }, t('skillKeepAll')),
-          h('button', { type: 'button', className: 'dpt-btn', disabled: busy || closing === state.skills.length, 'aria-busy': busy,
-            onClick: () => { void run(() => setAll(false)); } }, t('skillCloseAll')))),
+          h('span', { className: 'dpt-card-sub' }, tf(t, 'skillLoaded', { count: state.skills.length })),
+          closing ? h('span', { className: 'dpt-skill-pending', title: closingText, 'aria-label': closingText },
+            h('span', { className: 'dpt-skill-pending-long' }, closingText),
+            h('span', { className: 'dpt-skill-pending-short', 'aria-hidden': true }, tf(t, 'skillClosingShort', { count: closing }))) : null),
+        h(DisclosureChevron)),
+      h('div', { className: 'dpt-card-actions' },
+        h('button', { type: 'button', className: 'dpt-btn', disabled: busy || closing === 0, 'aria-busy': busy,
+          onClick: () => { void run(() => setAll(true)); } }, t('skillKeepAll')),
+        h('button', { type: 'button', className: 'dpt-btn', disabled: busy || closing === state.skills.length, 'aria-busy': busy,
+          onClick: () => { void run(() => setAll(false)); } }, t('skillCloseAll'))),
       h('ul', { className: 'dpt-skill-list' }, ...rows.map(row => h('li', { key: row.name, className: 'dpt-skill', 'data-off': row.enabled ? undefined : '' },
         h('div', { className: 'dpt-skill-text' },
           h('span', { className: 'dpt-skill-name' }, h('span', null, row.name),
@@ -1571,7 +1604,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
           h('span', { className: 'dpt-skill-desc', title: skillSummary(row, t) || t('skillNoDescription') }, skillSummary(row, t) || t('skillNoDescription'))),
         h(SkillSwitch, { on: row.enabled, disabled: busy, label: row.name, onChange: value => { void run(() => setSkill(row.name, value)); } })))),
       h('footer', { className: 'dpt-card-foot' }, h('span', null, t('skillHint')),
-        state.skills.length > SKILL_ROWS ? h('button', { type: 'button', className: 'dpt-link', onClick: () => setExpanded(!expanded) },
+        state.skills.length > SKILL_ROWS ? h('button', { type: 'button', className: 'dpt-link', 'aria-expanded': expanded, onClick: () => setExpanded(!expanded) },
           expanded ? t('skillShowLess') : tf(t, 'skillShowAll', { count: state.skills.length })) : null));
   }
 
@@ -1580,7 +1613,8 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
     let preset;
     try { preset = props.useProjection('agentPreset'); } catch { return null; }
     if (preset !== 'deep-ptc') return null;
-    return h(SkillCard, props);
+    const turn = typeof props.turn === 'number' ? props.turn : props.turn?.turn;
+    return h(SkillCard, { ...props, key: `${props.sessionId}:${turn}` });
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -2610,7 +2644,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
     }
 
     /** The brief as a card: items by section, coverage, and the two decisions (confirm, condense). */
-    function BriefCard({ state, run, t, compact }) {
+    function BriefCard({ state, run, t, compact, collapsible = false }) {
       const [busy, setBusy] = React.useState(false);
       const [message, setMessage] = React.useState('');
       const items = Array.isArray(state?.items) ? state.items : [];
@@ -2627,15 +2661,17 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       const unconfirmed = items.filter(item => item.basis !== 'confirmed' && item.status === 'open').length;
       const condensable = messages.filter(row => !row.condensed && !row.pending && items.some(item => item.from === row.ref)).length;
       const unfiled = messages.reduce((sum, row) => sum + row.unfiled.length, 0);
-      const subtitle = [tf(t, 'briefCount', { count: items.length }), inferred ? tf(t, 'briefInferredCount', { count: inferred }) : '', unfiled ? tf(t, 'briefUnfiledCount', { count: unfiled }) : '']
+      const count = tf(t, 'briefCount', { count: items.length });
+      const status = [inferred ? tf(t, 'briefInferredCount', { count: inferred }) : '', unfiled ? tf(t, 'briefUnfiledCount', { count: unfiled }) : '']
         .filter(Boolean).join(' · ');
-      return h('section', { className: 'dpt-cc dpt-tb', 'data-compact': compact ? '' : undefined, 'aria-label': t('briefTitle') },
-        h('header', { className: 'dpt-cc-head' },
+      return h(collapsible ? 'details' : 'section', { className: 'dpt-cc dpt-tb', 'data-compact': compact ? '' : undefined, 'aria-label': t('briefTitle') },
+        h(collapsible ? 'summary' : 'header', { className: collapsible ? 'dpt-cc-head dpt-tb-summary' : 'dpt-cc-head' },
           h('span', { className: 'dpt-cc-icon' }, h(BriefIcon)),
-          h('div', { className: 'dpt-cc-titles' },
-            h('span', { className: 'dpt-cc-title' }, `${t('briefTitle')} · v${state.rev}`),
-            h('span', { className: 'dpt-cc-sub' }, subtitle)),
-          unconfirmed === 0 && items.length > 0 ? h('span', { className: 'dpt-cc-pill', 'data-phase': 'stopped' }, t('briefAllConfirmed')) : null),
+          h('span', { className: 'dpt-cc-titles' },
+            h('span', { className: 'dpt-cc-title' }, t('briefTitle'), h('span', { 'data-brief-expanded': '' }, ` · v${state.rev}`)),
+            h('span', { className: 'dpt-cc-sub' }, count, status ? h('span', { 'data-brief-expanded': '' }, ` · ${status}`) : null)),
+          unconfirmed === 0 && items.length > 0 ? h('span', { className: 'dpt-cc-pill', 'data-phase': 'stopped', 'data-brief-expanded': '' }, t('briefAllConfirmed')) : null,
+          collapsible ? h(DisclosureChevron) : null),
         h('div', { className: 'dpt-cc-body dpt-tb-body' },
           ...BRIEF_SECTIONS.map(section => {
             const rows = items.filter(item => item.section === section && item.status !== 'dropped');
@@ -2657,14 +2693,14 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
     }
 
     /** At the end of the turn that last changed the brief, while it is the latest turn. */
-    function BriefTail({ turn, useProjection, useChat, run, form, t }) {
+    function BriefTail({ sessionId, turn, useProjection, useChat, run, form, t }) {
       const state = projectionValue(useProjection, 'deepPtcBrief');
       const enabled = useFormValue(form, 'taskBrief') !== false;
       const latest = useChat?.(view => view?.timeline?.turnOrder?.at(-1));
       const number = typeof turn === 'number' ? turn : turn?.turn;
       if (!enabled || !state || state.rev === 0 || (state.items ?? []).length === 0) return null;
       if (number !== state.updatedTurn || (latest !== undefined && number !== latest)) return null;
-      return h(BriefCard, { state, run, t });
+      return h(BriefCard, { key: `${sessionId}:${number}`, state, run, t, collapsible: true });
     }
 
     /** The panel's entry: a one-line status that opens the whole card. */
@@ -3975,6 +4011,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
           child.slots.inject('conversation.chat.turnTail', () => child.slots.register({
             name: 'conversation.chat.turnTail', id: 'deep-ptc-skills', order: 20, locale: 'deep-ptc',
             inject: sessionId => ({
+              sessionId,
               setSkill: (name, enabled) => runSkillCommand(child, sessionId, { action: 'set', name, enabled }),
               setAll: enabled => runSkillCommand(child, sessionId, { action: 'all', enabled }),
             }),

@@ -169,7 +169,46 @@ test('incremental seed ignores retired source and rejects stale desktop bundles 
 	}
 });
 
+function addCreativeSeedFixture(f) {
+	const name = seed.IMAGES_GEN_SEED_PACKAGE;
+	const source = path.join(f.root, 'dsh-plugins', name);
+	const pkg = { name, version: '0.2.0', main: 'lib/index.js' };
+	write(path.join(source, 'package.json'), pkg);
+	write(path.join(source, 'lib/index.js'), 'export const value = 1;');
+	write(path.join(f.profile, 'node_modules', name, 'package.json'), pkg);
+	const marker = JSON.parse(fs.readFileSync(f.seedMarker, 'utf8'));
+	marker.plugins[name] = pkg.version;
+	marker.fingerprints = { [name]: seed.pluginEntryFingerprint(source) };
+	write(f.seedMarker, marker);
+	return source;
+}
+
+test('incremental seed recognizes the creative bundle and rebuilds on changes', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	const source = addCreativeSeedFixture(f);
+	const options = { root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion };
+	assert.deepEqual(await tryIncrementalSeed(options), { ok: true, changed: [] });
+	write(path.join(source, 'lib/index.js'), 'export const value = 2;');
+	const result = await tryIncrementalSeed(options);
+	assert.equal(result.ok, false);
+	assert.match(result.reason, /创作插件/);
+});
+
+test('seed deactivation removes only creative bundle registration, retaining its archive dependency', t => {
+	const f = fixture(t);
+	const creative = seed.IMAGES_GEN_SEED_PACKAGE;
+	const file = path.join(f.profile, 'package.json');
+	const manifest = { dependencies: { [creative]: 'file:.vssaros/plugins/creative.tgz' }, dsh: { profile: { bundles: [name, creative, webApp] } } };
+	write(file, manifest);
+	assert.throws(() => seed.assertSeedImagesGenInactive(f.profile), /must not activate/);
+	seed.leaveSeedImagesGenInactive(f.profile);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...manifest, dsh: { profile: { bundles: [name, webApp] } } });
+	seed.assertSeedImagesGenInactive(f.profile);
+});
+
 function runReleaseGuard(f, args) {
+	addCreativeSeedFixture(f);
 	const scripts = path.join(f.root, 'build/saros');
 	fs.mkdirSync(scripts, { recursive: true });
 	for (const script of ['check-dsh-release.mjs', 'prune-list.mjs', 'seed-package.mjs', 'strip-before-pack.mjs']) {
@@ -229,6 +268,7 @@ test('artifacts-only release guard skips git versions but still rejects a bogus 
 test('release guard rejects missing chat-surface archive in the staged app even when the local seed is valid', async t => {
 	const f = fixture(t);
 	await makeArchive(f);
+	addCreativeSeedFixture(f);
 	const dist = path.join(f.root, 'dist');
 	fs.cpSync(path.join(f.root, 'dsh-plugins'), path.join(dist, 'dsh-plugins'), { recursive: true });
 	const distRuntime = path.join(dist, 'dsh-runtime', dshVersion);
@@ -240,6 +280,14 @@ test('release guard rejects missing chat-surface archive in the staged app even 
 	write(path.join(dist, 'node_modules/@vscode/deviceid/dist/index.js'), '');
 	const green = runReleaseGuard(f, ['--dist=' + dist]);
 	assert.equal(green.status, 0, green.stdout + green.stderr);
+	const distProfile = path.join(distRuntime, path.relative(f.runtimeDir, f.profile));
+	const distManifest = path.join(distProfile, 'package.json');
+	const profile = JSON.parse(fs.readFileSync(distManifest, 'utf8'));
+	write(distManifest, { ...profile, dsh: { profile: { bundles: [seed.IMAGES_GEN_SEED_PACKAGE] } } });
+	const activated = runReleaseGuard(f, ['--dist=' + dist]);
+	assert.equal(activated.status, 1, activated.stdout + activated.stderr);
+	assert.match(activated.stderr, /产物种子.*must not activate vssaros-images-gen/);
+	write(distManifest, profile);
 	fs.rmSync(path.join(distRuntime, path.relative(f.runtimeDir, f.archives)), { recursive: true });
 	const red = runReleaseGuard(f, ['--dist=' + dist]);
 	assert.equal(red.status, 1, red.stdout + red.stderr);

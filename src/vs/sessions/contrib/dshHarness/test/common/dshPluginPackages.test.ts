@@ -22,7 +22,7 @@ import assert from 'assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DSH_PLUGIN_RESOURCES_PLUGIN_NAME } from '../../common/dshHarness.js';
+import { DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME } from '../../common/dshHarness.js';
 import { DSH_BUILTIN_MODULES, DSH_MODULE_CONTAINERS, DSH_MODULE_PAGES, defaultPageRoute, moduleContainerOf, moduleIdForPluginName } from '../../common/dshModuleContainers.js';
 import { hasWorkbenchClient, IVssarosPluginManifest, tryParseVssarosManifest } from '../../common/vssarosPluginManifest.js';
 import { compareSemver, parseSemver, renderAgentsOverlay, renderBridgeOverlay, renderCodebaseOverlay, renderDataRootOverlay, renderKanbanOverlay } from '../../common/dshCli.js';
@@ -132,7 +132,7 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 	},
 	'dsh-deep-ptc-mode': {
 		upstream: 'dsh-deep-ptc-mode',
-		version: '2.3.2',
+		version: '2.3.3',
 		why: '深度 PTC Agent 模式随包内置（MIT，上游 lishize20040802-rgb/dsh-deep-ptc-mode；从官方 PTC 预设派生，带可插话后台任务、按需工具/Skill 与对话卡片）。用户 2026-11-21 要求"VsSaros 的 dsh 默认安装 deep-ptc-mode"。⚠ vssaros-standard / vssaros-ptc 两份 preset 已删除（2026-12-03 用户要求「③ 删定义」），默认 preset 改为 deep-ptc；deep-ptc 从官方 ptc preset 派生，上游派生来源与已删除的 vssaros-ptc 不同，真机核对要点见该目录 VENDOR.md。',
 	},
 };
@@ -356,6 +356,10 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 					`${plugin.dirName} 是 vendored 第三方包，包名必须是登记的上游名 ${vendored.upstream}`);
 				assert.strictEqual(plugin.json['version'], vendored.version,
 					`${plugin.dirName} 的版本与登记不一致（换了 vendored 字节就要同步改 VENDORED_THIRD_PARTY 与 VENDOR.md ✓）`);
+			} else if (plugin.dirName === DSH_IMAGES_GEN_PLUGIN_DIR) {
+				assert.strictEqual(name, DSH_IMAGES_GEN_PLUGIN_NAME);
+				assert.strictEqual(plugin.json['vssaros'], undefined, 'optional creative bundle must not register a module or page');
+				assert.ok(!DSH_BUILTIN_MODULES.some(module => module.pluginName === name), 'optional creative bundle must not be a required module');
 			} else {
 				assert.ok(typeof name === 'string' && name.startsWith('@vssaros/'), `${plugin.dirName} 的包名必须是 @vssaros/*`);
 			}
@@ -418,6 +422,7 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 		const channel = read('src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts');
 		const supervisor = read('src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts');
 		const prepack = read('build/prepack-dsh-runtime.mjs');
+		const seed = read('build/saros/seed-package.mjs');
 		/** 目录名 → 常量名 / 选项名（四处登记都按这张表逐字核对）。 */
 		const wiring = [
 			{ dir: 'dsh-ego-browser', constant: 'DSH_EGO_BROWSER_PLUGIN_NAME', option: 'egoBrowserPluginDir' },
@@ -436,7 +441,7 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 			assert.match(channel, new RegExp(`join\\(this\\._bundledPluginsRoot, '${w.dir}'\\)`), `${w.dir} 的 channel 没解析随包目录`);
 			assert.match(channel, new RegExp(`${w.option}:`), `${w.dir} 的 channel 没把目录传给 supervisor`);
 			assert.match(supervisor, new RegExp(`\\[${w.constant}, this\\._opts\\.${w.option}`), `${w.dir} 不在启动安装清单里`);
-			assert.match(prepack, new RegExp(`'${w.dir}'`), `${w.dir} 不在构建期种子的 UNSCOPED_VENDORED 里 ⇒ 首启要联网补装`);
+			assert.match(prepack + seed, new RegExp(`'${w.dir}'`), `${w.dir} 不在构建期种子的无 scope 白名单里 ⇒ 首启要联网补装`);
 		}
 		assert.match(prepack, /UNSCOPED_VENDORED\.has\(name\)/, '构建期种子必须按显式白名单收无 scope 包（不能放宽成"什么包名都收"）');
 		assert.doesNotMatch(supervisor, /\[DSH_EGO_PLUGIN_NAME, this\._opts\./, '退役的旧薄接入不许再被安装（ego_status 重名）');
@@ -2400,7 +2405,7 @@ suite('dshHarness / 打包链：内置 dsh 运行时（缺它 = 首启要用户�
 		assert.match(prepack, /function removeTreeOrThrow\(/, '需要"必须删干净"的场景要有单独入口');
 	});
 
-	test('★★★ 种子必须覆盖**全部**随包插件（patch 型也算；foundation 漏了消费者当场抛）', () => {
+	test('★★★ 种子必须覆盖**全部**随包插件（patch 型也算；foundation 漏了消费者当场抛）', async () => {
 		const prepack = read(REL_PREPACK)!;
 		// ① 发现口径不许只看 `vssaros.module`（2026-10-19 现场：foundation / kb-refs / browser /
 		//    unreal / archify 全被漏掉 ⇒ `foundationRef.js` 在服务缺席时直接抛"服务未绑定"✗✗）
@@ -2420,7 +2425,8 @@ suite('dshHarness / 打包链：内置 dsh 运行时（缺它 = 首启要用户�
 		assert.ok(unscopedAt > 0, '找不到 UNSCOPED_VENDORED（无 scope 的随包第三方包会静默漏出种子）');
 		assert.ok(unscopedAt < prepack.indexOf('await safeBuildProfileSeed('), '白名单必须在首次种子构建调用前初始化（顶层 await 之前）');
 		const unscopedLine = prepack.slice(unscopedAt, prepack.indexOf('\n', unscopedAt));
-		const unscopedNames = [...unscopedLine.matchAll(/'([^']+)'/g)].map(m => m[1]);
+		const { UNSCOPED_SEED_PLUGINS } = await import(pathToFileURL(path.join(root!, 'build/saros/seed-package.mjs')).href);
+		const unscopedNames = [...UNSCOPED_SEED_PLUGINS, ...[...unscopedLine.matchAll(/'([^']+)'/g)].map(m => m[1])];
 		assert.ok(unscopedNames.length >= 2, `UNSCOPED_VENDORED 解析不到包名（实际 ${unscopedNames.length} 个）`);
 		const discover = new Function('readdirSync', 'readFileSync', 'existsSync', 'join', 'sep', 'UNSCOPED_VENDORED',
 			`${fnBody}\nreturn discoverRepoPluginDirs;`)(

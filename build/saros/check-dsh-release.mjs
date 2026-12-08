@@ -37,7 +37,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // 与 prepack 共用的裁剪清单（仓库内纯数据模块，不引入 node_modules 依赖 ✓）
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, validateChatSurfaceSeed } from './seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, assertSeedImagesGenInactive, validateChatSurfaceSeed } from './seed-package.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGINS_DIR = path.join(ROOT, 'dsh-plugins');
@@ -97,6 +97,24 @@ async function checkChatSurfaceSeed(runtimeDir, label, dshVersion) {
 		note(label + ' chat-surface 安装来源：' + path.basename(archive) + ' ✓');
 	} catch (error) {
 		problem(label + ' chat-surface 发行归档不一致：' + String(error?.message ?? error));
+	}
+}
+
+function checkImagesGenSeed(runtimeDir, label) {
+	const seedDir = path.join(runtimeDir, 'profile-seed');
+	const profileDir = path.join(seedDir, 'profiles', 'vssaros');
+	const source = readJson(path.join(PLUGINS_DIR, IMAGES_GEN_SEED_PACKAGE, 'package.json'));
+	const marker = readJson(path.join(seedDir, 'seed.json'));
+	const installed = readJson(path.join(profileDir, 'node_modules', IMAGES_GEN_SEED_PACKAGE, 'package.json'));
+	if (source?.name !== IMAGES_GEN_SEED_PACKAGE || installed?.name !== source.name
+		|| installed.version !== source.version || marker?.plugins?.[source.name] !== source.version) {
+		problem(`${label}种子里缺少当前版本的 ${IMAGES_GEN_SEED_PACKAGE} —— 重新生成 profile-seed`);
+		return;
+	}
+	try {
+		assertSeedImagesGenInactive(profileDir);
+	} catch (error) {
+		problem(`${label}种子：${String(error?.message ?? error)}`);
 	}
 }
 
@@ -171,6 +189,7 @@ if (bundledRuntime && compat) {
 
 if (bundledRuntime && (REQUIRE_RUNTIME || fs.existsSync(path.join(ROOT, 'dsh-runtime', bundledRuntime, 'profile-seed')))) {
 	await checkChatSurfaceSeed(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地', bundledRuntime);
+	checkImagesGenSeed(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地');
 }
 
 // ── ②bis 重型可选项：**只按裁剪清单检查**（清单是唯一真源）────────────────────
@@ -509,6 +528,7 @@ if (DIST) {
 		}
 		if (bundledRuntime) {
 			await checkChatSurfaceSeed(path.join(runtimeDir, bundledRuntime), '产物', bundledRuntime);
+			checkImagesGenSeed(path.join(runtimeDir, bundledRuntime), '产物');
 			// 产物层面再扫一遍重型可选项 + 悬空链接（运行时 + 随包种子）
 			const distModules = path.join(runtimeDir, bundledRuntime, 'node_modules');
 			scanHeavy(distModules, '产物运行时');

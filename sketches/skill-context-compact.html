@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep PTC · Skill 卡片缩略预览</title>
+<style>
+:root{color-scheme:light;--bg:#eef1f5;--paper:#fff;--panel:#f7f8fa;--ink:#101828;--muted:#536176;--line:#d6dce6;--accent:#285cd4;--blue-soft:#eaf0ff;--hover:#edf1f7;--warn:#98501a;--off:#a0abbb;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101318;--paper:#171b23;--panel:#1d2330;--ink:#e8edf6;--muted:#adb8ca;--line:#394357;--accent:#a3bdff;--blue-soft:#293c63;--hover:#272f3e;--warn:#ffbd87;--off:#54627a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}button{font:inherit;color:inherit}svg{display:block;flex:none}button:not(:disabled),summary{cursor:pointer}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}summary::-webkit-details-marker{display:none}
+.preview{max-width:1160px;margin:auto;padding:clamp(20px,5vw,58px) clamp(12px,4vw,44px)}.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:26px}.kicker{margin:0;color:var(--accent);font-size:11px;font-weight:700;letter-spacing:.09em}.page-head h1{margin:4px 0 6px;font-size:clamp(21px,3.2vw,30px);line-height:1.25}.intro,.note{margin:0;color:var(--muted);font-size:13px}.button{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:4px 10px;white-space:nowrap}.button:hover:not(:disabled){background:var(--hover)}.button:disabled{opacity:.5}.theme{flex:none;min-height:36px;font-size:12px}
+.compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}.sample{background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden}.sample-head{display:flex;align-items:center;gap:8px;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line)}.sample-head h2{font-size:13px;margin:0}.index,.pill,.badge{white-space:nowrap}.index{color:var(--muted);font:12px/1.6 Consolas,monospace}.badge{border-radius:999px;padding:1px 7px;background:var(--blue-soft);color:var(--accent);font-size:10px}.sample-copy{min-height:118px;padding:16px 16px 12px}.sample-copy p{margin:0 0 5px}.reply-label{color:var(--muted);font-size:11px;font-weight:600}.reply{font-size:14px}.tail{display:grid;gap:6px;padding:0 12px 12px}
+.ownership{display:flex;align-items:center;gap:7px;min-height:38px;padding:5px 10px;background:var(--panel);border:1px solid var(--line);border-radius:11px;font-size:13px}.ownership svg{color:var(--muted)}.ownership .sub{margin-right:auto}
+summary{list-style:none}.skills{min-width:0}.skill-summary{display:flex;align-items:center;gap:8px;min-height:38px;padding:5px 10px;border:1px solid var(--line);border-radius:11px;background:var(--panel);font-size:13px}.skill-summary:hover{background:var(--hover)}.skill-summary strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.skill-icon{display:grid;place-items:center;width:23px;height:23px;border-radius:7px;background:var(--blue-soft);color:var(--accent);flex:none}.arrow{margin-left:auto;color:var(--muted);transition:transform 120ms ease}.skills[open] .arrow{transform:rotate(90deg)}.sub{color:var(--muted);font-size:11px;white-space:nowrap}.pending{font-size:11px;color:var(--warn);white-space:nowrap}.pending[hidden]{display:none}.pending-short{display:none}
+.variant-pill .skill-summary{display:inline-flex;max-width:100%;min-height:32px;border-radius:999px;padding:3px 9px;font-size:12px;background:var(--paper)}.variant-pill .skill-icon{width:18px;height:18px;background:transparent}.variant-pill .skill-summary:hover{background:var(--hover)}.variant-pill .arrow{margin-left:0}.variant-pill .skill-summary .pending-full{display:none}.variant-pill .skill-summary .pending-short{display:inline}
+.detail{padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:11px;margin-top:5px}.detail-head{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:2px 3px 6px}.detail-head .pending{margin-right:auto;white-space:normal}.actions{display:flex;gap:5px;margin-left:auto}.actions button{min-height:30px;font-size:11px}.list{list-style:none;margin:0;padding:0}.list li{display:flex;align-items:center;gap:8px;padding:5px 4px;border-radius:7px}.list li:hover{background:var(--hover)}.item-copy{flex:1;min-width:0}.item-name{display:flex;gap:5px;align-items:center}.item-name code{font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.item-note{color:var(--muted);font-size:11px;display:block;overflow-wrap:anywhere}.list li[data-off] code{text-decoration:line-through;color:var(--muted)}.switch{display:grid;place-items:center;padding:0;border:0;background:none;min-height:34px;width:42px;flex:none}.track{width:32px;height:18px;border-radius:999px;background:var(--off);position:relative}.track::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:white}.switch[aria-checked="true"] .track{background:#3370ff}.switch[aria-checked="true"] .track::after{left:16px}.detail-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;padding:7px 3px 0;border-top:1px solid var(--line);color:var(--muted);font-size:11px}.more{border:0;background:none;color:var(--accent);padding:2px 0;margin-left:auto}.note{margin-top:12px;font-size:12px}
+@media(max-width:740px){.compare{grid-template-columns:1fr}.sample-copy{min-height:0}}@media(max-width:460px){.variant-row .pending-full{display:none}.variant-row .pending-short{display:inline}summary.skill-summary{min-height:44px}.variant-pill summary.skill-summary{min-height:44px}.button.theme{min-height:44px}.switch{min-height:44px;width:44px}}@media(prefers-reduced-motion:reduce){.arrow{transition:none}}
+</style>
+</head>
+<body>
+<main class="preview">
+  <header class="page-head"><div><p class="kicker">DEEP PTC · 样式预览</p><h1>当前上下文中的 Skill</h1><p class="intro">两种缩略入口，默认收起。点击试试，在对话末尾比较它们占用的空间。</p></div><button type="button" class="button theme" id="theme" aria-pressed="false">深色模式</button></header>
+  <section class="compare" aria-label="两种缩略方案">
+    <article class="sample variant-row" data-variant="row"><header class="sample-head"><span class="index">01</span><h2>整行缩略</h2><span class="badge">推荐</span></header><div class="sample-copy"><p class="reply-label">示例 · 模型回复</p><p class="reply">已将「本次任务」改为默认收起。需要查看详情时，点击卡片展开。</p></div><div class="tail"></div></article>
+    <article class="sample variant-pill" data-variant="pill"><header class="sample-head"><span class="index">02</span><h2>胶囊入口</h2></header><div class="sample-copy"><p class="reply-label">示例 · 模型回复</p><p class="reply">已将「本次任务」改为默认收起。需要查看详情时，点击卡片展开。</p></div><div class="tail"></div></article>
+  </section>
+  <p class="note">示例数据 · 开关仅在本页模拟，不会修改当前会话或客户端。</p>
+</main>
+<template id="card">
+  <div class="ownership"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="2"/><path d="m5.6 6.2 1 1 1.8-2M5.6 10h4.8" stroke-linecap="round"/></svg><strong>本次任务</strong><span class="sub">3 条</span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m6 4 4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <details class="skills">
+    <summary class="skill-summary"><span class="skill-icon"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.75h6.25L12.5 5.5v7.75H3.5zM9.5 2.75v3h3M5.75 8.5h4.5m-4.5 2.25h3"/></svg></span><strong class="skill-title">当前上下文中的 Skill</strong><span class="sub count"></span><span class="pending"><span class="pending-full"></span><span class="pending-short" aria-hidden="true"></span></span><svg class="arrow" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></summary>
+    <div class="detail"><div class="detail-head"><span class="sub">已加载的 Skill</span><span class="pending detail-status" aria-live="polite"></span><div class="actions"><button class="button keep" type="button">全部保留</button><button class="button close" type="button">全部关闭</button></div></div><ul class="list"></ul><div class="detail-foot"><span>关闭的 Skill 会在发送下一条消息时移出上下文，历史记录不受影响。</span><button class="more" type="button" aria-expanded="false">显示全部 6 个</button></div></div>
+  </details>
+</template>
+<template id="item"><li><div class="item-copy"><span class="item-name"><code></code><span class="badge">本轮</span></span><span class="item-note"></span></div><button class="switch" type="button" role="switch"><span class="track" aria-hidden="true"></span></button></li></template>
+<script>
+const skills = [
+  ["deep-ptc-cards", "用对话卡片展示结果、图表和进度，或请你做决定。", true],
+  ["deep-ptc-frontend-design", "设计前端页面的排版、响应式布局和交互状态。", true],
+  ["deep-ptc-local-web-testing", "在真实浏览器中验证本地网页交互。", true],
+  ["deep-ptc-project-cards", "管理项目需求、功能记录和设置提案。", false],
+  ["deep-ptc-dsh-operations", "了解 DSH 与深度 PTC 的工具、卡片和任务状态。", false],
+  ["deep-ptc-dsh-plugin-dev", "开发 DSH 插件：会话投影、插槽与测试。", false]
+];
+for (const sample of document.querySelectorAll("[data-variant]")) {
+  const tail = sample.querySelector(".tail");
+  tail.append(document.querySelector("#card").content.cloneNode(true));
+  const select = selector => tail.querySelector(selector);
+  const list = select(".list");
+  const enabled = skills.map((_, index) => index !== 3);
+  const more = select(".more");
+  const keep = select(".keep");
+  const close = select(".close");
+  const pill = sample.dataset.variant === "pill";
+  if (pill) { select(".skill-title").textContent = "Skill"; }
+  const rows = skills.map(([name, desc, recent], index) => {
+    const row = document.querySelector("#item").content.firstElementChild.cloneNode(true);
+    row.querySelector("code").textContent = name;
+    row.querySelector(".badge").hidden = !recent;
+    row.querySelector(".item-note").textContent = desc;
+    const toggle = row.querySelector("button");
+    toggle.setAttribute("aria-label", name);
+    toggle.addEventListener("click", () => { enabled[index] = !enabled[index]; refresh(); });
+    list.append(row);
+    return { row, toggle };
+  });
+  const listId = `skills-${sample.dataset.variant}`;
+  list.id = listId;
+  more.setAttribute("aria-controls", listId);
+  select(".count").textContent = pill ? `${skills.length} 个` : `${skills.length} 个已加载`;
+  let all = false;
+  function refresh() {
+    const count = enabled.filter(value => !value).length;
+    const status = count ? `${count} 个将在下一条消息后移除` : "";
+    const compactPending = select(".skill-summary .pending");
+    compactPending.hidden = !count;
+    compactPending.title = status;
+    select(".pending-full").textContent = status;
+    select(".pending-short").textContent = `${count} 待移除`;
+    compactPending.setAttribute("aria-label", status);
+    select(".detail-status").textContent = status;
+    keep.disabled = count === 0;
+    close.disabled = count === skills.length;
+    rows.forEach(({ row, toggle }, index) => {
+      row.hidden = !all && index >= 4;
+      row.style.display = row.hidden ? "none" : "";
+      row.toggleAttribute("data-off", !enabled[index]);
+      toggle.setAttribute("aria-checked", String(enabled[index]));
+    });
+  }
+  keep.addEventListener("click", () => { enabled.fill(true); refresh(); });
+  close.addEventListener("click", () => { enabled.fill(false); refresh(); });
+  more.addEventListener("click", () => {
+    all = !all;
+    more.setAttribute("aria-expanded", String(all));
+    more.textContent = all ? "显示较少" : `显示全部 ${skills.length} 个`;
+    refresh();
+  });
+  refresh();
+}
+document.querySelector("#theme").addEventListener("click", event => {
+  const isDark = document.documentElement.dataset.theme !== "dark";
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  event.currentTarget.setAttribute("aria-pressed", String(isDark));
+});
+</script>
+</body>
+</html>

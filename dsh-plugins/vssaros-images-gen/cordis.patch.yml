@@ -1,0 +1,4 @@
+- insert:
+    - id: vssaros-images-gen
+      name: vssaros-images-gen
+      config: {}

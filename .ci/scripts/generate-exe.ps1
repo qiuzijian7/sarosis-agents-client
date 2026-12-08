@@ -60,7 +60,15 @@ function Remove-InstallerArtifact([string]$RelativePath) {
 Remove-InstallerArtifact '.build/pack-reports/installers.json'
 foreach ($asset in $allSetupAssets) { Remove-InstallerArtifact $asset.rel }
 Write-Host "=== Packaging policy regression tests (120s per-test timeout) ==="
-node --test --test-timeout=120000 --test-concurrency=1 build/saros/pack-optimization.test.mjs build/saros/updater-lock.test.mjs build/saros/plugin-startup.test.mjs build/saros/extension-dependencies.test.mjs build/saros/dependency-cache.test.mjs build/saros/release-assets.test.mjs build/saros/update-server/update.test.mjs build/saros/update-server/archive.test.mjs dsh-plugins/vssaros-web-content-import/test/whisperModel.test.mjs dsh-plugins/test/page-route-owners.test.mjs dsh-plugins/vssaros-agents/test/lazy-preset-fill.test.mjs dsh-plugins/vssaros-agents/test/plugin-source.test.mjs dsh-plugins/vssaros-mcp/tests/mcpSources.test.js dsh-plugins/vssaros-bridge/test/startupDependencies.test.mjs dsh-plugins/vssaros-marketplace/test/bot-plugin-install.test.mjs dsh-plugins/vssaros-chat-surface/test/client-registration.test.mjs
+node --test --test-timeout=30000 build/saros/patch-dsh-full-access-approval.test.mjs
+if ($LASTEXITCODE -ne 0) { Write-Error "Full-access approval regression tests failed"; exit 1 }
+node dsh-plugins/vssaros-images-gen/scripts/build-media.mjs --check
+if ($LASTEXITCODE -ne 0) { Write-Error "Creative media bundle artifacts must be rebuilt"; exit 1 }
+node --test --test-timeout=30000 dsh-plugins/test/images-gen-client.test.mjs dsh-plugins/test/images-gen-host.test.mjs dsh-plugins/test/images-gen-gallery.test.mjs dsh-plugins/test/images-gen-gif-core.test.mjs dsh-plugins/test/video-preview.test.mjs
+if ($LASTEXITCODE -ne 0) { Write-Error "Creative media regression tests failed"; exit 1 }
+node --test --test-timeout=30000 dsh-plugins/test/deep-ptc-brief-client.test.mjs
+if ($LASTEXITCODE -ne 0) { Write-Error "Deep PTC task brief regression tests failed"; exit 1 }
+node --test --test-timeout=120000 --test-concurrency=1 build/saros/pack-optimization.test.mjs build/saros/updater-lock.test.mjs build/saros/plugin-startup.test.mjs build/saros/extension-dependencies.test.mjs build/saros/dependency-cache.test.mjs build/saros/release-assets.test.mjs build/saros/update-server/update.test.mjs build/saros/update-server/archive.test.mjs dsh-plugins/vssaros-web-content-import/test/whisperModel.test.mjs dsh-plugins/test/page-route-owners.test.mjs dsh-plugins/vssaros-agents/test/lazy-preset-fill.test.mjs dsh-plugins/vssaros-agents/test/plugin-source.test.mjs dsh-plugins/vssaros-mcp/tests/mcpSources.test.js dsh-plugins/vssaros-bridge/test/startupDependencies.test.mjs dsh-plugins/vssaros-marketplace/test/bot-plugin-install.test.mjs dsh-plugins/vssaros-chat-surface/test/client-registration.test.mjs dsh-plugins/test/master-exec-reachability.test.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Packaging policy regression tests failed"; exit 1 }
 
 # ===== 校验 @vscode/tree-sitter-wasm 已进打包产物（语法高亮 wasm）=====

@@ -23,6 +23,83 @@ window.__ModuleLoader__.load({
 		const WIDTH_KEY = 'vssaros.media.convWidth';
 		const CONV_WIDTH = '380px';
 		const WB_ID = 'vssaros/media';
+		const VIDEO_TOOL_SLOT = 'tool.call.toolview';
+		const VIDEO_LOCALE = 'vssaros-media-video';
+		// Must match the host projection: ownStore issues randomUUID() IDs only.
+		const ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+		const videoLocales = {
+			en: {
+				preparing: 'Preparing video request…',
+				running: 'Generating video…',
+				stopped: 'The video request was stopped.',
+				failed: 'The video request failed.',
+				label: 'Generated video {number}',
+				unavailable: 'This video is unavailable for preview.',
+				unarchived: '{count} of {total} videos are not available in the media library.',
+				noPreview: 'No video preview is available.',
+			},
+			zh: {
+				preparing: '正在准备视频请求…',
+				running: '正在生成视频…',
+				stopped: '视频请求已中止。',
+				failed: '视频请求失败。',
+				label: '生成的视频 {number}',
+				unavailable: '此视频当前无法预览。',
+				unarchived: '{total} 个视频中，有 {count} 个未能从媒体库预览。',
+				noPreview: '没有可用的视频预览。',
+			},
+		};
+
+		function archivedVideos(meta) {
+			const preview = meta?.videoPreview;
+			if (preview?.version !== 1 || !Number.isSafeInteger(preview.total) || preview.total < 0
+				|| !Array.isArray(preview.assetIds) || preview.assetIds.length > Math.min(4, preview.total)
+				|| preview.assetIds.some(id => typeof id !== 'string' || !ASSET_ID.test(id))) { return null; }
+			return preview;
+		}
+
+		function VideoPreview({ id, number, t }) {
+			const [failed, setFailed] = react.useState(false);
+			if (failed) {
+				return react.createElement('span', { role: 'status' }, t('unavailable'));
+			}
+			return react.createElement('video', {
+				// The authenticated bytes route enforces the video type. No CDN, poster, token,
+				// or arbitrary URL is read from the response or used as a fallback.
+				src: `/x/media/api/bytes/${id}?preview=video`,
+				'aria-label': t('label', { number }),
+				controls: true,
+				playsInline: true,
+				preload: 'none',
+				style: { display: 'block', width: '100%', maxWidth: 480, maxHeight: 300, borderRadius: 6 },
+				onError: () => setFailed(true),
+			});
+		}
+
+		function VideoToolView({ callId, phase, block, t }) {
+			if (phase !== 'result') {
+				return react.createElement('div', { role: 'status' }, t(phase === 'preparing' ? 'preparing' : 'running'));
+			}
+			const content = Array.isArray(block?.content) ? block.content : [];
+			const text = content
+				.filter(part => part?.type === 'text' && typeof part.text === 'string')
+				.map(part => part.text).filter(value => value.trim()).join('\n');
+			const stopped = block?.error?.code === 'interrupted' || block?.meta?.stopped === true;
+			const failed = block?.isError === true;
+			const reason = (stopped || failed) && typeof block?.error?.reason === 'string' ? block.error.reason : '';
+			const preview = stopped || failed ? null : archivedVideos(block?.meta);
+			const missing = preview ? preview.total - preview.assetIds.length : 0;
+			return react.createElement('div', { className: 'vssaros-video-tool-view', style: { display: 'grid', gap: 8, minWidth: 0 } },
+				stopped ? react.createElement('div', { role: 'status' }, t('stopped')) : null,
+				failed && !stopped ? react.createElement('div', { role: 'alert' }, t('failed')) : null,
+				reason && !text.includes(reason) ? react.createElement('div', null, reason) : null,
+				text ? react.createElement('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, text) : null,
+				preview?.assetIds.map((id, index) => react.createElement(VideoPreview, { key: `${callId}:${id}:${index}`, id, number: index + 1, t })),
+				missing > 0 ? react.createElement('div', { role: 'status' }, t('unarchived', { count: missing, total: preview.total })) : null,
+				!text && !stopped && !failed && !missing && !preview?.assetIds.length
+					? react.createElement('div', { role: 'status' }, t('noPreview')) : null,
+			);
+		}
 
 
 		function savedWidth() {
@@ -156,6 +233,10 @@ window.__ModuleLoader__.load({
 				window.location.replace('/x/media/');
 				return;
 			}
+			ctx.effect(() => ctx.locale.register(VIDEO_LOCALE, videoLocales));
+			ctx.effect(() => ctx.slots.inject(VIDEO_TOOL_SLOT, () => ctx.slots.register({
+				name: VIDEO_TOOL_SLOT, key: 'video_generate', locale: VIDEO_LOCALE,
+			}, VideoToolView)));
 			try {
 				ctx.inject(['desktopWorkbenches'], (scope) => {
 					const dw = scope.desktopWorkbenches || (scope.get && scope.get('desktopWorkbenches'));
@@ -177,7 +258,7 @@ window.__ModuleLoader__.load({
 		}
 
 		module.exports = { apply, install: apply };
-		module.exports.inject = ['slots'];
+		module.exports.inject = ['slots', 'locale'];
 		return module.exports;
 	},
 });

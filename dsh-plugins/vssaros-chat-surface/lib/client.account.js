@@ -471,6 +471,7 @@ window.__ModuleLoader__.load({
 			if (state.accountInstalled) { return; }
 
 			AccountEntryRef = AccountEntry;
+			ctx.provide?.("vssarosSettingsNavigation", { open: openDshSettings });
 			// ⚠ `settings.launcher` 是 **single** 槽 ⇒ 用 priority -10 顶掉官方账号启动器（先例同 brand ✓）
 			try {
 				ctx.slots.inject(SLOT, () => ctx.slots.register(

@@ -1,0 +1,334 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createPortal } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+
+const clientPath = new URL('../vssaros-images-gen/lib/client.js', import.meta.url);
+const namespace = 'vssaros-images-gen';
+const toolview = 'tool.call.toolview';
+const creativeSlot = 'conversation.input.right';
+const gallerySlot = 'conversation.view';
+
+function loadClient(browser = {}) {
+	let entry;
+	const window = Object.freeze({ __ModuleLoader__: { load(value) { entry = value; } } });
+	const sandbox = { window, ...browser };
+	// These previews must not use fetch or write to the page/global object.
+	runInNewContext(readFileSync(clientPath, 'utf8'), sandbox, { filename: clientPath.pathname });
+	assert.deepEqual(Object.keys(sandbox), ['window', ...Object.keys(browser)]);
+	assert.equal(entry.id, namespace);
+	return entry.factory(name => {
+		assert.ok(['react', 'react-dom'].includes(name));
+		return name === 'react-dom' ? { createPortal } : React;
+	});
+}
+
+function register(browser, getService, entriesOfSlot) {
+	const client = loadClient(browser);
+	const views = new Map();
+	let dictionaries;
+	const cleanups = [];
+	client.apply({
+		get: getService,
+		effect(start) { cleanups.push(start()); },
+		locale: { register(key, value) {
+			assert.equal(key, namespace);
+			dictionaries = value;
+			return () => { dictionaries = undefined; };
+		} },
+		slots: {
+			entriesOfSlot,
+			inject(name, mount) {
+				assert.ok([toolview, creativeSlot, gallerySlot].includes(name));
+				return mount();
+			},
+			register(options, view) {
+				assert.equal(options.locale, namespace);
+				const key = options.name === toolview ? options.key : options.id;
+				assert.ok(!views.has(key));
+				views.set(key, options.inject ? props => React.createElement(view, { ...props, ...options.inject(props.sessionId) }) : view);
+				return () => views.delete(key);
+			},
+		},
+	});
+	return { client, views, t: (key, args) => dictionaries.en[key].replace(/[{]([a-z]+)[}]/gi, (_, name) => args[name]), cleanups };
+}
+
+test('registers the original previews, frame edit preview, gallery and one composer shortcut', () => {
+	const { client, views, cleanups } = register();
+	assert.deepEqual(Array.from(client.inject).sort(), ['locale', 'slots']);
+	assert.deepEqual([...views.keys()].sort(), [
+		'vssaros-creative', 'vssaros-creative-gallery', 'vssaros_images_batch', 'vssaros_images_edit', 'vssaros_images_edit_gif_frame', 'vssaros_images_generate',
+	]);
+	cleanups.reverse().forEach(dispose => dispose());
+	assert.equal(views.size, 0);
+});
+
+function setup(testContext, browser, getService, entriesOfSlot) {
+	const { views, t, cleanups } = register(browser, getService, entriesOfSlot);
+	const dom = new JSDOM('<main></main>', { url: 'http://localhost/?token=fixture-token' });
+	const container = dom.window.document.querySelector('main');
+	const previousWindow = globalThis.window;
+	const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+	globalThis.window = dom.window;
+	globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+	const root = createRoot(container);
+	testContext.after(async () => {
+		await act(() => root.unmount());
+		cleanups.reverse().forEach(dispose => dispose());
+		globalThis.window = previousWindow;
+		globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
+		dom.window.close();
+	});
+	return { container, document: dom.window.document, renderCreative: () => act(() => root.render(React.createElement(views.get('vssaros-creative'), { t }))), render: props => act(() => {
+		const toolName = props.toolName ?? 'vssaros_images_generate';
+		root.render(React.createElement(views.get(toolName), { callId: 'call-1', toolName, t, ...props }));
+	}) };
+}
+
+const attachment = (attachmentId, name) => ({
+	attachmentId, name, mimeType: 'image/png', sizeBytes: 1, width: 1, height: 1,
+});
+const image = attachment => ({ type: 'image', attachment });
+const text = text => ({ type: 'text', text });
+const result = (content, extra) => ({ phase: 'result', block: { kind: 'tool-result', content, isError: false, ...extra } });
+
+function pending() {
+	let resolve, reject;
+	const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+	return { promise, resolve, reject };
+}
+
+test('distinguishes preparing, executing, failed, and settled empty calls', async t => {
+	const { container, render } = setup(t);
+	await render({ phase: 'preparing', block: {} });
+	assert.match(container.querySelector('[role=status]').textContent, /preparing/i);
+	await render({ phase: 'start', block: {} });
+	assert.match(container.querySelector('[role=status]').textContent, /generating/i);
+	await render(result([], { isError: true, error: { reason: 'LightAI sign-in expired' } }));
+	assert.match(container.querySelector('[role=alert]').textContent, /LightAI sign-in expired/);
+	await render(result([text('The provider returned no images.')]));
+	assert.match(container.textContent, /The provider returned no images/);
+	assert.match(container.querySelector('[role=status]').textContent, /no images/i);
+	assert.doesNotMatch(container.textContent, /generating/i);
+});
+
+test('preserves the host interruption state and its output text', async t => {
+	const { container, render } = setup(t);
+	await render(result([text('Cancelled by the user')], { isError: true, error: { code: 'interrupted' } }));
+	assert.match(container.querySelector('[role=status]')?.textContent ?? '', /stopped/i);
+	assert.match(container.textContent, /Cancelled by the user/);
+	assert.equal(container.querySelector('[role=alert]'), null);
+});
+
+test('loads standard image blocks in order and keeps partial batch errors readable', async t => {
+	const { container, render } = setup(t);
+	const first = attachment('one', 'Portrait.png');
+	const second = attachment('two', 'Landscape.png');
+	const one = pending();
+	const two = pending();
+	const seen = [];
+	await render({
+		...result([text('Item 2 failed: unavailable'), image(first),
+			{ type: 'image', url: 'https://not-an-attachment.invalid/image.png' }, image(second)]),
+		toolName: 'vssaros_images_batch', loadImage(ref) { seen.push(ref); return ref === first ? one.promise : two.promise; },
+	});
+	assert.deepEqual(seen, [first, second]);
+	assert.equal(container.querySelectorAll('[role=status]').length, 2);
+	await act(() => two.resolve('blob:second'));
+	await act(() => one.resolve('blob:first'));
+	assert.match(container.textContent, /Item 2 failed: unavailable/);
+	assert.deepEqual([...container.querySelectorAll('img')].map(img => [img.getAttribute('src'), img.alt]), [
+		['blob:first', 'Portrait.png'], ['blob:second', 'Landscape.png'],
+	]);
+});
+
+test('replays an image from valid structured metadata when PTC omits its content block', async t => {
+	const { container, render } = setup(t);
+	const ref = { attachmentId: 'sha256:' + 'a'.repeat(64), bytes: 20, width: 1, height: 1, mediaType: 'image/png' };
+	const seen = [];
+	await render({ ...result([text('Archived')], { meta: { images: [{ attachment: ref }, { attachment: { ...ref, attachmentId: 'https://example.invalid' } }] } }),
+		async loadImage(value) { seen.push(value); return 'blob:archived'; },
+	});
+	assert.deepEqual(seen, [ref]);
+	assert.equal(container.querySelector('img').getAttribute('src'), 'blob:archived');
+});
+
+test('reports a failed attachment without hiding the usable image', async t => {
+	const { container, render } = setup(t);
+	await render({ ...result([image(attachment('bad')), image(attachment('good'))]),
+		async loadImage(ref) { if (ref.attachmentId === 'bad') { throw new Error('Not authorized'); } return 'blob:good'; },
+	});
+	assert.match(container.querySelector('[role=alert]').textContent, /could not load image 1/i);
+	const good = container.querySelector('img');
+	assert.equal(good.getAttribute('src'), 'blob:good');
+	assert.match(good.alt, /generated image 2/i);
+	await act(() => good.dispatchEvent(new window.Event('error')));
+	assert.equal(container.querySelectorAll('[role=alert]').length, 2);
+});
+
+test('does not expose an old image while a newer loader resolves', async t => {
+	const { container, render } = setup(t);
+	const props = { ...result([image(attachment('same'))]), toolName: 'vssaros_images_edit' };
+	const old = pending();
+	const current = pending();
+	await render({ ...props, loadImage: () => old.promise });
+	await render({ ...props, loadImage: () => current.promise });
+	await act(() => current.resolve('blob:current'));
+	await act(() => old.resolve('blob:old'));
+	assert.equal(container.querySelector('img').getAttribute('src'), 'blob:current');
+	await render({ ...props, loadImage: () => pending().promise });
+	assert.equal(container.querySelector('img'), null);
+	assert.match(container.querySelector('[role=status]').textContent, /loading image 1/i);
+});
+
+const mediaPath = '/x/vssaros-bridge/api/media/';
+const model = (id, name, routable = true) => ({ id, name, routable });
+const catalog = (video = 'video-basic', status = { signedIn: true }) => ({
+	ok: true, defaults: { image: { provider: 'lightai', model: 'image-basic' }, video: { provider: 'lightai', model: video }, audio: { provider: 'lightai', model: 'voice' } },
+	providers: [{ id: 'lightai', name: 'LightAI', route: 'direct', status, kinds: {
+		image: [model('image-basic', 'Image Basic'), model('image-pending', 'Image Pending', false), null],
+		video: [model('video-basic', 'Video Basic'), model('video-pro', 'Video Pro')],
+		audio: [model('voice', 'Voice Reader')],
+	} }],
+});
+const reply = (body, status = 200, type = 'application/json') => ({ ok: status < 300, status, headers: { get: () => type }, async json() { return body; } });
+const button = (root, name) => [...root.querySelectorAll('button')].find(item => item.textContent.trim() === name);
+const click = item => act(() => { assert.ok(item); item.click(); });
+function setupCreative(t, fetch, getService, entriesOfSlot) {
+	const fixture = setup(t, { fetch, AbortController, URLSearchParams }, getService, entriesOfSlot);
+	return { ...fixture, chip: () => button(fixture.container, 'Create'), dialog: () => fixture.document.querySelector('[role=dialog]') };
+}
+
+test('opens a separate portal; lists three modalities and saves the confirmed server default', async t => {
+	const calls = [];
+	let persisted = 'video-basic';
+	const fixture = setupCreative(t, async (path, options) => {
+		calls.push({ path, options });
+		if (options.method === 'POST') { persisted = JSON.parse(options.body).model; }
+		return reply(catalog(persisted));
+	});
+	await fixture.renderCreative();
+	assert.equal(calls.length, 0, 'the catalog is lazy');
+	await click(fixture.chip());
+	const dialog = fixture.dialog();
+	assert.equal(dialog.parentElement, fixture.document.body);
+	assert.deepEqual([...dialog.querySelectorAll('[role=group] button')].map(item => item.textContent), ['Image', 'Video', 'Audio']);
+	assert.match(dialog.textContent, /Current: Image Basic/);
+	assert.doesNotMatch(dialog.textContent, /Image Pending/);
+	await click(button(dialog, 'Audio'));
+	assert.match(dialog.textContent, /Voice Reader/);
+	await click(button(dialog, 'Video'));
+	assert.match(dialog.textContent, /Current: Video Basic/);
+	const pro = [...dialog.querySelectorAll('button')].find(item => item.textContent.startsWith('Video Pro'));
+	await click(pro);
+	assert.equal(fixture.dialog(), null);
+	assert.equal(fixture.document.activeElement, fixture.chip());
+	assert.deepEqual(calls.map(call => call.path), [mediaPath + 'catalog', mediaPath + 'default']);
+	assert.equal(calls[0].options.headers.authorization, 'Bearer fixture-token');
+	assert.equal(calls[1].options.headers['content-type'], 'application/json');
+	assert.deepEqual(JSON.parse(calls[1].options.body), { kind: 'video', provider: 'lightai', model: 'video-pro' });
+	await click(fixture.chip());
+	assert.match(fixture.dialog().textContent, /Current: Video Pro/);
+});
+
+test('a missing bridge and failed reads leave the optional chip usable for retry', async t => {
+	const outcomes = [reply(null, 404), reply(null, 200, 'text/html'), reply({ ok: false }, 500), reply(catalog(undefined, { expired: true }))];
+	const fixture = setupCreative(t, async () => outcomes.shift());
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	assert.match(fixture.dialog().textContent, /compatible VsSaros Bridge/);
+	await click(button(fixture.dialog(), 'Retry'));
+	assert.match(fixture.dialog().textContent, /compatible VsSaros Bridge/);
+	await click(button(fixture.dialog(), 'Retry'));
+	assert.match(fixture.dialog().textContent, /Could not load creative models/);
+	await click(button(fixture.dialog(), 'Retry'));
+	assert.match(fixture.dialog().textContent, /LightAI sign-in expired/);
+	assert.equal(fixture.dialog().querySelector('.vssaros-create-model'), null);
+	assert.equal(outcomes.length, 0);
+});
+
+test('expired and signed-out LightAI open Models without saving or logging in', async t => {
+	const calls = [];
+	let status = { expired: true };
+	const fixture = setupCreative(t, async (path, options) => {
+		assert.equal(path, mediaPath + 'catalog');
+		assert.notEqual(options.method, 'POST');
+		return reply(catalog(undefined, status));
+	}, undefined, name => {
+		assert.equal(name, 'sidebar.settings');
+		return [{ store: { create: () => ({ actions: { openSection(section) { calls.push(section); } } }) } }];
+	});
+	await fixture.renderCreative();
+	for (const unavailable of [{ expired: true }, { signedIn: false }]) {
+		status = unavailable;
+		await click(fixture.chip());
+		assert.equal(fixture.dialog().querySelector('input[type=search], footer'), null);
+		assert.doesNotMatch(fixture.dialog().textContent, /No available models|Current:/i);
+		await click(button(fixture.dialog(), 'Open model settings'));
+		assert.equal(fixture.dialog(), null);
+	}
+	assert.deepEqual(calls, ['models', 'models']);
+	for (const available of [{ signedIn: true }, { signingIn: true }]) {
+		status = available;
+		await click(fixture.chip());
+		assert.equal(button(fixture.dialog(), 'Open model settings'), undefined);
+		await click(button(fixture.dialog(), 'Close'));
+	}
+});
+
+test('missing navigation leaves the dialog open with a manual settings path', async t => {
+	const fixture = setupCreative(t, async () => reply(catalog(undefined, { expired: true })));
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	await click(button(fixture.dialog(), 'Open model settings'));
+	assert.match(fixture.dialog().querySelector('[role=alert]').textContent, /Settings → Models → LightAI/i);
+});
+
+test('closing the composer popup cancels a pending catalog without replacing a later result', async t => {
+	const old = pending();
+	const signals = [];
+	const fixture = setupCreative(t, async (_, options) => {
+		signals.push(options.signal);
+		return signals.length === 1 ? old.promise : reply(catalog());
+	});
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	assert.match(fixture.dialog().textContent, /Loading creative models/);
+	await click(button(fixture.dialog(), 'Close'));
+	assert.equal(signals[0].aborted, true);
+	await click(fixture.chip());
+	assert.match(fixture.dialog().textContent, /Image Basic/);
+	await act(() => old.resolve(reply(null, 404)));
+	assert.match(fixture.dialog().textContent, /Image Basic/);
+});
+
+test('failed or unconfirmed saves cannot replace the current model or close the dialog', async t => {
+	const save = pending();
+	let postCount = 0;
+	const fixture = setupCreative(t, async (path) => {
+		if (path === mediaPath + 'catalog') { return reply(catalog()); }
+		return ++postCount === 1 ? save.promise : reply(catalog());
+	});
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	const dialog = fixture.dialog();
+	await click(button(dialog, 'Video'));
+	const pro = [...dialog.querySelectorAll('button')].find(item => item.textContent.startsWith('Video Pro'));
+	await act(() => { pro.click(); pro.click(); });
+	assert.equal(postCount, 1);
+	assert.match(dialog.textContent, /Saving default model/);
+	await act(() => save.resolve(reply({ ok: false, error: 'server said no' }, 400)));
+	assert.match(dialog.querySelector('[role=alert]').textContent, /server said no/);
+	assert.match(dialog.textContent, /Current: Video Basic/);
+	await click(pro);
+	assert.equal(postCount, 2);
+	assert.match(dialog.querySelector('[role=alert]').textContent, /Could not save/);
+	assert.match(dialog.textContent, /Current: Video Basic/);
+	await act(() => button(dialog, 'Close').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+	assert.equal(fixture.dialog(), null);
+});

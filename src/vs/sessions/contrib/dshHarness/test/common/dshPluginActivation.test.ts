@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
 import {
 	DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
 	DSH_UNDISABLABLE_BUNDLES, isBundleDisableForbidden, isBundleEnabled, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseHmrPatchState, parseProfileBundles, serializeProfilePackageJson, setBundleEnabled, setRowDisabledOverride,
-	migrateOfficialComputerUse,
+	migrateImagesGenDefault, migrateOfficialComputerUse,
 } from '../../common/dshPluginActivation.js';
 
 /** 真实 profile package.json 的形态（取自 poc/dsh-p0/.dsh-home/profiles/vssaros/package.json）。 */
@@ -111,6 +112,30 @@ suite('dshPluginActivation（启停 = profile 组合的 bundles 成员）', () =
 	});
 
 	const officialCua = '@deepseek-ai/dsh-cua-bundle';
+
+	test('创作插件已实装才补一次默认启用，关闭后保持关闭', () => {
+		const oldImages = '@vssaros/dsh-imagegen';
+		const pkg = { ...profile(['base', oldImages]), vssaros: { officialComputerUseDefaultApplied: true } };
+		const unavailable = migrateImagesGenDefault(pkg, false);
+		assert.strictEqual(unavailable.changed, false);
+		assert.strictEqual(unavailable.packageJson, pkg);
+		const migrated = migrateImagesGenDefault(unavailable.packageJson, true);
+		assert.strictEqual(migrated.changed, true);
+		assert.deepStrictEqual(parseProfileBundles(migrated.packageJson), ['base', oldImages, DSH_IMAGES_GEN_PLUGIN_NAME]);
+		assert.deepStrictEqual(migrated.packageJson['vssaros'], { officialComputerUseDefaultApplied: true, imagesGenDefaultApplied: true });
+		assert.deepStrictEqual(migrated.packageJson['dependencies'], pkg.dependencies);
+		assert.strictEqual(isBundleDisableForbidden(DSH_IMAGES_GEN_PLUGIN_NAME), false);
+		const off = setBundleEnabled(migrated.packageJson, DSH_IMAGES_GEN_PLUGIN_NAME, false).packageJson;
+		assert.strictEqual(migrateImagesGenDefault(off, true).packageJson, off);
+		assert.deepStrictEqual(parseProfileBundles(off), ['base', oldImages]);
+	});
+
+	test('创作插件此前已启用时标记默认已应用，不重排组合层', () => {
+		const pkg = profile(['base', DSH_IMAGES_GEN_PLUGIN_NAME, 'other']);
+		const migrated = migrateImagesGenDefault(pkg, true);
+		assert.deepStrictEqual(parseProfileBundles(migrated.packageJson), parseProfileBundles(pkg));
+		assert.deepStrictEqual(migrated.packageJson['vssaros'], { imagesGenDefaultApplied: true });
+	});
 	const legacyCua = '@vssaros/dsh-computer';
 
 	test('官方 CUA 默认启用一次；用户用原生 bundle 开关关闭后不重开', () => {

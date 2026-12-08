@@ -71,7 +71,10 @@ export type DshModuleId =
 	| 'superagent'
 	// 2026-11-17：worktree 权威门面（`@vssaros/dsh-worktree`）—— **纯服务、无界面**。
 	//   dsh Host 是唯一 git 状态真源；登记在 DSH_BUILTIN_MODULES 与页面表（none），不在容器表。
-	| 'worktree';
+	| 'worktree'
+	// 2026-12-08：项目总管工作台（`@vssaros/dsh-master`，目录 vssaros-master）—— 由外部
+	// 由外部总管插件 0.6.10 迁入内置；注册式工作台、无页面路由、无图标形态（同 loop / superagent）。
+	| 'master';
 	// 2026-10-31（用户要求「移除并行工作台」）：`'parallel'` 联合体成员已删除（原本
 	//   `@vssaros/dsh-parallel` 的并行 TUI 工作台，2026-10-22 加的）；下面四张表里的登记同步删掉
 	//   （联合体 / 内置模块表 / 容器表 / 页面表）—— 漏一处就是"入口还在但点不开"✗。
@@ -157,6 +160,9 @@ export const DSH_BUILTIN_MODULES: readonly IDshBuiltinModule[] = [
 	// **无界面模块**：只有 Host 内的 `vssarosWorktree` 服务与 `/x/worktree/api/*`，
 	// IDE 侧 WorktreeService 退化为只读镜像 + 意图转发 ⇒ 不在容器表、页面表登记 `none`。
 	{ module: 'worktree', pluginName: '@vssaros/dsh-worktree', summary: 'worktree 唯一 git 状态真源（Host 侧 /x/worktree/api/* 只读快照与能力探测；写端点 P1 接官方运行时）' },
+	// 2026-12-08：项目总管内置化（vssaros-master）。登记进 DSH_BUILTIN_MODULES 是「内置」的真源：
+	// expectedModulePlugins 启动时把它补进 bundles；界面由 desktopWorkbenches.register() 渲染。
+	{ module: 'master', pluginName: '@vssaros/dsh-master', summary: '项目总管：多会话派活、闸门验收、开发记忆与任务看板（注册式工作台，无独立页面）' },
 	// 2026-10-31：并行工作台已移除 ⇒ 模块描述项一并删除（见上面联合体的注释）。
 	// ★ 2026-11-11：萨罗斯管理平台工作台已移除 ⇒ 模块描述项一并删除（漏一处就是「未登记的内置模块」✗）。
 	// 2026-10-30：萨罗斯中转站工作台已移除 ⇒ 它的模块描述项也一并删除。
@@ -358,6 +364,7 @@ export const DSH_MODULE_PAGES: readonly IDshModulePage[] = [
 	{ module: 'channels', kind: 'none' },
 	// 2026-11-17：worktree 门面只在 Host 侧提供 `/x/worktree/api/*`，没有页面/容器 ⇒ none。
 	{ module: 'worktree', kind: 'none' },
+	{ module: 'master', kind: 'none' },
 	{ module: 'scheduler', kind: 'page', route: '/x/scheduler/' },
 	{ module: 'pocket', kind: 'none' },
 	// 2026-10-15：多平台内容导入（纯工具、无页面）⇒ kind='none'（与插件清单 view.kind 一致 ✓）。

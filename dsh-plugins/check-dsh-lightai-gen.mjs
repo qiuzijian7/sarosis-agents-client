@@ -248,14 +248,55 @@ function leaks(value) {
 	if (!failed('⑤')) { ok('⑤ 失败面：任务失败如实报 / HTTP 错误继续重试 / 超时 / 凭证失败通知 + 提示重登 / 没接入 / 种类不符'); }
 }
 
+// ── ⑤-a 生图脱敏失败诊断 ─────────────────────────────────────────────────────
+{
+	const prefix = '[vssaros-lightai] image-generation-failed ';
+	const marker = 'fixture-private-marker';
+	const params = { modelId: 'picture_banana_2', prompt: marker };
+	const parse = logs => logs.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+	const probe = async (fake, extra = {}) => {
+		const logs = [];
+		const client = gen.createFloodClient({ context: ctxOf(), fetchImpl: fake, sleep: instant, ...extra, log: line => logs.push(line) });
+		const message = await client.generate('image', params).then(() => { fail('⑤-a 失败夹具意外成功'); return ''; }, error => error.message);
+		const exposed = [...logs, message].join('\n');
+		if ([marker, COOKIE, USER, VOUCHER, 'https://'].some(value => exposed.includes(value))) { fail('⑤-a 诊断或错误回执泄漏输入或上游内容'); }
+		return parse(logs);
+	};
+	const terminal = await probe(fakeFlood({ statuses: [{ status: 3, message: marker }] }));
+	const missing = await probe(fakeFlood({ statuses: [{ status: 2 }], result: { private: marker } }));
+	const invalid = await probe(fakeFlood({ statuses: [{ status: marker, message: marker }] }));
+	const secondVoucher = fakeFlood();
+	let vouchers = 0;
+	const auth = await probe((url, init) => String(url).endsWith('/get_voucher') && ++vouchers === 2 ? res(403, marker) : secondVoucher(url, init));
+	const create = await probe((url, init) => String(url).endsWith('/api/task/create') ? res(422, marker) : secondVoucher(url, init));
+	let time = 0;
+	const exhausted = await probe(fakeFlood({ pollHttpError: 10 }), { now: () => (time += 60_000) });
+	const expected = [
+		['poll', 'upstream-status', 200, 3], ['poll', 'missing-result-url', 200, 2], ['poll', 'upstream-status', 200, null],
+		['poll-voucher', 'http-error', 403, undefined], ['create', 'http-error', 422, undefined], ['poll', 'timeout', 502, undefined],
+	];
+	for (const [index, records] of [terminal, missing, invalid, auth, create, exhausted].entries()) {
+		const row = records[0];
+		if (records.length !== 1 || row?.modelId !== params.modelId || JSON.stringify([row?.stage, row?.reason, row?.httpStatus, row?.upstreamStatus]) !== JSON.stringify(expected[index])) {
+			fail(`⑤-a 诊断 #${index + 1} 未准确定位失败阶段和状态`);
+		}
+	}
+	const recovered = [];
+	await gen.createFloodClient({ context: ctxOf(), fetchImpl: fakeFlood({ pollHttpError: 2 }), sleep: instant, log: line => recovered.push(line) }).generate('image', params);
+	if (parse(recovered).length) { fail('⑤-a 可恢复的轮询错误不应刷失败日志'); }
+	if (!failed('⑤-a')) { ok('⑤-a 生图脱敏诊断：建单 / 二次取凭证 / 轮询状态 / 无产物 / 超时；仅终态打印安全字段'); }
+}
+
 // ── ⑥ 取消 ──────────────────────────────────────────────────────────────────
 {
 	const ac = new AbortController();
-	const c = gen.createFloodClient({ context: ctxOf(), fetchImpl: fakeFlood({ statuses: [{ status: 1 }] }), pollMs: 10_000 });
+	const logs = [];
+	const c = gen.createFloodClient({ context: ctxOf(), fetchImpl: fakeFlood({ statuses: [{ status: 1 }] }), pollMs: 10_000, log: line => logs.push(line) });
 	const started = Date.now();
 	setTimeout(() => ac.abort(), 30);
 	const e = await c.generate('image', { modelId: 'picture_banana_2', prompt: 'p' }, { signal: ac.signal }).then(() => '', x => String(x?.message ?? x));
 	if (!/已取消/.test(e) || Date.now() - started > 2000) { fail(`⑥ 轮询中途取消应立刻结束：${e}（${Date.now() - started}ms）`); }
+	else if (logs.filter(line => line.includes('image-generation-failed') && line.includes('"stage":"poll"') && line.includes('"reason":"cancelled"')).length !== 1) { fail('⑥ 取消未归为一次脱敏的轮询中断'); }
 	else { ok('⑥ 取消：轮询中途 abort ⇒ 立刻结束（不等下一次轮询）'); }
 }
 

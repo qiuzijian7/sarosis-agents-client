@@ -52,6 +52,10 @@ export const DSH_WORKBENCHES_PLUGIN_NAME = '@vssaros/dsh-workbenches';
 /** chat-surface 插件包名（源码位于仓库根 `dsh-plugins/vssaros-chat-surface/`）。 */
 export const DSH_CHAT_SURFACE_PLUGIN_NAME = '@vssaros/dsh-chat-surface';
 
+/** Optional creative bundle, shipped under the existing unscoped install identity. */
+export const DSH_IMAGES_GEN_PLUGIN_NAME = 'vssaros-images-gen';
+export const DSH_IMAGES_GEN_PLUGIN_DIR = DSH_IMAGES_GEN_PLUGIN_NAME;
+
 /**
  * 知识库 `@` 引用源插件包名（源码位于仓库根 `dsh-plugins/vssaros-kb-refs/`，2026-10-14 P1-1）。
  *

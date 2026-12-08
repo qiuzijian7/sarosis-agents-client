@@ -421,7 +421,10 @@ export class BrowserCdpClient {
 	async openForLogin(url) {
 		this._page = await this._call({ op: 'ensurePage', url, key: this._key });
 		await this._send('Page.enable').catch(() => undefined);
-		await this._send('Page.navigate', { url }, NAVIGATE_TIMEOUT_MS);
+		const navigation = await this._send('Page.navigate', { url }, NAVIGATE_TIMEOUT_MS);
+		if (navigation?.errorText || navigation?.isDownload) {
+			throw new Error(`无法打开登录页面：${navigation.errorText || '页面返回了下载'}`);
+		}
 		await this._waitReady();
 		return this._page;
 	}

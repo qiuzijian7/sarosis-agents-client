@@ -436,7 +436,14 @@ export function createLightAIService({ credentials, browser = () => undefined, f
 				const read = async () => cookieHeaderFrom(await loginSession.cookies(LIGHTAI_LOGIN_PROFILE, url));
 				// ① 独立窗口里已经有有效会话（以前登过）⇒ 不开页面，直接用 ✓
 				let rejectedCookie;
-				const existing = await read();
+				let existing;
+				try {
+					existing = await read();
+				} catch {
+					// A failed silent probe must not block opening the interactive browser.
+					try { await loginSession.close(LIGHTAI_LOGIN_PROFILE); } catch { /* retry in visible mode */ }
+				}
+				if (cancelRequested) { throw new Error('已取消登录'); }
 				if (existing) {
 					const v = await validate(existing, { force: true });
 					if (v.ok) { await finish(existing, v.userId, 'browser-profile'); return; }
@@ -592,7 +599,7 @@ export function createLightAIService({ credentials, browser = () => undefined, f
 			else if (v.rejected) { expired = true; error = 'LightAI 登录已失效，请重新登录'; }
 			else { signedIn = true; stale = true; error = v.error; }   // 网络 / 办公网限制：会话本身可能还好
 		}
-		if (!error && lastError && !signedIn) { error = lastError; }
+		if (lastError && !signedIn) { error = lastError; }
 		return {
 			signedIn,
 			signingIn: !!signingIn,

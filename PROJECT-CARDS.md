@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F18,Q2 -->
+<!-- deep-ptc:project-cards v1 next=R20,F37,Q6 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=17 updated=2026-12-08T03:55:58.214Z -->
+<!-- card id=features kind=features rev=37 updated=2026-12-08T13:35:09.936Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -62,7 +62,26 @@
 - **F14** F14 修复 valid-layers-check 基线失败：layersChecker.ts 在 preload 规则之后补 '**/vs/sessions/**' 的 skip 规则（178 处 NATIVE_TYPES 误报全在该顶层定制层），4 个 build/checker/tsconfig.{worker,node,electron-main,electron-utility}.json 的 exclude 补 '**/*.test.ts' 与 '**/__tests__/**'，worker 补 types:['node']，worker/node 移除 editContext.d.ts 排除。验证：完整 valid-layers-check EXIT=0、6 个 tsconfig 各 0 错误、compile-check-ts-native EXIT=0、HEAD 反向突变复现 178 违规+124 错误；另确认上轮所称 ERESOLVE 为误报（根 .npmrc 已有 legacy-peer-deps=true，干净缓存等价 CI 安装 EXIT=0）。
 - **F15** F15 修复 project_cards 工具『未就绪』：根因是 profile 装 dsh-deep-ptc-mode@2.3.1 而宿主 DSH 0.2.3 把 appendPluginRecord 从 dsh-session 迁到 dsh-session-store，install() 首行失败使 projectRuntime.api 永不赋值。用 plugin_manager install_bundle 官方通道升级到宿主 seed 自带的 2.3.2（含 sessionRecords 兼容），文件与 seed 逐字节一致；重启 DSH 后验证：project_cards read 成功、include:deep-ptc-settings 行 fiberPhase=active。
 - **F16** F16 修复 Build #374 的『Dependency cache planning failed』：build/saros/dependency-cache.cjs 的 inputKey 原先只把 file: 依赖当目录读 package.json，F13 vendored 的 nut-js-4.2.0.tgz 是 tarball 文件 ⇒ ENOENT 读 <tgz>/package.json 使 --plan 失败。现在按 statSync 判断：文件型用 tarball 字节 sha256 作缓存身份（不计 lock 的 packages[key]），目录型保留原 manifestInput 行为；dependency-cache.test.mjs 新增 tarball 回归（键敏感于 tarball 字节变化）。验证：真实工作区 --plan EXIT=0、反向突变精确复现 ENOENT、19 项 dependency-cache 测试全过、233 项打包门禁 pass 232/fail 0/skip 1、compile 相关守卫未受影响。
-- **F17** VsSaros 受管默认配置改用随附 DSH 的官方自动电脑操作：受支持宿主新装或首次升级时只默认启用一次，之后关闭及 runtime 换版保留用户选择。退役旧 dsh-computer 及其专用中继、托盘和探针；不改变官方应用授权、系统输入默认策略或远程被控及 nut-js。类型、分层、53 项配置回归、74 项打包/缓存回归通过。旧本地种子被发行守卫拒绝，需重建；未部署。
+- **F17** VsSaros 受管默认配置改用随附 DSH 的官方自动电脑操作：受支持宿主新装或首次升级时只默认启用一次，之后关闭及 runtime 换版保留用户选择。退役旧 dsh-computer 及其专用中继、托盘和探针；不改变官方应用授权、系统输入默认策略或远程被控及 nut-js。类型、分层、53 项配置回归、74 项打包/缓存回归通过。已按当前源码重建种子（修订 8、51 个插件），种子检查和发行守卫通过；安装候选包、真机首启与键鼠未验收，未部署。
+- **F18** Master 执行会话 0.6.11：仅已登记成员拦截明确超过 5 秒的前台空等，同成员同运行中作业 10 秒内最多查询 3 次。沿用托管后台、审批、认领和闸门，master_report 区分产物、实测结果与未验证项。新增 5 项回归纳入 Windows 出包门禁；与启动回归共 6 项通过，插件文件守卫 128/128。未部署，未做真实 Host 端到端。
+- **F19** Master 0.6.12：登记成员只有一项活跃任务时，Bash/PowerShell 后台或转后台回执持久绑定作业、成员、任务、闸门和派活/验收代次。回报可引用 job_id，过期结果留档、不推进任务；不自动杀进程，不改变未引用作业的旧回报。目标回归 11 项、插件文件 128/128 通过；新版真实 Host 链路未测、未部署。
+- **F20** vssaros-images-gen 0.1.0 独立可安装，与旧生图插件并行，复用宿主 LightAI 登录，提供模型列表、单图、批量、参考图编辑及聊天预览。新回归 14 项、旧 LightAI 守卫 13 组、DSH 0.2.3-alpha.4 真实调度器内存审批与包内容校验通过；未安装、未实测真实付费出图及实际聊天界面。
+- **F21** Master 0.6.12：登记成员只有一项活跃任务时，Bash/PowerShell 后台或转后台回执持久绑定作业、成员、任务、闸门和派活/验收代次。回报可引用 job_id，过期结果留档、不推进任务；不自动杀进程，不改变未引用作业的旧回报。目标回归 11 项、插件文件 128/128 通过；隔离 DSH Host 离线模拟模型实测绑定、完成唤醒、闸门验收及重派旧回报留档通过，未部署。
+- **F22** 聊天创作 Chip 由可选 vssaros-images-gen 0.2.0 在会话输入框官方右侧槽提供，支持图像、视频、音频的现有 LightAI 默认模型选择；chat-surface 0.2.506 移除旧菜单注入。18 项目标测试、旧菜单守卫、两个 LightAI 守卫及双包检查通过；未部署，完整发布检查仍需刷新本地 profile 种子，chat-surface 全守卫另受缺 clsx 阻挡。
+- **F23** Master 0.6.13 增加默认关闭的 QuickJS/WASM 只读试点，仅登记项目成员可用。单次最多五秒、八次调用、输出八 KiB；只桥接登记工作区内显式文件的读取与搜索，不开放写入、命令、后台作业或回报。隔离真实宿主正反开关、取证合并、路径拒绝、超时和输出上限通过；取消传播通过桥接夹具。十二项目标回归及候选包离线安装通过；未部署，未验证真实会话取消、生产模型总体收益及整包。
+- **F24** 创作弹窗在 LightAI 未登录或登录失效时提供前往模型设置，复用聊天界面既有设置导航；导航不可用时保留弹窗和手动指引，正常可用或登录中不显示该按钮。20 项插件回归通过；已打双包，未验证新版真机点击。
+- **F25** 创作弹窗 0.2.2：LightAI 登录失效或未登录且无可用模型时，仅保留简短状态和设置入口；优先调用宿主模型设置动作，不依赖账号菜单挂载。20 项回归与归档检查通过，未部署、未验真机。
+- **F26** Master 0.6.14：首次成功登记项目后通过 followup 投递开张通知，自动开始总管首轮；重复总管和被其他实例占用的目录仍只留通知。真实隔离 DSH Host 配本地模拟模型验证首次开聊恰好一次、两种拒绝不唤醒及已开始会话不能切预设；13 项目标回归和候选包干跑通过。未部署、未验证桌面界面与 Windows 整包。
+- **F27** F5 并发启动：同一 Host 主管在启动中持有插件事务锁时，后到请求复用同一启动结果；无启动在途的事务锁、应用更新和显式插件补丁继续拒绝启动。定向用例旧版复现 stop-failed、新版通过，类型检查通过，开发版重开后 Host 就绪；最终聊天控件未验，未部署正式版。
+- **F28** 内置浏览器 @vssaros/dsh-browser 在受管 F5 与产品配置新装或首次升级时默认启用一次；以已实装入口为前提，手动关闭后重启及 runtime 换版保留。不改权限、登录与创作默认策略。前后类型检查、58 项配置回归及 13 组 LightAI 守卫通过，未重启用户实例、未发布。
+- **F29** LightAI 登录：静默会话预检失败后清理专用窗口并尝试可见登录；过期状态展示实际开窗错误。两套 LightAI 守卫通过，隔离真实 Chrome 可见连接通过，当前开发版未重启、账号登录未实测。
+- **F30** LightAI 专用 Chrome 改用系统动态端口，校验专属配置发布的回环端点，不再依赖 Windows 可能保留的固定端口；导航错误如实返回。旧端口 9244 绑定实测被拒，隔离真实 Chrome 打开测试页、13 组登录守卫通过；新版开发窗和真实账号未验。
+- **F31** 聊天媒体展示一次性交付：创作插件 0.3.0 提供图片大图/下载、会话作品画廊、GIF 倍速与逐帧改图；媒体插件 0.7.34 在聊天内播放已归档视频。改帧仅经审批上传所选帧，产生新 GIF，未改默认模型或旧工具。49 项回归通过，含真实 DSH 会话查询回放；系统 Chrome 隔离夹具验证大图、视频播放、画廊筛选、GIF 倍速、改帧草稿及原件下载。双包已构建，未安装或发布，真实付费链路未测。
+- **F32** LightAI 生图脱敏诊断：创作插件 0.3.1 在产物拒绝时记录阶段、HTTP 状态、白名单媒体类型及编码，区分 MIME 与编码拦截；Bridge 0.2.60 记录建单、取凭证、轮询失败及取消的终态和数字状态。不记录签名地址、凭据、提示词、响应正文；不改变校验、审批和默认模型。51 项媒体回归、LightAI 与创作守卫、包清单干跑通过；未重启或实测付费请求。
+- **F33** 随附 Deep PTC 2.3.3：聊天末尾「本次任务」默认收为一行标题、条数和箭头，整行或键盘可展开/收起；同轮任务更新不重置，新会话或新轮默认收起。保留详情、确认操作和侧栏。两项组件回归、131 项插件文件守卫、类型检查及 Edge 中英文窄屏夹具通过；未安装到当前宿主。
+- **F34** VsSaros 受管内置 DSH 的完全权限：宿主按会话有效预设自动批准工具授权，覆盖 LightAI、Windows 兼容模式及旧会话恢复；保留自动批准来源、显式拒绝、独立授权和普通提问。切回普通模式恢复原策略。预打包新装和复用均应用版本化补丁。6 项最终专项、61 项合并回归、补充接线与编码检查、类型与分层及 LightAI、创作、宿主配置守卫通过；未部署或重启当前实例，未跑真实付费和桌面整包验收。
+- **F35** 随附 Deep PTC 2.3.3 的「当前上下文中的 Skill」默认整行收起，保留标题、已加载数量和待移除提示；窄屏显示短提示。点击或键盘可展开、收起，逐项与批量操作沿用原命令；不影响「本次任务」。两项新增与两项原有组件回归、131 项插件文件检查和 Edge 中英文窄屏验证通过；未安装到当前宿主。
+- **F36** 创作插件 0.3.2 兼容 LightAI 公网产物的 application/octet-stream：读取受大小和超时限制的正文，仅按 PNG/JPEG/WebP/GIF 文件签名判型后交宿主附件校验。公网 DNS、TLS、重定向、内容编码、已声明图片类型一致性和审批不变；未知二进制仍拒绝，日志仍脱敏。54 项媒体回归和四项守卫通过，打包清单验证通过；未重启 Dev 或触发真实付费生图。
 
 
 ## Completed tasks / 已完成任务
@@ -129,6 +148,10 @@
 
 
 ## User requirements / 用户要求
-<!-- card id=requirements kind=requirements rev=1 updated=2026-12-08T03:55:58.229Z -->
+<!-- card id=requirements kind=requirements rev=8 updated=2026-12-08T13:21:29.451Z -->
 
 - **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。
+- **Q2** [done] Master 项目首次成功开张后须通过 followup 自动开始总管首轮，无需用户先发消息；已有总管和目录占用的拒绝分支不唤醒会话。
+- **Q3** [done] 凡聊天显示「完全权限」（含 Windows 兼容降级），自动批准所有 DSH 会话工具授权（含 LightAI 生图）；不代答普通提问，不预授登录、独立应用访问或系统权限。
+- **Q4** [done] 深度 PTC 聊天末尾的「本次任务」默认显示为一行缩略卡，用户点击整行才展开完整内容，再点收起。
+- **Q5** [done] 深度 PTC 的「当前上下文中的 Skill」卡片默认整行缩略，点击整行展开和收起；保留加载数、待移除提示及原有技能操作。

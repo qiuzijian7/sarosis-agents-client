@@ -14,7 +14,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	cdpEndpointCandidates, chromeExecutableCandidates, dedicatedPortFor, dedicatedProfileDir,
 	pickChromeExecutable, buildDedicatedChromeArgs, CHROME_PATH_ENV, DEFAULT_CDP_PORT,
@@ -212,6 +213,7 @@ export class CdpHost {
 			headless: options.headless === true,
 			/** ★ 2026-11-07：只认专属实例（不把配置端口当"你的 Chrome"），见 `cdpEndpointCandidates`。 */
 			dedicatedOnly: options.dedicatedOnly === true,
+			dynamicDedicatedPort: options.dedicatedOnly === true && options.dynamicDedicatedPort === true,
 			homeDir: options.homeDir,
 			/**
 			 * 专属 Chrome 的 **profile 目录**（可选）。
@@ -261,7 +263,7 @@ export class CdpHost {
 	}
 
 	/** 当前配置下的专属端口（= 配置端口 + 1）。给状态文案用。 */
-	get dedicatedPort() { return dedicatedPortFor(this._config.port); }
+	get dedicatedPort() { return this._dynamicPort ?? dedicatedPortFor(this._config.port); }
 
 	/** 专属 Chrome 的 profile 目录（诊断用：两套环境必须不同，否则会互抢 profile）。 */
 	get dedicatedProfilePath() {
@@ -440,7 +442,7 @@ export class CdpHost {
 			}
 			try {
 				const { endpoint, value } = await connectPreferredEndpoint(
-					cdpEndpointCandidates(this._config.port, { dedicatedOnly: this._config.dedicatedOnly }),
+					this._config.dynamicDedicatedPort ? [] : cdpEndpointCandidates(this._config.port, { dedicatedOnly: this._config.dedicatedOnly }),
 					async ep => {
 						const found = await discoverEndpoint(ep.url);
 						// ★ 同上：不是 Chrome 的端点（IDE 的 Electron DevTools 占了 9222）⇒ 跳过
@@ -473,8 +475,9 @@ export class CdpHost {
 				return this._conn;
 			} catch (primary) {
 				if (!this._config.launchDedicated) { throw primary; }
-				const port = this.dedicatedPort;
-				this._log?.info?.(`[vssaros-browser] 端点不可达，尝试拉起专属调试实例（端口 ${port}）`);
+				const dynamic = this._config.dynamicDedicatedPort;
+				const port = dynamic ? 0 : this.dedicatedPort;
+				this._log?.info?.(`[vssaros-browser] 启动专属调试实例（${dynamic ? '系统分配端口' : `端口 ${port}`}）`);
 				const exe = pickChromeExecutable(
 					chromeExecutableCandidates(this._config.env, this._config.platform),
 					p => { try { return existsSync(p); } catch { return false; } },
@@ -484,14 +487,27 @@ export class CdpHost {
 				}
 				const profileDir = this._config.profileDir
 					|| dedicatedProfileDir(this._config.homeDir, this._config.platform);
+				const readPort = () => {
+					try { return readFileSync(join(profileDir, 'DevToolsActivePort'), 'utf8'); } catch { return ''; }
+				};
+				const previousPortFile = dynamic ? readPort() : '';
 				this._dedicatedHeadless = this._modeHeadless;
 				this._dedicatedPid = launchDedicatedChrome(exe, buildDedicatedChromeArgs(profileDir, port, this._modeHeadless));
-				const url = `http://127.0.0.1:${port}`;
 				const deadline = Date.now() + LAUNCH_READY_TIMEOUT_MS;
 				let last;
 				while (Date.now() < deadline) {
 					try {
+						const portFile = dynamic ? readPort() : '';
+						const [portText, browserPath] = portFile.trim().split(/\r?\n/);
+						const boundPort = dynamic ? Number(portText) : port;
+						if (dynamic && (portFile === previousPortFile || !/^\d+$/.test(portText) || boundPort < 1 || boundPort > 65535 || !/^\/devtools\/browser\/[\w-]+$/.test(browserPath ?? ''))) {
+							throw new Error('等待 Chrome 发布专属调试端点');
+						}
+						const url = `http://127.0.0.1:${boundPort}`;
 						const found = await discoverEndpoint(url);
+						if (dynamic && found.wsUrl !== `ws://127.0.0.1:${boundPort}${browserPath}`) {
+							throw new Error('Chrome 调试端点与专属配置不匹配');
+						}
 						// ★ 专属端口上同样要确认是 Chrome（否则又连到某个别的 CDP 服务）
 						if (!isChromeProduct(found.product)) {
 							throw new Error(`专属端点 ${url} 不是 Chrome（是 ${found.product}）`);
@@ -503,6 +519,7 @@ export class CdpHost {
 						});
 						this._conn = new CdpConnection(ws, this._log);
 						this._targets = new CdpTargetManager(this._conn, this._log);
+						this._dynamicPort = dynamic ? boundPort : undefined;
 						this._endpoint = url;
 						this._product = found.product;
 						this._userAgent = found.userAgent;
@@ -513,7 +530,7 @@ export class CdpHost {
 						await new Promise(r => setTimeout(r, 300));
 					}
 				}
-				throw new Error(`专属实例起不来（${url}）：${explainEndpointFailure(last)}`);
+				throw new Error(`专属实例起不来（${dynamic ? '系统分配端口' : `端口 ${port}`}）：${explainEndpointFailure(last)}`);
 			}
 		})();
 		try {
@@ -531,6 +548,7 @@ export class CdpHost {
 	_killDedicated() {
 		const pid = this._dedicatedPid;
 		this._dedicatedPid = undefined;
+		this._dynamicPort = undefined;
 		this._dedicatedHeadless = undefined;
 		if (!pid) { return; }
 		try {
@@ -594,6 +612,11 @@ export class CdpHost {
 			}
 		}
 		if (!this._config.launchDedicated) { return; }
+		// With no connection, a dedicated login host must start visibly, not use its headless default.
+		if (this._config.dedicatedOnly && !this._endpoint) {
+			this._modeHeadless = false;
+			await this._connection();
+		}
 		// 连的是**用户自己的 Chrome**（不是我们拉的）⇒ 它本来就有头 ⇒ 不用切 ✓
 		if (!String(this._endpoint || '').startsWith(this.dedicatedEndpointUrl)) {
 			this._log?.info?.('[vssaros-browser] 用的是用户自己的 Chrome（本来就有可见窗口）');

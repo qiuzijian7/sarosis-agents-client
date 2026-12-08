@@ -1,0 +1,47 @@
+{
+  "name": "vssaros-images-gen",
+  "version": "0.3.2",
+  "scripts": { "build": "node scripts/build-media.mjs", "check:build": "node scripts/build-media.mjs --check" },
+  "private": true,
+  "description": "Generate, batch and edit images in VsSaros chat with your existing LightAI sign-in.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/client.js",
+    "lib/gif-host.js",
+    "lib/gif-media.js",
+    "lib/index.js",
+    "lib/result-download.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "THIRD_PARTY_NOTICES.txt",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.18.10",
+    "dsh": "^0.2.3-alpha.4"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-attachment",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

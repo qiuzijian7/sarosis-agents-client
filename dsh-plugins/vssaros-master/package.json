@@ -1,0 +1,86 @@
+{
+  "name": "@vssaros/dsh-master",
+  "version": "0.6.14",
+  "description": "VsSaros 项目总管（vssaros-master）：多会话派活、闸门验收、开发记忆与任务看板（内置插件，0.6.10 迁入）。",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "multi-agent",
+    "project-management",
+    "devlog",
+    "kanban"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/exec-reachability.js",
+    "lib/exec-job-binding.js",
+    "lib/readonly-code.js",
+    "lib/readonly-code-worker.js",
+    "lib/doctor.js",
+    "lib/doctor-Oan5BeeQ.js",
+    "lib/client.js",
+    "lib/client.board.js",
+    "lib/client.panel.js",
+    "cordis.patch.yml",
+    "workbench.plugin.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-input-trigger",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@vssaros/dsh-workbenches"
+      ]
+    }
+  },
+  "vssarosModePresets": [
+    {
+      "id": "vssaros-master-master",
+      "group": "third-party",
+      "label": "vssaros-master 总管",
+      "desc": "项目总管：多会话派活、闸门验收、开发记忆与任务看板；只派活与验收，不直接写文件。",
+      "visible": true
+    }
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "vssaros": {
+    "manifestVersion": 1,
+    "module": "master",
+    "view": {
+      "kind": "none"
+    },
+    "ideCapabilities": []
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+  },
+  "dependencies": {
+    "quickjs-emscripten": "0.31.0"
+  }
+}

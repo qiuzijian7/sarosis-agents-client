@@ -29,10 +29,10 @@ import {
 	statSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, assertSeedComputerUsePolicy, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
 
 /** 与 prepack-dsh-runtime.mjs 的 UNSCOPED_VENDORED 保持一致（新增同类包要两边同步）。 */
-const UNSCOPED_VENDORED = new Set(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode']);
+const UNSCOPED_VENDORED = new Set([...UNSCOPED_SEED_PLUGINS, 'dsh-deep-ptc-mode']);
 
 /** 与 prepack 的 discoverRepoPluginDirs 同口径，foundation 排第一（marker 的键序必须稳定）。 */
 function discoverRepoPluginDirs(baseDir) {
@@ -130,6 +130,7 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 
 		const repoDirs = discoverRepoPluginDirs(join(root, 'dsh-plugins'));
 		assertSeedComputerUsePolicy(profileDir, marker.plugins);
+		assertSeedImagesGenInactive(profileDir);
 		const officialDirs = officialPluginSources(runtimeDir);
 		const repoDirByName = new Map();
 		const wantPlugins = {};
@@ -155,6 +156,11 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 			return { ok: false, reason: 'chat-surface 源码缺失或版本变化，须全量重建归档' };
 		}
 		await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
+		const imagesGenSource = repoDirByName.get(IMAGES_GEN_SEED_PACKAGE);
+		if (imagesGenSource && (marker.plugins[IMAGES_GEN_SEED_PACKAGE] !== wantPlugins[IMAGES_GEN_SEED_PACKAGE]
+			|| marker.fingerprints?.[IMAGES_GEN_SEED_PACKAGE] !== pluginEntryFingerprint(imagesGenSource))) {
+			return { ok: false, reason: '创作插件有变动，须重建不启用该插件的种子' };
+		}
 		const changed = newNames.filter(name => repoDirByName.has(name) && marker.plugins[name] !== wantPlugins[name]);
 		if (changed.length === 0) {
 			return { ok: true, changed: [] };
@@ -239,6 +245,7 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 			generatorRevision: SEED_GENERATOR_REVISION,
 			dsh: dshVersion,
 			plugins: wantPlugins,
+			...(imagesGenSource ? { fingerprints: { [IMAGES_GEN_SEED_PACKAGE]: marker.fingerprints[IMAGES_GEN_SEED_PACKAGE] } } : {}),
 			createdAt: new Date().toISOString(),
 		}, undefined, 2));
 		return { ok: true, changed };

@@ -418,12 +418,10 @@ export function apply(ctx, config = {}) {
 	 *   · 独立端口 + 独立 profile ⇒ 与主 host（含另一套 dev/prod 环境）不抢 profile / 端口 ✓；
 	 *   · 懒连接 ⇒ 只有真的开始登录才拉起 Chrome；`ensureHeaded()` 切成有头 ⇒ 弹出独立窗口 ✓；
 	 *   · 登录结束 `shutdown()` ⇒ 窗口与进程一起收，不留后台 Chrome ✓。
-	 * ⚠ 端口刻意错开：主 host 用 port / port+1，dev 与 prod 又各差一位 ⇒ 这里 `port+20`（dev）
-	 *   与 `port+40`（prod），两套环境的登录窗口彼此也不撞。
+	 * 登录实例由 Chrome 向系统申请端口，避免固定端口被 Windows 保留或占用。
 	 */
-	const loginPort = port + (isDevEnv ? 20 : 40);
 	const loginHost = new CdpHost({
-		port: loginPort, launchDedicated, headless, homeDir,
+		dynamicDedicatedPort: true, launchDedicated, headless, homeDir,
 		profileDir: join(dataRoot, 'browser-profile-login'),
 		logger, dedicatedOnly: true,
 		// ⚠ 故意不给 rightbarFile —— 给了登录页就会被右栏抢回去 ✗

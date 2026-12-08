@@ -22,7 +22,7 @@
  * 本文件是纯逻辑（不改入参、无 I/O）；文件读写见 `electron-main/dshPluginActivationStore.ts`。
  */
 
-import { DSH_EGO_BROWSER_PLUGIN_NAME, DSH_EGO_PLUGIN_NAME } from './dshHarness.js';
+import { DSH_BROWSER_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_EGO_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_NAME } from './dshHarness.js';
 
 /**
  * 不可停用的 bundle：基础组合 / Web 应用 / VsSaros 控制桥 / Forge worktree 组合 / 门面插件。
@@ -77,7 +77,6 @@ export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
 	//   ⚠ 刻意**不关**：`dsh-vision-router`（1.03s，纯文本模型贴图靠它）、`@vssaros/dsh-superagent`
 	//     （Bot 需常驻收消息）、`@vssaros/dsh-memory`（聊天记忆）；其余 bundle 采样成本 ≈0，关了只少功能。
 	'dsh-deep-ptc-mode',
-	'@vssaros/dsh-browser',
 	'@vssaros/dsh-imagegen',
 	'@vssaros/dsh-kanban',
 	'@vssaros/dsh-dashboard',
@@ -88,6 +87,8 @@ export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
 export const DSH_OFFICIAL_CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle';
 export const DSH_RETIRED_COMPUTER_BUNDLE = '@vssaros/dsh-computer';
 const OFFICIAL_CUA_DEFAULT_APPLIED = 'officialComputerUseDefaultApplied';
+const IMAGES_GEN_DEFAULT_APPLIED = 'imagesGenDefaultApplied';
+const BROWSER_DEFAULT_APPLIED = 'browserDefaultApplied';
 
 /** 0.2.2-rc.2 官方实验会话搜索 bundle：会挂 `optional-tool-session-query` 并注册 `session_search`。 */
 export const DSH_OFFICIAL_SESSION_SEARCH_BUNDLE = '@deepseek-ai/dsh-experimental-session-search';
@@ -167,17 +168,52 @@ export function migrateOfficialComputerUse(profilePackageJson: unknown, availabl
 /** Seed composition is not a user choice. Transfer only the current profile's CUA membership and migration marker. */
 export function preserveOfficialComputerUseChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown):
 	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	return preserveBundleChoice(seedPackageJson, currentPackageJson, DSH_OFFICIAL_CUA_BUNDLE, OFFICIAL_CUA_DEFAULT_APPLIED, DSH_RETIRED_COMPUTER_BUNDLE);
+}
+
+/** Apply the creative bundle default only after the caller has confirmed installation in a managed profile. */
+export function migrateImagesGenDefault(profilePackageJson: Record<string, unknown>, installed: boolean):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	return migrateInstalledBundleDefault(profilePackageJson, installed, DSH_IMAGES_GEN_PLUGIN_NAME, IMAGES_GEN_DEFAULT_APPLIED);
+}
+
+export function migrateBrowserDefault(profilePackageJson: Record<string, unknown>, installed: boolean) {
+	return migrateInstalledBundleDefault(profilePackageJson, installed, DSH_BROWSER_PLUGIN_NAME, BROWSER_DEFAULT_APPLIED);
+}
+
+export function preserveBrowserChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown) {
+	return preserveBundleChoice(seedPackageJson, currentPackageJson, DSH_BROWSER_PLUGIN_NAME, BROWSER_DEFAULT_APPLIED);
+}
+
+function migrateInstalledBundleDefault(profilePackageJson: Record<string, unknown>, installed: boolean, bundle: string, marker: string):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	const state = readObject(profilePackageJson['vssaros']);
+	if (!installed || state?.[marker] === true) {
+		return { packageJson: profilePackageJson, changed: false };
+	}
+	const result = setBundleEnabled(profilePackageJson, bundle, true);
+	return { packageJson: { ...result.packageJson, vssaros: { ...state, [marker]: true } }, changed: true };
+}
+
+/** The current profile, not the runtime seed, owns the creative bundle switch. */
+export function preserveImagesGenChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	return preserveBundleChoice(seedPackageJson, currentPackageJson, DSH_IMAGES_GEN_PLUGIN_NAME, IMAGES_GEN_DEFAULT_APPLIED);
+}
+
+function preserveBundleChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown, bundle: string, marker: string, retiredBundle?: string):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
 	const seedBundles = parseProfileBundles(seedPackageJson);
 	const current = readObject(currentPackageJson);
-	const currentEnabled = isBundleEnabled(current, DSH_OFFICIAL_CUA_BUNDLE);
-	const currentApplied = readObject(current?.['vssaros'])?.[OFFICIAL_CUA_DEFAULT_APPLIED] === true;
+	const currentEnabled = isBundleEnabled(current, bundle);
+	const currentApplied = readObject(current?.['vssaros'])?.[marker] === true;
 	const seedState = readObject(seedPackageJson['vssaros']);
-	const cleaned = seedBundles.filter(name => name !== DSH_OFFICIAL_CUA_BUNDLE && name !== DSH_RETIRED_COMPUTER_BUNDLE);
+	const cleaned = seedBundles.filter(name => name !== bundle && name !== retiredBundle);
 	if (currentEnabled) {
-		cleaned.push(DSH_OFFICIAL_CUA_BUNDLE);
+		cleaned.push(bundle);
 	}
 	const bundlesChanged = cleaned.length !== seedBundles.length || cleaned.some((name, i) => name !== seedBundles[i]);
-	const markerChanged = currentApplied || (seedState !== undefined && OFFICIAL_CUA_DEFAULT_APPLIED in seedState);
+	const markerChanged = currentApplied || (seedState !== undefined && marker in seedState);
 	if (!bundlesChanged && !markerChanged) {
 		return { packageJson: seedPackageJson, changed: false };
 	}
@@ -185,9 +221,9 @@ export function preserveOfficialComputerUseChoice(seedPackageJson: Record<string
 	if (markerChanged) {
 		const state = { ...seedState };
 		if (currentApplied) {
-			state[OFFICIAL_CUA_DEFAULT_APPLIED] = true;
+			state[marker] = true;
 		} else {
-			delete state[OFFICIAL_CUA_DEFAULT_APPLIED];
+			delete state[marker];
 		}
 		if (Object.keys(state).length) {
 			next['vssaros'] = state;

@@ -16,6 +16,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSyn
 import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
 import { DshHostSupervisor, redactSecrets } from '../../electron-main/dshHostSupervisor.js';
+import { DSH_PLUGIN_PATCH_LOCK } from '../../electron-main/dshPluginPatchTransaction.js';
 import { DshRuntimeManager } from '../../electron-main/dshRuntimeManager.js';
 import { DshIdeRequestGate } from '../../electron-main/dshIdeRequestGate.js';
 import { DshBridgeMethod, IBridgeWorkspace } from '../../common/dshBridgeProtocol.js';
@@ -205,6 +206,32 @@ const makeRuntime = (log: (line: string) => void) => new DshRuntimeManager(MANAG
 	test('concurrent start calls share one Host', async () => {
 		const [a, b] = await Promise.all([supervisor.start(), supervisor.start()]);
 		assert.strictEqual(a.pid, b.pid);
+	});
+
+	test('concurrent start joins the in-flight start while it holds a plugin lock', async () => {
+		const profile = supervisor.profileDirectory();
+		mkdirSync(profile, { recursive: true });
+		const lock = join(profile, DSH_PLUGIN_PATCH_LOCK);
+		const status = supervisor.status;
+		const stub = supervisor as unknown as { _doStart(): Promise<typeof status> };
+		let joined: Promise<typeof status> | undefined;
+		stub._doStart = async () => {
+			writeFileSync(lock, String(process.pid));
+			try {
+				joined = supervisor.start();
+				void joined.catch(() => {});
+				return status;
+			} finally {
+				rmSync(lock);
+			}
+		};
+		const first = supervisor.start();
+		await first;
+		assert.ok(joined);
+		assert.strictEqual(await joined, status);
+		assert.strictEqual(joined, first);
+		writeFileSync(lock, String(process.pid));
+		await assert.rejects(supervisor.start(), /stop-failed/);
 	});
 
 	// ★★ 2026-11-06 真机（桌面窗口「正在等待会话通道就绪（第 2/3 次）…控制桥不可用」约 23 s）：主进程预热的启动还在途时，

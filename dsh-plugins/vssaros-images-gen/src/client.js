@@ -1,0 +1,473 @@
+import { createGifViewer, gifSource } from './gif-view.js';
+import { createGalleryView } from './gallery.js';
+
+window.__ModuleLoader__.load({
+	id: 'vssaros-images-gen',
+	factory(require) {
+		const React = require('react');
+		const { createElement: h, useEffect, useId, useMemo, useRef, useState } = React;
+		const { createPortal } = require('react-dom');
+		const GifViewer = createGifViewer(React);
+		const namespace = 'vssaros-images-gen';
+		const slot = 'tool.call.toolview';
+		const creativeSlot = 'conversation.input.right';
+		const mediaApi = '/x/vssaros-bridge/api/media/';
+		const kinds = ['image', 'video', 'audio'];
+		const toolNames = [
+			'vssaros_images_generate', 'vssaros_images_batch', 'vssaros_images_edit',
+			'vssaros_images_edit_gif_frame',
+		];
+		const dictionaries = {
+			en: {
+				preparing: 'Preparing image request…',
+				generating: 'Generating images…',
+				stopped: 'The image request was stopped.',
+				failed: 'The image request failed.',
+				empty: 'No images were returned.',
+				loading: 'Loading image {number}…',
+				imageFailed: 'Could not load image {number}.',
+				imageAlt: 'Generated image {number}',
+				creative: 'Create', creativeTitle: 'Creative models', image: 'Image', video: 'Video', audio: 'Audio',
+				search: 'Search models…', current: 'Current: {model}', unset: 'No default selected',
+				loadingCatalog: 'Loading creative models…', missingCatalog: 'Creative models require a compatible VsSaros Bridge.',
+				catalogError: 'Could not load creative models.', saveError: 'Could not save the default model.',
+				saving: 'Saving default model…', retry: 'Retry', close: 'Close',
+				noMatches: 'No matching models.', emptyKind: 'No available models in this category.',
+				count: '{shown} available · {hidden} unavailable', matching: '{shown} matching models',
+				signIn: 'LightAI sign-in required',
+				openModels: 'Open model settings', manualModels: 'Settings → Models → LightAI',
+				expired: 'LightAI sign-in expired', signingIn: 'Signing in to LightAI…',
+				galleryTitle: "Gallery",
+				galleryFilter: "Media type",
+				galleryAll: "All",
+				galleryImages: "Images",
+				galleryVideos: "Videos",
+				galleryEmpty: "No archived creations in this conversation.",
+				galleryEmptyLoaded: "No matching creations in loaded history.",
+				galleryEmptyImages: "No archived images in this conversation.",
+				galleryEmptyVideos: "No archived videos in this conversation.",
+				galleryLoadOlder: "Load earlier history",
+				galleryLoading: "Loading conversation history…",
+				galleryHistoryError: "Could not load conversation history.",
+				galleryUnavailable: "Conversation history is unavailable.",
+				galleryVideoUnavailable: "This video cannot be played.",
+				galleryVideoLabel: "Generated video {number}",
+				gifControls: "GIF controls",
+				gifLoading: "Loading the original GIF…",
+				gifFailed: "Could not preview the GIF.",
+				gifLimit: "This GIF exceeds the frame or size limit.",
+				gifFrame: "Frame {frame} of {count}",
+				gifPause: "Pause",
+				gifPlay: "Play",
+				gifPrevious: "Previous frame",
+				gifNext: "Next frame",
+				gifSpeed: "Playback speed",
+				gifEditLabel: "Describe the edit for this frame",
+				gifPrepareEdit: "Add frame edit to draft",
+				gifDraftPrompt: "Please use vssaros_images_edit_gif_frame with the following arguments: {payload}",
+				gifDraftReady: "Draft updated. Send it to request the edit; LightAI still requires approval.",
+				gifDraftBusy: "The composer is busy or the draft changed. Try again.",
+				gifEditUnavailable: "Frame editing requires an available conversation composer.",
+				gifDownload: "Download original GIF",
+				gifOpen: "Play or edit GIF frames",
+				gifHide: "Hide GIF controls",
+				previewImage: "View full image",
+				downloadImage: "Download image",
+			},
+			zh: {
+				preparing: '正在准备生图请求…',
+				generating: '正在生成图片…',
+				stopped: '生图请求已中止。',
+				failed: '生图请求失败。',
+				empty: '没有返回图片。',
+				loading: '正在加载第 {number} 张图片…',
+				imageFailed: '无法加载第 {number} 张图片。',
+				imageAlt: '生成图片 {number}',
+				creative: '创作', creativeTitle: '创作模型', image: '图像', video: '视频', audio: '音频',
+				search: '搜索模型…', current: '当前：{model}', unset: '尚未选择默认模型',
+				loadingCatalog: '正在读取创作模型…', missingCatalog: '创作模型需要兼容版本的 VsSaros Bridge。',
+				catalogError: '无法读取创作模型目录。', saveError: '无法保存默认模型。',
+				saving: '正在保存默认模型…', retry: '重试', close: '关闭',
+				noMatches: '没有匹配的模型。', emptyKind: '此类别暂无可用模型。',
+				count: '可用 {shown} 个 · 暂不可用 {hidden} 个', matching: '匹配 {shown} 个模型',
+				signIn: 'LightAI 未登录',
+				openModels: '前往模型设置', manualModels: '设置 → 模型 → LightAI',
+				expired: 'LightAI 登录已失效', signingIn: '正在登录 LightAI…',
+				galleryTitle: "作品",
+				galleryFilter: "作品类型",
+				galleryAll: "全部",
+				galleryImages: "图片",
+				galleryVideos: "视频",
+				galleryEmpty: "此会话还没有已归档的创作作品。",
+				galleryEmptyLoaded: "已加载的历史中没有匹配作品。",
+				galleryEmptyImages: "此会话还没有已归档的图片。",
+				galleryEmptyVideos: "此会话还没有已归档的视频。",
+				galleryLoadOlder: "加载更早记录",
+				galleryLoading: "正在加载会话历史…",
+				galleryHistoryError: "无法加载会话历史。",
+				galleryUnavailable: "会话历史不可用。",
+				galleryVideoUnavailable: "无法播放此视频。",
+				galleryVideoLabel: "生成视频 {number}",
+				gifControls: "GIF 控制",
+				gifLoading: "正在加载 GIF 原件…",
+				gifFailed: "无法预览 GIF。",
+				gifLimit: "这段 GIF 超过了帧数或大小限制。",
+				gifFrame: "第 {frame} 帧，共 {count} 帧",
+				gifPause: "暂停",
+				gifPlay: "播放",
+				gifPrevious: "上一帧",
+				gifNext: "下一帧",
+				gifSpeed: "播放倍速",
+				gifEditLabel: "描述这一帧的修改",
+				gifPrepareEdit: "将改帧请求加入草稿",
+				gifDraftPrompt: "请用 vssaros_images_edit_gif_frame 按以下参数修改 GIF 帧：{payload}",
+				gifDraftReady: "已加入草稿；发送后才会请求改帧，LightAI 仍须审批。",
+				gifDraftBusy: "输入框正忙或草稿已变更，请重试。",
+				gifEditUnavailable: "逐帧编辑需要可用的会话输入框。",
+				gifDownload: "下载 GIF 原件",
+				gifOpen: "播放或编辑 GIF 帧",
+				gifHide: "收起 GIF 控制",
+				previewImage: "查看大图",
+				downloadImage: "下载图片",
+			},
+		};
+
+		function AttachmentPreview({ callId, attachment, loadImage, number, t, originalGif, sessionId, inputActions }) {
+			const [expanded, setExpanded] = useState(false);
+			const [fullSrc, setFullSrc] = useState(null);
+			const fullImage = useRef(null);
+			const originalSource = gifSource(sessionId, originalGif);
+			// The host owns URL lifetimes. Key local state to the current request so an old URL
+			// cannot flash before the effect runs, nor be restored by a late response.
+			const request = useMemo(() => ({ attachment, loadImage }), [callId, attachment, loadImage]);
+			const [result, setResult] = useState(null);
+			useEffect(() => {
+				let active = true;
+				async function load() {
+					let url;
+					try {
+						url = await request.loadImage?.(request.attachment);
+					} catch {
+						// A failed attachment must not hide other items or their result text.
+					}
+					if (active) {
+						setResult({ request, url: typeof url === 'string' && url.trim() ? url : null });
+					}
+				}
+				void load();
+				return () => { active = false; };
+			}, [request]);
+
+			if (result?.request !== request) {
+				return h('span', { role: 'status' }, t('loading', { number }));
+			}
+			if (!result.url) {
+				return h('span', { role: 'alert' }, t('imageFailed', { number }));
+			}
+			const image = h('img', {
+				src: result.url,
+				alt: attachment.name || t('imageAlt', { number }),
+				loading: 'lazy', decoding: 'async',
+				style: { display: 'block', maxWidth: '100%', maxHeight: 320, borderRadius: 6 },
+				onError: () => setResult(current => current === result ? { request, url: null } : current),
+			});
+			return h('figure', { style: { margin: 0, display: 'grid', gap: 6, maxWidth: '100%' } },
+				expanded && originalSource ? h(GifViewer, { key: originalSource, src: originalSource, refInfo: originalGif, inputActions, t }) : image,
+				h('figcaption', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+					h('button', { type: 'button', 'aria-haspopup': 'dialog', onClick: () => { if (typeof fullImage.current?.showModal === 'function') { setFullSrc(result.url); fullImage.current.showModal(); } } }, t('previewImage')),
+					!originalSource ? h('a', { href: result.url, download: attachment.name || '' }, t('downloadImage')) : null,
+					originalSource ? h('button', { type: 'button', 'aria-expanded': expanded, onClick: () => setExpanded(value => !value) }, t(expanded ? 'gifHide' : 'gifOpen')) : null),
+				h('dialog', { ref: fullImage, onClose: () => setFullSrc(null), 'aria-label': t('previewImage'), style: { maxWidth: '95vw', maxHeight: '95vh', padding: 12, color: 'inherit', background: 'var(--color-background, Canvas)' } },
+					h('form', { method: 'dialog' }, h('button', { type: 'submit' }, t('close'))),
+					fullSrc === result.url ? h('img', { src: fullSrc, alt: attachment.name || t('imageAlt', { number }), style: { display: 'block', maxWidth: '90vw', maxHeight: '80vh', objectFit: 'contain' } }) : null));
+		}
+
+		const GalleryView = createGalleryView(React, { ImagePreview: AttachmentPreview });
+
+		function ImageToolView({ callId, phase, block, loadImage, t, sessionId, inputActions }) {
+			if (phase !== 'result') {
+				return h('div', { role: 'status' }, t(phase === 'preparing' ? 'preparing' : 'generating'));
+			}
+			const content = Array.isArray(block?.content) ? block.content : [];
+			const text = content
+				.filter(part => part?.type === 'text' && typeof part.text === 'string')
+				.map(part => part.text).filter(value => value.trim()).join('\n');
+			const attachments = content
+				.filter(part => part?.type === 'image' && typeof part.attachment?.attachmentId === 'string' && part.attachment.attachmentId)
+				.map(part => part.attachment);
+			const interrupted = block?.error?.code === 'interrupted';
+			const meta = block?.meta;
+			const described = (Array.isArray(meta?.results) ? meta.results : [meta]).flatMap(row => Array.isArray(row?.images) ? row.images : []);
+			// A compacted PTC projection may omit image blocks while keeping their references.
+			const images = attachments.length ? attachments : described.map(row => row?.attachment).filter(ref =>
+				typeof ref?.attachmentId === 'string' && /^sha256:[a-f0-9]{64}$/i.test(ref.attachmentId)
+				&& ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(ref.mediaType)
+				&& [ref.bytes, ref.width, ref.height].every(value => Number.isSafeInteger(value) && value > 0));
+			const used = new Set();
+			const failed = block?.isError || block?.meta?.stopped === true;
+			const reason = interrupted || failed ? block.error?.reason : undefined;
+			return h('div', { className: 'vssaros-images-gen-preview', style: { display: 'grid', gap: 8 } },
+				interrupted ? h('div', { role: 'status' }, t('stopped')) : null,
+				interrupted && reason ? h('div', null, reason) : null,
+				!interrupted && failed ? h('div', { role: 'alert' }, reason || t('failed')) : null,
+				text && text !== reason ? h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, text) : null,
+				images.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+					images.map((attachment, index) => {
+						const paired = described.findIndex((row, i) => !used.has(i) && row?.attachment?.attachmentId === attachment.attachmentId);
+						if (paired >= 0) { used.add(paired); }
+						return h(AttachmentPreview, { key: `${callId}:${attachment.attachmentId}:${index}`, callId, attachment,
+							loadImage, number: index + 1, t, sessionId, inputActions, originalGif: described[paired]?.originalGif });
+					})) : !interrupted && !failed ? h('div', { role: 'status' }, t('empty')) : null);
+		}
+
+		async function requestCatalog(operation, { selection, signal, location } = {}) {
+			const headers = { accept: 'application/json' };
+			const token = location ? new URLSearchParams(location.search).get('token') : null;
+			if (token) { headers.authorization = `Bearer ${token}`; }
+			if (selection) { headers['content-type'] = 'application/json'; }
+			const reply = await fetch(mediaApi + operation, selection
+				? { method: 'POST', headers, body: JSON.stringify(selection) } : { headers, signal });
+			const jsonType = /json/i.test(reply.headers.get('content-type') || '');
+			if (operation === 'catalog' && (reply.status === 404 || (reply.ok && !jsonType))) {
+				return null;
+			}
+			const payload = jsonType ? await reply.json() : null;
+			if (!reply.ok || payload?.ok !== true || !Array.isArray(payload.providers) || !payload.defaults) {
+				throw new Error(typeof payload?.error === 'string' ? payload.error : '');
+			}
+			return payload;
+		}
+
+		function catalogGroups(catalog, kind) {
+			return (catalog?.providers ?? []).flatMap(provider => {
+				const list = provider?.kinds?.[kind];
+				if (typeof provider?.id !== 'string' || !Array.isArray(list)) { return []; }
+				const models = list.filter(model => typeof model?.id === 'string' && model.id);
+				return models.length ? [{ provider, models }] : [];
+			});
+		}
+
+		function loginHint(provider) {
+			if (provider.id !== 'lightai') { return null; }
+			if (provider.status?.expired) { return 'expired'; }
+			return provider.status?.signedIn === true ? null : provider.status?.signingIn ? 'signingIn' : 'signIn';
+		}
+
+		// Styles are scoped to nodes this slot owns; no selectors target host controls.
+		const creativeStyles = [
+			'.vssaros-create-chip,.vssaros-create-panel button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;border-radius:6px}',
+			'.vssaros-create-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}',
+			'.vssaros-create-chip:hover,.vssaros-create-chip[aria-expanded=true],.vssaros-create-panel button:hover,.vssaros-create-panel button[aria-pressed=true]{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
+			'.vssaros-create-panel{position:fixed;z-index:1000;box-sizing:border-box;display:grid;gap:8px;overflow:auto;padding:10px;border:1px solid var(--dsw-alias-border-l2,GrayText);border-radius:10px;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 8px 28px rgba(0,0,0,.2);font-size:13px;overflow-wrap:anywhere}',
+			'.vssaros-create-panel button{padding:5px 8px}.vssaros-create-panel button:disabled{cursor:default;opacity:.55}',
+			'.vssaros-create-heading,.vssaros-create-kinds,.vssaros-create-options,.vssaros-create-model{display:flex;align-items:center;gap:6px}',
+			'.vssaros-create-heading,.vssaros-create-model{justify-content:space-between}.vssaros-create-kinds{flex-wrap:wrap}',
+			'.vssaros-create-options{display:grid;gap:3px}.vssaros-create-model{width:100%;text-align:left}.vssaros-create-model small{display:block}',
+			'.vssaros-create-panel small,.vssaros-create-panel footer{color:var(--dsw-alias-label-secondary,inherit)}',
+			'.vssaros-create-panel input{box-sizing:border-box;width:100%;padding:5px 8px;font:inherit;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2,GrayText);border-radius:6px}',
+		].join('\n');
+
+		function CreativePicker({ t, openModelSettings }) {
+			const id = useId();
+			const trigger = useRef(null);
+			const panel = useRef(null);
+			const closeButton = useRef(null);
+			const saving = useRef(false);
+			const [anchor, setAnchor] = useState(null);
+			const [kind, setKind] = useState('image');
+			const [query, setQuery] = useState('');
+			const [reload, setReload] = useState(0);
+			const [catalog, setCatalog] = useState(null);
+			const [status, setStatus] = useState('loading');
+			const [error, setError] = useState('');
+			const [saveError, setSaveError] = useState(null);
+			const [navigationFailed, setNavigationFailed] = useState(false);
+			const [busy, setBusy] = useState(false);
+			const doc = anchor?.ownerDocument;
+			const view = doc?.defaultView;
+
+			function close(restoreFocus) {
+				setAnchor(null);
+				if (restoreFocus) { trigger.current?.focus(); }
+			}
+
+			useEffect(() => {
+				if (!anchor || !view) { return; }
+				const controller = new AbortController();
+				async function load() {
+					try {
+						const next = await requestCatalog('catalog', { signal: controller.signal, location: view.location });
+						if (!controller.signal.aborted) { setCatalog(next); setStatus(next ? 'ready' : 'missing'); }
+					} catch (failure) {
+						if (!controller.signal.aborted) { setError(failure.message); setStatus('failed'); }
+					}
+				}
+				void load();
+				return () => controller.abort();
+			}, [anchor, reload, view]);
+
+			useEffect(() => {
+				if (!anchor || !doc || !view) { return; }
+				function place() {
+					const box = anchor.getBoundingClientRect();
+					if (!panel.current) { return; }
+					const width = Math.min(360, Math.max(0, view.innerWidth - 16));
+					const above = box.top - 16;
+					const below = view.innerHeight - box.bottom - 16;
+					const upward = above >= 360 || above >= below;
+					Object.assign(panel.current.style, {
+						width: `${width}px`, left: `${Math.max(8, Math.min(box.right - width, view.innerWidth - width - 8))}px`,
+						maxHeight: `${Math.min(420, Math.max(0, upward ? above : below))}px`,
+						top: upward ? 'auto' : `${box.bottom + 8}px`,
+						bottom: upward ? `${view.innerHeight - box.top + 8}px` : 'auto',
+					});
+				}
+				function outside(event) {
+					if (!anchor.contains(event.target) && !panel.current?.contains(event.target)) { setAnchor(null); }
+				}
+				place();
+				closeButton.current?.focus();
+				doc.addEventListener('pointerdown', outside);
+				view.addEventListener('resize', place);
+				view.addEventListener('scroll', place, true);
+				return () => {
+					doc.removeEventListener('pointerdown', outside);
+					view.removeEventListener('resize', place);
+					view.removeEventListener('scroll', place, true);
+				};
+			}, [anchor, doc, view]);
+
+			async function pick(provider, model) {
+				if (saving.current || loginHint(provider) || model.routable !== true) { return; }
+				saving.current = true;
+				setBusy(true);
+				setSaveError(null);
+				try {
+					const next = await requestCatalog('default', { location: view?.location, selection: { kind, provider: provider.id, model: model.id } });
+					if (next.defaults[kind]?.provider !== provider.id || next.defaults[kind]?.model !== model.id) { throw new Error(''); }
+					setCatalog(next);
+					close(Boolean(panel.current));
+				} catch (failure) {
+					setSaveError(failure.message);
+				} finally {
+					saving.current = false;
+					setBusy(false);
+				}
+			}
+
+			function toggle(event) {
+				if (anchor) { close(false); return; }
+				if (saving.current) { return; }
+				setQuery(''); setError(''); setSaveError(null); setStatus('loading');
+				setNavigationFailed(false);
+				setAnchor(event.currentTarget);
+			}
+
+			function onKeyDown(event) {
+				if (event.key === 'Escape' && anchor) { event.stopPropagation(); close(true); }
+			}
+
+			const groups = catalogGroups(catalog, kind);
+			const current = catalog?.defaults[kind];
+			const isCurrent = (provider, model) => current?.provider === provider.id && current?.model === model.id;
+			const selected = groups.flatMap(({ provider, models }) => models.filter(model => isCurrent(provider, model)))[0];
+			const needle = query.trim().toLowerCase();
+			let available = 0;
+			let hidden = 0;
+			let shown = 0;
+			const modelGroups = status === 'ready' ? groups.map(({ provider, models }) => {
+				const hint = loginHint(provider);
+				const usable = hint ? [] : models.filter(model => model.routable === true);
+				available += usable.length;
+				hidden += models.length - usable.length;
+				const filtered = usable.filter(model => [provider.name, model.name, model.id].join(' ').toLowerCase().includes(needle));
+				shown += filtered.length;
+				return hint || filtered.length ? h('section', { key: provider.id, className: 'vssaros-create-options' },
+					!hint ? h('small', null, [provider.name || provider.id, provider.route].filter(Boolean).join(' · ')) : null,
+					hint ? h('small', null, t(hint)) : null,
+					hint && hint !== 'signingIn' ? h('div', null,
+						h('button', { type: 'button', onClick: () => {
+							if (openModelSettings()) { close(false); }
+							else { setNavigationFailed(true); }
+						} }, t('openModels')),
+						navigationFailed ? h('div', { role: 'alert' }, t('manualModels')) : null) : null,
+					filtered.map(model => h('button', {
+						key: model.id, type: 'button', className: 'vssaros-create-model', disabled: busy,
+						'aria-pressed': isCurrent(provider, model), onClick: () => void pick(provider, model),
+					}, h('span', null, model.name || model.id, h('small', null, [model.id, ...(Array.isArray(model.tags) ? model.tags : [])].join(' · '))),
+					Number.isFinite(model.price) ? h('small', null, `${model.price} ${model.unit || provider.unit || ''}`.trim()) : null))) : null;
+			}) : null;
+			const loginOnly = available === 0 && groups.some(({ provider }) => loginHint(provider));
+
+			return h('span', null,
+				h('style', null, creativeStyles),
+				h('button', {
+					type: 'button', ref: trigger, className: 'vssaros-create-chip', disabled: busy && !anchor,
+					'aria-haspopup': 'dialog', 'aria-expanded': Boolean(anchor), 'aria-controls': anchor ? id : undefined,
+					onClick: toggle, onKeyDown,
+				}, h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'currentColor' },
+					h('path', { d: 'M7 1l1.4 4.6L13 7l-4.6 1.4L7 13 5.6 8.4 1 7l4.6-1.4L7 1zm5 8 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2z' }),
+				), t('creative')),
+				doc?.body && createPortal(h('div', {
+					id, ref: panel, className: 'vssaros-create-panel', role: 'dialog', 'aria-labelledby': `${id}-title`, onKeyDown,
+				},
+					h('header', { className: 'vssaros-create-heading' },
+						h('strong', { id: `${id}-title` }, t('creativeTitle')),
+						h('button', { type: 'button', ref: closeButton, onClick: () => close(true) }, t('close'))),
+					h('div', { className: 'vssaros-create-kinds', role: 'group', 'aria-label': t('creativeTitle') },
+						kinds.map(value => h('button', { key: value, type: 'button', 'aria-pressed': kind === value, disabled: busy,
+							onClick: () => { setKind(value); setQuery(''); setSaveError(null); },
+						}, t(value)))),
+					status === 'loading' ? h('div', { role: 'status' }, t('loadingCatalog')) : null,
+					status === 'missing' || status === 'failed' ? h('div', null,
+						h('div', { role: 'alert' }, t(status === 'missing' ? 'missingCatalog' : 'catalogError'), error ? ` ${error}` : ''),
+						h('button', { type: 'button', onClick: () => { setError(''); setStatus('loading'); setReload(value => value + 1); } }, t('retry'))) : null,
+					status === 'ready' ? h('div', { className: 'vssaros-create-options' },
+						!loginOnly ? h('small', null, current?.model ? t('current', { model: selected?.name || current.model }) : t('unset')) : null,
+						!loginOnly ? h('input', { type: 'search', 'aria-label': t('search'), placeholder: t('search'), value: query, onChange: event => setQuery(event.target.value) }) : null,
+						busy ? h('div', { role: 'status' }, t('saving')) : null,
+						saveError !== null ? h('div', { role: 'alert' }, t('saveError'), saveError ? ` ${saveError}` : '') : null,
+						modelGroups,
+						!loginOnly && shown === 0 ? h('div', null, t(needle ? 'noMatches' : 'emptyKind')) : null,
+						!loginOnly ? h('footer', null, t(needle ? 'matching' : 'count', { shown: needle ? shown : available, hidden })) : null,
+					) : null,
+				), doc.body));
+		}
+
+		return {
+			name: 'vssaros-images-gen-client',
+			inject: ['slots', 'locale'],
+			apply(ctx) {
+				ctx.effect(() => ctx.locale.register(namespace, dictionaries));
+				for (const key of toolNames) {
+					ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({
+						name: slot, key, locale: namespace,
+					}, ImageToolView)));
+				}
+				ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
+					name: 'conversation.view', id: 'vssaros-creative-gallery', order: 30, locale: namespace,
+					label: () => ctx.locale.bind?.(namespace)('galleryTitle') ?? dictionaries.en.galleryTitle,
+					inject: sessionId => {
+						const binding = ctx.get?.('sessions')?.binding?.(sessionId);
+						const conversation = ctx.get?.('uiConversation');
+						return { eventSource: binding?.eventSource, loadOlder: binding ? () => binding.session.loadOlder() : undefined,
+							loadImage: conversation ? ref => conversation.imageUrl(sessionId, ref) : undefined };
+					},
+				}, GalleryView)));
+				ctx.effect(() => ctx.slots.inject(creativeSlot, () => ctx.slots.register({
+					name: creativeSlot, id: 'vssaros-creative', order: 10, locale: namespace,
+					inject: () => ({ openModelSettings: () => {
+						try {
+							// The settings shell registers a shared handle whose create() returns its live instance.
+							const store = ctx.slots.entriesOfSlot?.('sidebar.settings')?.[0]?.store;
+							const actions = store?.create?.()?.actions;
+							if (typeof actions?.openSection === 'function') { actions.openSection('models'); return true; }
+							return ctx.get?.('vssarosSettingsNavigation')?.open('models') === true;
+						}
+						catch { return false; }
+					} }),
+				}, CreativePicker)));
+			},
+		};
+	},
+});
