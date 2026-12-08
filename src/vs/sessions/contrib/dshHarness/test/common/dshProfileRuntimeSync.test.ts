@@ -23,6 +23,7 @@ import assert from 'assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { DSH_BROWSER_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
 import { DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
 import { DshHostSupervisor } from '../../electron-main/dshHostSupervisor.js';
@@ -50,6 +51,14 @@ function code(rel: string): string {
 		.split(/\r?\n/)
 		.filter(l => !/^\s*\/\//.test(l))
 		.join('\n');
+}
+
+async function disposeStartupFixture(supervisor: DshHostSupervisor, root: string): Promise<void> {
+	supervisor.dispose();
+	// The supervisor writes diagnostics to runDir asynchronously, even after startup returns.
+	await supervisor['_logWriteChain'];
+	// Windows may still have delete-pending entries after the last handle is closed.
+	await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
@@ -358,8 +367,7 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 				fs.rmSync(installed, { recursive: true, force: true });
 			}
 		} finally {
-			supervisor.dispose();
-			fs.rmSync(root, { recursive: true, force: true });
+			await disposeStartupFixture(supervisor, root);
 		}
 	});
 
@@ -421,8 +429,32 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 				assert.deepStrictEqual(readProfile(), disabled);
 			}
 		} finally {
-			supervisor.dispose();
-			fs.rmSync(root, { recursive: true, force: true });
+			await disposeStartupFixture(supervisor, root);
+		}
+	});
+
+	test('启动夹具在日志落盘后才删除临时目录', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-start-log-'));
+		const supervisor = new DshHostSupervisor({
+			runtime: new DshRuntimeManager(root, () => undefined), runDir: root,
+			foundationPluginDir: undefined, bridgePluginDir: undefined, chatSurfacePluginDir: undefined,
+			modulePluginDirs: [], defaultDshHome: root, instanceId: 'startup-log-test', log: () => undefined,
+		});
+		const releaseLogWrite = new DeferredPromise<void>();
+		supervisor['_logWriteChain'] = releaseLogWrite.p;
+		supervisor['_appendLog']('queued startup log');
+		try {
+			const cleanup = disposeStartupFixture(supervisor, root);
+			try {
+				assert.ok(fs.existsSync(root), 'fixture directory was removed while a log write was still queued');
+			} finally {
+				await releaseLogWrite.complete();
+				await cleanup;
+			}
+			assert.ok(!fs.existsSync(root), 'fixture directory must be removed after the queued log write');
+		} finally {
+			await supervisor['_logWriteChain'];
+			await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		}
 	});
 
