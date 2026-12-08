@@ -12,6 +12,8 @@ const namespace = 'vssaros-images-gen';
 const toolview = 'tool.call.toolview';
 const creativeSlot = 'conversation.input.right';
 const gallerySlot = 'conversation.view';
+const chatSlot = 'conversation.chat.node';
+const resultKind = 'vssaros-image-result';
 
 function loadClient(browser = {}) {
 	let entry;
@@ -43,12 +45,12 @@ function register(browser, getService, entriesOfSlot) {
 		slots: {
 			entriesOfSlot,
 			inject(name, mount) {
-				assert.ok([toolview, creativeSlot, gallerySlot].includes(name));
+				assert.ok([toolview, creativeSlot, gallerySlot, chatSlot].includes(name));
 				return mount();
 			},
 			register(options, view) {
 				assert.equal(options.locale, namespace);
-				const key = options.name === toolview ? options.key : options.id;
+				const key = options.key ?? options.id;
 				assert.ok(!views.has(key));
 				views.set(key, options.inject ? props => React.createElement(view, { ...props, ...options.inject(props.sessionId) }) : view);
 				return () => views.delete(key);
@@ -84,7 +86,7 @@ function setup(testContext, browser, getService, entriesOfSlot) {
 		globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
 		dom.window.close();
 	});
-	return { container, document: dom.window.document, renderCreative: () => act(() => root.render(React.createElement(views.get('vssaros-creative'), { t }))), render: props => act(() => {
+	return { container, document: dom.window.document, renderBody: props => act(() => root.render(React.createElement(views.get(resultKind), { t, ...props }))), renderCreative: () => act(() => root.render(React.createElement(views.get('vssaros-creative'), { t }))), render: props => act(() => {
 		const toolName = props.toolName ?? 'vssaros_images_generate';
 		root.render(React.createElement(views.get(toolName), { callId: 'call-1', toolName, t, ...props }));
 	}) };
@@ -96,6 +98,80 @@ const attachment = (attachmentId, name) => ({
 const image = attachment => ({ type: 'image', attachment });
 const text = text => ({ type: 'text', text });
 const result = (content, extra) => ({ phase: 'result', block: { kind: 'tool-result', content, isError: false, ...extra } });
+
+const archived = { attachmentId: 'sha256:' + 'a'.repeat(64), name: 'Archived.png', bytes: 20, width: 1, height: 1, mediaType: 'image/png' };
+const bodyNode = seq => ({ kind: resultKind, visibility: 'visible', data: { seq, media: [{ attachment: archived, mediaKey: `${archived.attachmentId}:` }] } });
+
+function projectionFixture({ failRegistration = false } = {}) {
+	const registrations = new Map();
+	const sessions = new Map();
+	function state(sessionId) {
+		if (!sessions.has(sessionId)) {
+			const listeners = new Set();
+			const data = { value: undefined, listeners };
+			data.source = { getSnapshot: () => data.value, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
+			sessions.set(sessionId, data);
+		}
+		return sessions.get(sessionId);
+	}
+	const service = {
+		events: { register(definition) {
+			if (failRegistration) { throw new Error('unsupported'); }
+			registrations.set(definition.kind, definition);
+			return () => registrations.delete(definition.kind);
+		} },
+		binding: sessionId => ({ target: () => state(sessionId).source }),
+	};
+	return { registrations, get: name => name === 'uiConversation' ? service : undefined, publish(sessionId, nodes) {
+		const data = state(sessionId);
+		data.value = { nodes: { values: () => nodes } };
+		for (const listener of data.listeners) { listener(); }
+	} };
+}
+
+test('registers and disposes the chat image node with its renderer', () => {
+	const fixture = projectionFixture();
+	const { views, cleanups } = register(undefined, fixture.get);
+	assert.ok(views.has(resultKind));
+	assert.equal(fixture.registrations.get(resultKind)?.target, 'chat');
+	cleanups.reverse().forEach(dispose => dispose());
+	assert.equal(views.size, 0);
+	assert.equal(fixture.registrations.size, 0);
+});
+
+test('renders a standalone image card with the host image loader and download', async t => {
+	const fixture = projectionFixture();
+	const { container, renderBody } = setup(t, undefined, fixture.get);
+	await renderBody({ sessionId: 's1', node: bodyNode(42), async loadImage(ref) { assert.equal(ref, archived); return 'blob:archived'; } });
+	assert.equal(container.querySelector('img')?.alt, 'Archived.png');
+	assert.equal(container.querySelector('a[download]')?.getAttribute('href'), 'blob:archived');
+});
+
+test('deduplicates only images shown for the same original result and session and restores fallback', async t => {
+	const fixture = projectionFixture();
+	const { container, render } = setup(t, undefined, fixture.get);
+	const other = { ...archived, attachmentId: 'sha256:' + 'b'.repeat(64), name: 'Other.png' };
+	const props = { ...result([text('Item 2 failed'), image(archived), image(other)], { seq: 42 }), sessionId: 's1', loadImage: async ref => `blob:${ref.name}` };
+	fixture.publish('s1', [bodyNode(41)]);
+	await render(props);
+	assert.equal(container.querySelectorAll('img').length, 2);
+	await act(() => fixture.publish('s1', [bodyNode(42)]));
+	assert.deepEqual([...container.querySelectorAll('img')].map(img => img.alt), ['Other.png']);
+	assert.match(container.textContent, /Item 2 failed/);
+	await render({ ...props, sessionId: 's2' });
+	assert.equal(container.querySelectorAll('img').length, 2);
+	await render(props);
+	await act(() => fixture.publish('s1', []));
+	assert.equal(container.querySelectorAll('img').length, 2);
+});
+
+test('failed image projection registration does not suppress the tool preview', async t => {
+	const fixture = projectionFixture({ failRegistration: true });
+	fixture.publish('s1', [bodyNode(42)]);
+	const { container, render } = setup(t, undefined, fixture.get);
+	await render({ ...result([image(archived)], { seq: 42 }), sessionId: 's1', loadImage: async () => 'blob:fallback' });
+	assert.equal(container.querySelector('img')?.getAttribute('src'), 'blob:fallback');
+});
 
 function pending() {
 	let resolve, reject;

@@ -1,4 +1,4 @@
-const IMAGE_TOOLS = new Set(['vssaros_images_generate', 'vssaros_images_batch', 'vssaros_images_edit', 'vssaros_images_edit_gif_frame']);
+export const IMAGE_TOOLS = new Set(['vssaros_images_generate', 'vssaros_images_batch', 'vssaros_images_edit', 'vssaros_images_edit_gif_frame']);
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/i;
 const VIDEO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -29,7 +29,7 @@ function isGifFileRef(ref) {
 		&& ref.name.toLowerCase().endsWith('.gif') && !/[\x00-\x1f\x7f\\/:]/.test(ref.name);
 }
 
-function imagesForResult(name, content, meta) {
+export function imagesForResult(name, content, meta) {
 	const images = [];
 	const contentIds = new Set();
 	const originals = new Set();

@@ -1,11 +1,30 @@
 import { createGifViewer, gifSource } from './gif-view.js';
-import { createGalleryView } from './gallery.js';
+import { createGalleryView, imagesForResult } from './gallery.js';
+import { createImageResultDefinition, IMAGE_RESULT_KIND } from './image-result-node.js';
+
+const chatSlot = 'conversation.chat.node';
+const emptyChat = { subscribe: () => () => {}, getSnapshot: () => undefined };
+const indexedChatRows = new WeakMap();
+
+function projectedMedia(source, seq) {
+	const rows = source.getSnapshot()?.nodes?.values?.();
+	if (!Array.isArray(rows)) { return undefined; }
+	let bySeq = indexedChatRows.get(rows);
+	if (!bySeq) {
+		bySeq = new Map();
+		for (const node of rows) {
+			if (node.kind === IMAGE_RESULT_KIND && node.visibility === 'visible') { bySeq.set(node.data.seq, node.data.media); }
+		}
+		indexedChatRows.set(rows, bySeq);
+	}
+	return bySeq.get(seq);
+}
 
 window.__ModuleLoader__.load({
 	id: 'vssaros-images-gen',
 	factory(require) {
 		const React = require('react');
-		const { createElement: h, useEffect, useId, useMemo, useRef, useState } = React;
+		const { createElement: h, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } = React;
 		const { createPortal } = require('react-dom');
 		const GifViewer = createGifViewer(React);
 		const namespace = 'vssaros-images-gen';
@@ -24,6 +43,7 @@ window.__ModuleLoader__.load({
 				stopped: 'The image request was stopped.',
 				failed: 'The image request failed.',
 				empty: 'No images were returned.',
+				shownInChat: 'Images are shown in the conversation.',
 				loading: 'Loading image {number}…',
 				imageFailed: 'Could not load image {number}.',
 				imageAlt: 'Generated image {number}',
@@ -80,6 +100,7 @@ window.__ModuleLoader__.load({
 				stopped: '生图请求已中止。',
 				failed: '生图请求失败。',
 				empty: '没有返回图片。',
+				shownInChat: '图片已显示在聊天正文中。',
 				loading: '正在加载第 {number} 张图片…',
 				imageFailed: '无法加载第 {number} 张图片。',
 				imageAlt: '生成图片 {number}',
@@ -184,7 +205,22 @@ window.__ModuleLoader__.load({
 
 		const GalleryView = createGalleryView(React, { ImagePreview: AttachmentPreview });
 
-		function ImageToolView({ callId, phase, block, loadImage, t, sessionId, inputActions }) {
+		function renderResultImages(media, { callId, loadImage, t, sessionId, inputActions }) {
+			return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, media.map(item =>
+				h(AttachmentPreview, { key: JSON.stringify([sessionId, callId, item.mediaKey]), callId, attachment: item.attachment,
+					loadImage, number: item.number, t, sessionId, inputActions, originalGif: item.originalGif })));
+		}
+
+		function ImageResultView({ node, loadImage, t, sessionId, inputActions }) {
+			const { seq, media } = node.data;
+			return h('div', { className: 'vssaros-images-gen-result' }, renderResultImages(
+				media.map((item, index) => ({ ...item, number: index + 1 })), { callId: seq, loadImage, t, sessionId, inputActions }));
+		}
+
+		function ImageToolView({ callId, toolName, phase, block, loadImage, t, sessionId, inputActions, chatSource = emptyChat, projectionReady }) {
+			const readProjected = () => projectionReady?.() && phase === 'result' && Number.isSafeInteger(block?.seq) && typeof loadImage === 'function'
+				? projectedMedia(chatSource, block.seq) : undefined;
+			const projected = useSyncExternalStore(chatSource.subscribe, readProjected, readProjected);
 			if (phase !== 'result') {
 				return h('div', { role: 'status' }, t(phase === 'preparing' ? 'preparing' : 'generating'));
 			}
@@ -197,27 +233,24 @@ window.__ModuleLoader__.load({
 				.map(part => part.attachment);
 			const interrupted = block?.error?.code === 'interrupted';
 			const meta = block?.meta;
-			const described = (Array.isArray(meta?.results) ? meta.results : [meta]).flatMap(row => Array.isArray(row?.images) ? row.images : []);
-			// A compacted PTC projection may omit image blocks while keeping their references.
-			const images = attachments.length ? attachments : described.map(row => row?.attachment).filter(ref =>
-				typeof ref?.attachmentId === 'string' && /^sha256:[a-f0-9]{64}$/i.test(ref.attachmentId)
-				&& ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(ref.mediaType)
-				&& [ref.bytes, ref.width, ref.height].every(value => Number.isSafeInteger(value) && value > 0));
-			const used = new Set();
+			const archived = imagesForResult(toolName, content, meta);
+			const archivedRefs = new Set(archived.map(item => item.attachment.attachmentId.toLowerCase()));
+			// Keep the host's original image blocks on older receipts that lack current metadata.
+			const legacy = attachments.filter(ref => !archivedRefs.has(ref.attachmentId.toLowerCase()))
+				.map((attachment, index) => ({ attachment, mediaKey: `legacy:${index}` }));
+			const images = [...archived, ...legacy].map((item, index) => ({ ...item, number: index + 1 }));
 			const failed = block?.isError || block?.meta?.stopped === true;
+			const covered = !interrupted && !failed && Array.isArray(projected) ? new Set(projected.map(item => item.mediaKey)) : undefined;
+			const remaining = covered ? images.filter(item => !covered.has(item.mediaKey)) : images;
 			const reason = interrupted || failed ? block.error?.reason : undefined;
 			return h('div', { className: 'vssaros-images-gen-preview', style: { display: 'grid', gap: 8 } },
 				interrupted ? h('div', { role: 'status' }, t('stopped')) : null,
 				interrupted && reason ? h('div', null, reason) : null,
 				!interrupted && failed ? h('div', { role: 'alert' }, reason || t('failed')) : null,
 				text && text !== reason ? h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, text) : null,
-				images.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-					images.map((attachment, index) => {
-						const paired = described.findIndex((row, i) => !used.has(i) && row?.attachment?.attachmentId === attachment.attachmentId);
-						if (paired >= 0) { used.add(paired); }
-						return h(AttachmentPreview, { key: `${callId}:${attachment.attachmentId}:${index}`, callId, attachment,
-							loadImage, number: index + 1, t, sessionId, inputActions, originalGif: described[paired]?.originalGif });
-					})) : !interrupted && !failed ? h('div', { role: 'status' }, t('empty')) : null);
+				remaining.length ? renderResultImages(remaining, { callId, loadImage, t, sessionId, inputActions }) : null,
+				remaining.length < images.length ? h('small', null, t('shownInChat')) : null,
+				!images.length && !interrupted && !failed ? h('div', { role: 'status' }, t('empty')) : null);
 		}
 
 		async function requestCatalog(operation, { selection, signal, location } = {}) {
@@ -439,9 +472,28 @@ window.__ModuleLoader__.load({
 			inject: ['slots', 'locale'],
 			apply(ctx) {
 				ctx.effect(() => ctx.locale.register(namespace, dictionaries));
+				let projection;
+				ctx.effect(() => ctx.slots.inject(chatSlot, () => {
+					const conversation = ctx.get?.('uiConversation');
+					if (typeof conversation?.events?.register !== 'function' || typeof conversation.binding !== 'function') { return () => {}; }
+					let disposeRenderer;
+					try {
+						disposeRenderer = ctx.slots.register({ name: chatSlot, key: IMAGE_RESULT_KIND, locale: namespace }, ImageResultView);
+						const disposeNode = conversation.events.register(createImageResultDefinition());
+						projection = conversation;
+						return () => { projection = undefined; try { disposeNode(); } finally { disposeRenderer(); } };
+					} catch {
+						disposeRenderer?.();
+						return () => {};
+					}
+				}));
 				for (const key of toolNames) {
 					ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({
 						name: slot, key, locale: namespace,
+						inject: sessionId => {
+							try { return { chatSource: ctx.get?.('uiConversation')?.binding?.(sessionId)?.target?.('chat') ?? emptyChat, projectionReady: () => !!projection }; }
+							catch { return { chatSource: emptyChat }; }
+						},
 					}, ImageToolView)));
 				}
 				ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
