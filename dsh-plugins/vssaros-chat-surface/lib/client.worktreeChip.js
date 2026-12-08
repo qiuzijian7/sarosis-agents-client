@@ -93,12 +93,15 @@ window.__ModuleLoader__.load({
 			const value = path.replace(/\\/g, "/").replace(/\/+$/, "");
 			return /^[A-Za-z]:\//.test(value) || value.startsWith("//") ? value.toLowerCase() : value;
 		}
+		function worktreeContainsDirectory(rootPath, directory) {
+			const root = normalizeWorktreePath(rootPath);
+			const cwd = normalizeWorktreePath(directory);
+			return !!root && !!cwd && (cwd === root || cwd.startsWith(root + "/"));
+		}
 		function activeForgeWorktreeOf(panel) {
 			const checkout = panel && panel.checkout && panel.checkout.state === "ready" ? panel.checkout.checkout : null;
 			if (!checkout || checkout.linked !== true || (panel.worktree && panel.worktree.missing)) { return null; }
-			const root = normalizeWorktreePath(checkout.root);
-			const cwd = normalizeWorktreePath(panel.directory);
-			if (!root || !cwd || (cwd !== root && !cwd.startsWith(root + "/"))) { return null; }
+			if (!worktreeContainsDirectory(checkout.root, panel.directory)) { return null; }
 			const name = checkout.branch || checkout.root.split(/[\\/]/).filter(Boolean).pop();
 			return name ? { name, path: checkout.root, ephemeral: false } : null;
 		}
@@ -429,11 +432,12 @@ window.__ModuleLoader__.load({
 				let sessions = null;
 				try { sessions = typeof currentCtx.get === "function" ? currentCtx.get("sessions") : null; } catch { /* 服务尚未就绪 */ }
 				const sid = boundSid || currentState.sessionId || (inst && inst.bridge && inst.bridge.sessionId) || (bridge && bridge.sessionId);
-				const [panel, setPanel] = react.useState(null);
+				const [confirmedWorktree, setConfirmedWorktree] = react.useState(null);
 				let forge = null;
 				try { forge = officialForgeUi && typeof currentCtx.get === "function" ? currentCtx.get("remote.forgePanel") : null; } catch { /* 服务尚未就绪 */ }
 				react.useEffect(() => {
 					if (!officialForgeUi || hero || !sid || !forge || typeof forge.follow !== "function") { return; }
+					setConfirmedWorktree(previous => previous?.sessionId === sid ? previous : null);
 					let disposed = false;
 					let stop = null;
 					const follow = () => {
@@ -441,18 +445,24 @@ window.__ModuleLoader__.load({
 						const controller = new AbortController();
 						let stream = null;
 						stop = () => { controller.abort(); if (stream && typeof stream.dispose === "function") { stream.dispose(); } };
-						setPanel(null);
 						void (async () => {
 							try {
 								stream = forge.follow(sid, controller.signal);
 								for await (const frame of stream) {
 									if (disposed || controller.signal.aborted) { break; }
-									setPanel({ sessionId: sid, state: frame });
+									const active = activeForgeWorktreeOf(frame);
+									setConfirmedWorktree(previous => {
+										const confirmed = previous?.sessionId === sid ? previous.active : null;
+										// 重连或待探测不是工作树消失；待探测时仍须核对目录。
+										if (confirmed && frame?.checkout?.state === "pending" && !frame.worktree?.missing
+											&& worktreeContainsDirectory(confirmed.path, frame.directory)) { return previous; }
+										if (!active) { return null; }
+										return confirmed?.name === active.name && confirmed.path === active.path
+											? previous : { sessionId: sid, active };
+									});
 								}
 							} catch (e) {
 								if (!disposed && !controller.signal.aborted) { currentState.vssarosWtInfoChipError = String((e && e.message) || e); }
-							} finally {
-								if (!disposed && !controller.signal.aborted) { setPanel(null); }
 							}
 						})();
 					};
@@ -493,7 +503,7 @@ window.__ModuleLoader__.load({
 					cwd = snapshot && snapshot.byId && snapshot.byId[sid] && snapshot.byId[sid].cwd;
 				} catch { /* 只展示已确认的会话目录 */ }
 				const active = officialForgeUi
-					? activeForgeWorktreeOf(panel && panel.sessionId === sid ? panel.state : null)
+					? (confirmedWorktree?.sessionId === sid ? confirmedWorktree.active : null)
 					: activeWorktreeOf(cwd, pushedOptions(), readChip());
 				if (!active) { return null; }
 				return react.createElement("span", {

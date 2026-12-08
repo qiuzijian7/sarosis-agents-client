@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-08：同一会话的 Forge 重连和工作树待探测不移除输入框标签。
 // CHUNK_BUILD_STAMP 2026-12-08：聊天模型菜单不再注入创作三行。
 // CHUNK_BUILD_STAMP 2026-12-07：回合积分标签按实际消耗显示，采样到达后实时刷新。
 // CHUNK_BUILD_STAMP 2026-12-07：多根工作区会话行 hover 卡列出全部根（client.workspaces.js）；入口 rev 随改动刷新。
