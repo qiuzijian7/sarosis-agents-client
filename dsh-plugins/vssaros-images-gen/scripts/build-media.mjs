@@ -3,7 +3,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
-const notice = await readFile(new URL('THIRD_PARTY_NOTICES.txt', root), 'utf8');
+// Git may check the notice out with CRLF; bundle the same banner on every platform.
+const notice = (await readFile(new URL('THIRD_PARTY_NOTICES.txt', root), 'utf8')).replace(/\r\n/g, '\n');
 const targets = [
 	{ entry: 'src/client.js', output: 'lib/client.js', platform: 'browser', format: 'iife' },
 	{ entry: 'src/gif-media.js', output: 'lib/gif-media.js', platform: 'node', format: 'esm' },
