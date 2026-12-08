@@ -1,6 +1,7 @@
 import { createGifViewer, gifSource } from './gif-view.js';
 import { createGalleryView, imagesForResult } from './gallery.js';
 import { createImageResultDefinition, IMAGE_RESULT_KIND } from './image-result-node.js';
+import { acquireChatImageStyles, imageIcons, imageToPng } from './chat-image-style.js';
 
 const chatSlot = 'conversation.chat.node';
 const emptyChat = { subscribe: () => () => {}, getSnapshot: () => undefined };
@@ -93,6 +94,8 @@ window.__ModuleLoader__.load({
 				gifHide: "Hide GIF controls",
 				previewImage: "View full image",
 				downloadImage: "Download image",
+				generatedImage: 'Generated image', copyImage: 'Copy image', imageCopied: 'Image copied',
+				copyImageFailed: 'Could not copy image', openImageTab: 'Open image in a new tab',
 			},
 			zh: {
 				preparing: '正在准备生图请求…',
@@ -150,10 +153,76 @@ window.__ModuleLoader__.load({
 				gifHide: "收起 GIF 控制",
 				previewImage: "查看大图",
 				downloadImage: "下载图片",
+				generatedImage: '生成的图片', copyImage: '复制图片', imageCopied: '图片已复制',
+				copyImageFailed: '无法复制图片', openImageTab: '在新标签页打开图片',
 			},
 		};
 
-		function AttachmentPreview({ callId, attachment, loadImage, number, t, originalGif, sessionId, inputActions }) {
+		function icon(name) {
+			return h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+				strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false' },
+				h('path', { d: imageIcons[name] }));
+		}
+
+		function ChatImageCard({ image, url, alt, name, t, originalSource, originalGif, inputActions }) {
+			const [full, setFull] = useState(false);
+			const [expanded, setExpanded] = useState(false);
+			const [notice, setNotice] = useState('');
+			const fullImage = useRef(null);
+			const preview = useRef(null);
+			const opener = useRef(null);
+			const timer = useRef();
+			const copyRequest = useRef(0);
+			useEffect(() => () => { copyRequest.current++; timer.current?.(); }, []);
+			function open() {
+				if (typeof fullImage.current?.showModal === 'function') {
+					fullImage.current.showModal();
+					setFull(true);
+				}
+			}
+			async function copy() {
+				const request = ++copyRequest.current;
+				const source = preview.current;
+				const browser = source?.ownerDocument.defaultView;
+				let message = 'copyImageFailed';
+				try {
+					if (source?.naturalWidth && browser?.ClipboardItem && browser.navigator.clipboard?.write) {
+						// Copy only displayed pixels. Do not refetch a URL or open another attachment route.
+						const item = new browser.ClipboardItem({ 'image/png': imageToPng(source) });
+						await browser.navigator.clipboard.write([item]);
+						message = 'imageCopied';
+					}
+				} catch { /* A download is still available if copying is denied. */ }
+				if (request !== copyRequest.current) { return; }
+				timer.current?.();
+				setNotice(message);
+				if (browser) {
+					const timeout = browser.setTimeout(() => setNotice(''), 2000);
+					timer.current = () => browser.clearTimeout(timeout);
+				}
+			}
+			const action = (tag, label, glyph, props = {}) => h(tag, { className: 'vssaros-image-action',
+				'aria-label': t(label), title: t(label), ...props }, icon(glyph));
+			return h('section', { className: 'vssaros-chat-image', 'aria-label': t('generatedImage') },
+				h('strong', { style: { fontSize: 14, fontWeight: 600 } }, t('generatedImage')),
+				h('div', { className: 'vssaros-image-frame' },
+					h('button', { type: 'button', ref: opener, className: 'vssaros-image-trigger',
+						'aria-label': t('previewImage'), 'aria-haspopup': 'dialog', onClick: open }, React.cloneElement(image, { ref: preview, style: undefined })),
+					h('div', { className: 'vssaros-image-toolbar' },
+						action('button', 'copyImage', 'copy', { type: 'button', onClick: copy }),
+						!originalSource && action('a', 'downloadImage', 'download', { href: url, download: name || '' }),
+						action('a', 'openImageTab', 'open', { href: url, target: '_blank', rel: 'noopener noreferrer' }),
+						originalSource && action('button', expanded ? 'gifHide' : 'gifOpen', 'play', { type: 'button', 'aria-expanded': expanded, onClick: () => setExpanded(value => !value) })),
+					notice && h('span', { className: 'vssaros-image-notice', role: 'status' }, t(notice))),
+				expanded && originalSource ? h(GifViewer, { key: originalSource, src: originalSource, refInfo: originalGif, inputActions, t }) : null,
+				h('dialog', { ref: fullImage, className: 'vssaros-image-lightbox', 'aria-label': t('previewImage'),
+					onClick: event => { if (event.target === event.currentTarget) { event.currentTarget.close(); } },
+					onClose: () => { setFull(false); opener.current?.focus(); } },
+					action('button', 'close', 'close', { type: 'button', onClick: () => fullImage.current?.close() }),
+					full ? h('img', { src: url, alt }) : null));
+		}
+
+		function AttachmentPreview({ callId, attachment, loadImage, number, t, originalGif, sessionId, inputActions, chatCard }) {
 			const [expanded, setExpanded] = useState(false);
 			const [fullSrc, setFullSrc] = useState(null);
 			const fullImage = useRef(null);
@@ -192,6 +261,9 @@ window.__ModuleLoader__.load({
 				style: { display: 'block', maxWidth: '100%', maxHeight: 320, borderRadius: 6 },
 				onError: () => setResult(current => current === result ? { request, url: null } : current),
 			});
+			if (chatCard) {
+				return h(ChatImageCard, { key: result.url, image, url: result.url, alt: image.props.alt, name: attachment.name, t, originalSource, originalGif, inputActions });
+			}
 			return h('figure', { style: { margin: 0, display: 'grid', gap: 6, maxWidth: '100%' } },
 				expanded && originalSource ? h(GifViewer, { key: originalSource, src: originalSource, refInfo: originalGif, inputActions, t }) : image,
 				h('figcaption', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
@@ -205,16 +277,18 @@ window.__ModuleLoader__.load({
 
 		const GalleryView = createGalleryView(React, { ImagePreview: AttachmentPreview });
 
-		function renderResultImages(media, { callId, loadImage, t, sessionId, inputActions }) {
-			return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, media.map(item =>
+		function ResultImages({ media, callId, loadImage, t, sessionId, inputActions }) {
+			const row = useRef(null);
+			useEffect(() => acquireChatImageStyles(row.current.ownerDocument), []);
+			return h('div', { ref: row, className: 'vssaros-chat-images' }, media.map(item =>
 				h(AttachmentPreview, { key: JSON.stringify([sessionId, callId, item.mediaKey]), callId, attachment: item.attachment,
-					loadImage, number: item.number, t, sessionId, inputActions, originalGif: item.originalGif })));
+					loadImage, number: item.number, t, sessionId, inputActions, originalGif: item.originalGif, chatCard: true })));
 		}
 
 		function ImageResultView({ node, loadImage, t, sessionId, inputActions }) {
 			const { seq, media } = node.data;
-			return h('div', { className: 'vssaros-images-gen-result' }, renderResultImages(
-				media.map((item, index) => ({ ...item, number: index + 1 })), { callId: seq, loadImage, t, sessionId, inputActions }));
+			return h('div', { className: 'vssaros-images-gen-result' }, h(ResultImages, {
+				media: media.map((item, index) => ({ ...item, number: index + 1 })), callId: seq, loadImage, t, sessionId, inputActions }));
 		}
 
 		function ImageToolView({ callId, toolName, phase, block, loadImage, t, sessionId, inputActions, chatSource = emptyChat, projectionReady }) {
@@ -248,7 +322,7 @@ window.__ModuleLoader__.load({
 				interrupted && reason ? h('div', null, reason) : null,
 				!interrupted && failed ? h('div', { role: 'alert' }, reason || t('failed')) : null,
 				text && text !== reason ? h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, text) : null,
-				remaining.length ? renderResultImages(remaining, { callId, loadImage, t, sessionId, inputActions }) : null,
+				remaining.length ? h(ResultImages, { media: remaining, callId, loadImage, t, sessionId, inputActions }) : null,
 				remaining.length < images.length ? h('small', null, t('shownInChat')) : null,
 				!images.length && !interrupted && !failed ? h('div', { role: 'status' }, t('empty')) : null);
 		}

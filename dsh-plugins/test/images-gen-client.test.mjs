@@ -147,6 +147,62 @@ test('renders a standalone image card with the host image loader and download', 
 	assert.equal(container.querySelector('a[download]')?.getAttribute('href'), 'blob:archived');
 });
 
+test('chat image cards put icon actions over the image and open a lightbox', async t => {
+	const { container, document, render } = setup(t);
+	const dialog = window.HTMLDialogElement.prototype;
+	dialog.showModal = function () { this.setAttribute('open', ''); };
+	dialog.close = function () { this.removeAttribute('open'); this.dispatchEvent(new window.Event('close')); };
+	await render({ ...result([image(archived)]), loadImage: async () => 'blob:archived' });
+	const frame = container.querySelector('.vssaros-image-frame');
+	assert.ok(frame);
+	assert.equal(container.querySelector('figcaption'), null);
+	const toolbar = frame.querySelector('.vssaros-image-toolbar');
+	assert.equal(toolbar.querySelector('a[download]').getAttribute('href'), 'blob:archived');
+	assert.equal(toolbar.querySelector('a[target=_blank]').rel, 'noopener noreferrer');
+	assert.ok(toolbar.querySelector('button[aria-label="Copy image"] svg'));
+	assert.ok(toolbar.querySelector('a[download] svg'));
+	const opener = frame.querySelector('button[aria-haspopup=dialog]');
+	await act(() => opener.click());
+	const modal = document.querySelector('dialog[open]');
+	assert.equal(modal.querySelector('img').getAttribute('src'), 'blob:archived');
+	await act(() => modal.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
+	assert.equal(document.querySelector('dialog[open]'), null);
+});
+
+test('GIF card keeps the original download behind its authenticated frame viewer', async t => {
+	const { container, render } = setup(t, { URLSearchParams });
+	const originalGif = { attachmentId: 'sha256:' + 'b'.repeat(64), bytes: 44, name: 'original.gif' };
+	await render({ ...result([], { meta: { images: [{ attachment: archived, originalGif }] } }), sessionId: 'session-fixture', loadImage: async () => 'blob:poster' });
+	assert.ok(container.querySelector('button[aria-expanded=false]'));
+	assert.equal(container.querySelector('.vssaros-image-toolbar a[download]'), null);
+	assert.equal(container.querySelector('a[href^="/x/vssaros-images-gen/gif"]'), null);
+});
+
+test('copies displayed pixels as PNG and reports clipboard denial without losing download', async t => {
+	const { container, render } = setup(t);
+	const seen = [];
+	let denied = false;
+	window.ClipboardItem = class { constructor(data) { this.data = data; } };
+	Object.defineProperty(window.navigator, 'clipboard', { value: { async write([item]) {
+		seen.push(await item.data['image/png']);
+		if (denied) { throw new Error('Clipboard denied'); }
+	} } });
+	const blob = new window.Blob(['test'], { type: 'image/png' });
+	window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage(source) { assert.equal(source, container.querySelector('img')); } });
+	window.HTMLCanvasElement.prototype.toBlob = callback => callback(blob);
+	await render({ ...result([image(archived)]), loadImage: async () => 'blob:archived' });
+	Object.defineProperty(container.querySelector('img'), 'naturalWidth', { value: 1 });
+	Object.defineProperty(container.querySelector('img'), 'naturalHeight', { value: 1 });
+	const copy = container.querySelector('button[aria-label="Copy image"]');
+	await act(() => copy.click());
+	assert.equal(seen[0], blob);
+	assert.match(container.textContent, /Image copied/);
+	denied = true;
+	await act(() => copy.click());
+	assert.match(container.textContent, /Could not copy image/);
+	assert.equal(container.querySelector('a[download]').getAttribute('href'), 'blob:archived');
+});
+
 test('deduplicates only images shown for the same original result and session and restores fallback', async t => {
 	const fixture = projectionFixture();
 	const { container, render } = setup(t, undefined, fixture.get);

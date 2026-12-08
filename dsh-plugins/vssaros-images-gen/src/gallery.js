@@ -118,7 +118,7 @@ const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, min
 const tileStyle = { display: 'grid', placeItems: 'center', minWidth: 0, minHeight: '7rem', padding: 8, border: '1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent))', borderRadius: 10 };
 const controlStyle = { minHeight: 30, padding: '4px 12px', color: 'inherit', fontFamily: 'inherit', fontSize: 'inherit', border: '1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 20%, transparent))', borderRadius: 999, background: 'transparent' };
 const activeStyle = { ...controlStyle, background: 'color-mix(in srgb, currentColor 13%, transparent)', fontWeight: 600 };
-const videoStyle = { display: 'block', width: '100%', maxHeight: '18rem', borderRadius: 8, background: '#171717' };
+const videoStyle = { display: 'block', width: '100%', maxHeight: '18rem', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2, #171717)' };
 
 /** Use the host's React and per-session event source; no mounted transcript is needed. */
 export function createGalleryView(React, { ImagePreview, VideoPreview, t: fallbackTranslate } = {}) {
