@@ -150,6 +150,12 @@ build/lib/test/*
 # install 脚本是空操作，缺失将导致打包版图谱 SQLite 后端（search_graph/query_graph）
 # 不可用。lib/sqlite3-binding.js 硬编码 require('../build/Release/vscode-sqlite3.node')。
 !build/saros/bin/vscode-sqlite3.node
+# ★ 2026-12-07 上游将 @nut-tree/nut-js 整体 unpublish（npmmirror 元数据
+#   unpublished=2026-12-07T12:36:32Z），CI npm install 从此固定 404。
+#   package.json / package-lock.json 已改为 file: 指向这份**原始 tarball**（43 KB，
+#   与撤包前 lock 里的 sha512 integrity 逐字节一致），干净检出必须带上它。
+!build/saros/vendor/
+!build/saros/vendor/nut-js-4.2.0.tgz
 # ★ 2026-09-24 媒体二进制（ffmpeg/ffprobe/yt-dlp）**明确不入库**：
 # 合计 ≈330MB，且与 rg.exe / sqlite 不同 —— 它们**可联网获取**，由
 # `node build/saros/fetch-ffmpeg.mjs` 在打包前拉到 build/saros/bin/。

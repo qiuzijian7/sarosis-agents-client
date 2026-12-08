@@ -7,7 +7,9 @@
 			"Webworker.Iterable",
 			"WebWorker.AsyncIterable"
 		],
-		"types": [],
+		"types": [
+			"node"
+		],
 		"noEmit": true,
 		"skipLibCheck": true
 	},
@@ -24,6 +26,7 @@
 	"exclude": [
 		"../../src/**/test/**",
 		"../../src/**/fixtures/**",
-		"../../src/typings/editContext.d.ts"
+		"../../src/**/*.test.ts",
+		"../../src/**/__tests__/**"
 	]
 }

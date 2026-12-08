@@ -23,6 +23,7 @@
 	"exclude": [
 		"../../src/**/test/**",
 		"../../src/**/fixtures/**",
-		"../../src/typings/editContext.d.ts"
+		"../../src/**/*.test.ts",
+		"../../src/**/__tests__/**"
 	]
 }

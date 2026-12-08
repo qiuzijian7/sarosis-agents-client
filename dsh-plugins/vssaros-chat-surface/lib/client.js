@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
 		//     · 切换走**官方 remote API**（`ctx.remote.agentPresets.select`）⇒ 没有宿主桥也能切 ✓
 		//   ⚠ 第五轮：它**不在** PART_CHUNKS 里（那儿有"无桥就整批不装"的早退 ⇒ desktop 里不生效 ✗）
 		//   ⇒ 走上面那条**独立装载路径**（ALWAYS 部件）✓ ⇒ 这里不再列它。
-		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.approval.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
+		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
 			// 侧栏品牌区换成 VsSaros 的 logo + 标题（2026-10-21 用户要求）。
 			// 槽：sidebar.brand.mark / sidebar.brand.name（都是 single，priority -10 顶掉官方那份）。
 			"./client.brand.js",
@@ -600,7 +600,13 @@ window.__ModuleLoader__.load({
 			// ★ 2026-11-03：`client.openInAppMenu.js` 必须无条件装载 —— 它往官方「更多打开方式」
 		//   下拉注入 VsSaros 项。放 PART_CHUNKS 会在 desktop 主栏（surface=full）完全不装 ✗
 		//   （真机探针：有 `.OMoRSG_chevron` 的页面 performance 里查不到 openInApp chunk）。
-		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.creative.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js", "./client.forgeMarkers.js"];
+		// ★ 2026-12-08（用户报：aidemo.editor 等待审批时「工作区内修改」权限 chip 点击没反应）：
+		//   根因 = 官方 @deepseek-ai/dsh-client-ui-approval 接管 conversation.composer（chain），
+		//   官方 renderer 把输入条 fallback 设为 display:none ⇒ 权限 chip 在 DOM 里但 0×0、点不到。
+		//   本仓 approval 卡以 priority 0 遮蔽官方卡，却只在 PART_CHUNKS（要求 bridge.surface === 'chat'）
+		//   ⇒ Web GUI / desktop full 形态根本没装 ⇒ 官方卡独占 composer。改走无条件装载：
+		//   client.approval.js 自带 state.approvalCard 幂等，注册在 ctx.slots.inject 里按会话生效 ✓。
+		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.creative.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js", "./client.forgeMarkers.js", "./client.approval.js"];
 		// 账号是首屏常驻入口；走首批独立装载，不等 idle 或其它补充功能。
 		const DEFERRED_ALWAYS_SET = new Set(["./client.modelAccounts.js", "./client.creative.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.channel.js", "./client.botHistory.js"]);
 		const DEFERRED_CHUNKS = ALWAYS_CHUNKS.filter(p => DEFERRED_ALWAYS_SET.has(p));

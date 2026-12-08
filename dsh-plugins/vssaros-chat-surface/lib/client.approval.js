@@ -15,6 +15,9 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const state = shell.state;
 			const bridge = shell.bridge;
+			// 无条件装载（ALWAYS_CHUNKS）后可能被多个装载路径调用；重复 inject 同一 chain 槽
+			// 会产生第二个 priority 0 注册者 ⇒ 先到先得但两次注册都在账本里（守卫/e2e 口径会漂）。
+			if (state && state.approvalCard) { return; }
 				// ── 审批卡遮蔽（方案 5.14 批次 4a）────────────────────────────────────
 				// 官方审批 UI 注册在 conversation.composer（chain 槽，priority 1 + select 审批时接管）。
 				// 我们注册同一槽、priority 0（升序更先试 → 遮蔽官方）+ 同样的 select（仅审批时接管），
@@ -114,7 +117,7 @@ window.__ModuleLoader__.load({
 						priority: 0,
 						select: ({ pendingInteraction }) => (pendingInteraction && pendingInteraction.kind === "approval") ? pendingInteraction : null,
 					}, VssarosApprovalCard));
-					state.approvalCard = true;
+					if (state) { state.approvalCard = true; }
 				} catch (e) {
 					state.error = String((e && e.message) || e);
 				}

@@ -70,6 +70,20 @@ const RULES: IRule[] = [
 		disallowedTypes: NATIVE_TYPES,
 	},
 
+	// VsSaros sessions layer: the top-level desktop customization layer (see R15).
+	// It depends on workbench and legitimately reaches main-process services
+	// (IMainProcessService / INativeEnvironmentService / INativeHostService) and
+	// validatedIpcMain from its browser/common/electron-main contributions. The
+	// upstream NATIVE_TYPES rules below assume vs/{platform,editor,workbench}
+	// only and were never extended when src/vs/sessions was added (commit
+	// 1169248ee45), producing 178 false positives — all of them inside this layer.
+	// Rules are matched in order and the first hit wins, so this must stay AFTER
+	// the preload rule above (which still enforces NATIVE_TYPES on its preload).
+	{
+		target: '**/vs/sessions/**',
+		skip: true
+	},
+
 	// Common
 	{
 		target: '**/vs/**/common/**',

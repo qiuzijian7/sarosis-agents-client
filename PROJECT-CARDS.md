@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F13,Q1 -->
+<!-- deep-ptc:project-cards v1 next=R20,F16,Q1 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=13 updated=2026-12-06T12:36:26.949Z -->
+<!-- card id=features kind=features rev=14 updated=2026-12-08T00:40:11.903Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -58,6 +58,9 @@
 - **F10** F10 修复 Host 意外退出导致的 dsh 侧白屏：dshViewHost._showHostUnavailable 删除「无 pageSurface ⇒ about:blank」分支，聊天页与插件页统一加载 unavailablePageUrl 本地状态页；hostUnavailable 标记保持 setConnection 恢复自动重载，_checkPageAlive 在 !connection 时跳过体检避免看门狗误判。同步改 common/dshViewHostUnavailable.ts 注释与 dshViewHostUnavailable.test.ts 接线守卫（新增 2 项断言）。验证：改动前后 compile-check-ts-native 均 exit 0；目标单测 13 passing；反向突变（改回 about:blank）守卫按预期变红；check-desktop-caption-menu 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
 - **F11** F11 任务要求重启 Host 时显示重启状态页：dshHarnessChannel 加 _hostWasRunning 标志，在 supervisor 状态进入 starting 且曾运行过时自动调用 _views.beginHostRestart()，覆盖显式重启命令与 Host 意外退出后被自动重拉；beginHostRestart 加幂等；error 且重启中由 showHostRestartError 显示原因，setConnection 恢复时自动重载。dshViewHostUnavailable.test.ts 新增 2 项接线断言。验证：改动前后 compile-check-ts-native exit 0；目标单测 13 passing；反向突变（移除 starting 挂钩）守卫按预期变红；caption 守卫 11 项通过。真机/虚拟 DSH 端到端未测，未部署。
 - **F12** F12 Build #359 打包门禁 4 个回归失败修复（runtime 0.2.3-alpha.4 升级后测试/守卫同步）：pack-optimization.test.mjs 补 patchDshSessionSurface vm 桩；page-route-owners.test.mjs 按 dsh-compat.json 的 bundled 动态定位 WebServer；client-registration.test.mjs 用 registration 数组 + parseBootManifest wire；check-chat-surface-chunks.mjs 把该测试加回内嵌单测列表。验证：generate-exe.ps1:63 完整清单 230 项 pass 229 / fail 0 / skip 1 / EXIT=0；守卫 EXIT=0；#64 反向突变按预期变红。首次并发跑出现 #124 EBUSY（Inno 编译后 exe 瞬时锁）与改动无关，无并发重跑全绿。未改生产代码，未部署。
+- **F13** F13 Build #373 修复 @nut-tree/nut-js 撤包导致的 npm install 404：撤包前原始 tarball（43582 字节）vendored 到 build/saros/vendor/nut-js-4.2.0.tgz，package.json/package-lock.json 与三个 extensions/*/package-lock.json 改 file: 指向，.gitignore 放行，.ci/scripts/install-deps.ps1 加存在性与 SHA512 硬校验。验证：干净缓存等价 CI 安装 1906 包成功、真实工作区安装 exit 0、232 项打包门禁 pass 231/fail 0/skip 1、compile-check-ts-native 与守卫通过；真机 CI 重新出包未验证、未部署。
+- **F14** F14 修复 valid-layers-check 基线失败：layersChecker.ts 在 preload 规则之后补 '**/vs/sessions/**' 的 skip 规则（178 处 NATIVE_TYPES 误报全在该顶层定制层），4 个 build/checker/tsconfig.{worker,node,electron-main,electron-utility}.json 的 exclude 补 '**/*.test.ts' 与 '**/__tests__/**'，worker 补 types:['node']，worker/node 移除 editContext.d.ts 排除。验证：完整 valid-layers-check EXIT=0、6 个 tsconfig 各 0 错误、compile-check-ts-native EXIT=0、HEAD 反向突变复现 178 违规+124 错误；另确认上轮所称 ERESOLVE 为误报（根 .npmrc 已有 legacy-peer-deps=true，干净缓存等价 CI 安装 EXIT=0）。
+- **F15** F15 修复 project_cards 工具『未就绪』：根因是 profile 装 dsh-deep-ptc-mode@2.3.1 而宿主 DSH 0.2.3 把 appendPluginRecord 从 dsh-session 迁到 dsh-session-store，install() 首行失败使 projectRuntime.api 永不赋值。用 plugin_manager install_bundle 官方通道升级到宿主 seed 自带的 2.3.2（含 sessionRecords 兼容），文件与 seed 逐字节一致；重启 DSH 后验证：project_cards read 成功、include:deep-ptc-settings 行 fiberPhase=active。
 
 
 ## Completed tasks / 已完成任务

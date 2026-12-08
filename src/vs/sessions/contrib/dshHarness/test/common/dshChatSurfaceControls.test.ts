@@ -276,6 +276,23 @@ suite('聊天页控件 · 审批卡（client.approval.js，此前零覆盖）', 
 		const after = h.render(0, { matched: pending });
 		assert.strictEqual(buttonByText(after, '允许一次').props.disabled, false, '失败要放开，用户可以重试 ✓');
 	});
+
+	test('★ Web GUI 也装审批卡：ALWAYS_CHUNKS 含它、PART_CHUNKS 不含它', () => {
+		const source = read(`${LIB}/client.js`);
+		const always = source.match(/const ALWAYS_CHUNKS = \[([^\]]*)\]/);
+		const parts = source.match(/const PART_CHUNKS = \[([^\]]*)\]/);
+		assert.ok(always && parts, '两份装载清单都要能逐字比对');
+		assert.ok(always[1].includes('"./client.approval.js"'), '无条件装载 ⇒ full / Web GUI 也能遮蔽官方审批卡');
+		assert.ok(!parts[1].includes('"./client.approval.js"'), '不能留在有 sessionId 才装的清单里（会重复装载 ✗）');
+	});
+
+	test('★ 重复 install 只注册一次（无条件装载 + 重绑的幂等保证）', () => {
+		const state: Record<string, unknown> = {};
+		const h = mount(state);
+		h.exports.install({ slots: { inject: () => undefined, register: () => () => undefined } }, { state });
+		assert.strictEqual(h.registrations.length, 1, 'chain 槽里只许有一个 priority 0 的 VsSaros 审批卡');
+		assert.strictEqual(state.approvalCard, true);
+	});
 });
 
 suite('聊天页控件 · 设置菜单（client.settings.js，此前零覆盖）', () => {

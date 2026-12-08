@@ -1,6 +1,6 @@
 {
   "name": "vssaros",
-  "version": "2.2.26366",
+  "version": "2.2.26367",
   "distro": "adf5d4ef5d36b1829d04e2a6f5255c5344cb0316",
   "author": {
     "name": "Microsoft Corporation"
@@ -199,7 +199,7 @@
     "native-is-elevated": "0.9.0",
     "native-keymap": "^3.3.5",
     "node-pty": "^1.2.0-beta.12",
-    "@nut-tree/nut-js": "^4.2.0",
+    "@nut-tree/nut-js": "file:build/saros/vendor/nut-js-4.2.0.tgz",
     "socket.io-client": "^4.8.1",
     "onnxruntime-web": "^1.22.0",
     "open": "^10.1.2",

@@ -38,6 +38,21 @@ $env:npm_config_build_from_source = "true"
 $env:npm_config_registry   = "https://registry.npmmirror.com/"
 $env:ELECTRON_MIRROR       = "https://npmmirror.com/mirrors/electron/"
 
+# ★ 2026-12-07（Build #373）：@nut-tree/nut-js 被上游整体 unpublish，镜像 CDN 的
+#   4.2.0 tarball 固定返回 404 ⇒ 三次 npm install 全败、后续 20+ 步骤连锁 skip。
+#   依赖已改为 file: 指向随仓库 vendored 的原始 tarball（integrity 与撤包前一致），
+#   干净检出必须存在；缺失时在这里硬失败，别等到 install 尾部才报 E404。
+$nutJsTarball = "build\saros\vendor\nut-js-4.2.0.tgz"
+if (-not (Test-Path $nutJsTarball)) {
+  Write-Error "FATAL: vendored @nut-tree/nut-js tarball missing: $nutJsTarball"
+  exit 1
+}
+$nutJsHash = (Get-FileHash $nutJsTarball -Algorithm SHA512).Hash.ToLower()
+if ($nutJsHash -ne 'ff15ec13b67afa53a296d660356cbab8f82245e49a6e01188932451b656a03d91110bb68893c8b33cc9276cefcce93dd4d861a2ff52c8b4e7ebb9e292179ea40') {
+  Write-Error "FATAL: vendored @nut-tree/nut-js tarball integrity mismatch"
+  exit 1
+}
+
 try {
   . (Join-Path $PSScriptRoot 'dependency-cache.ps1')
   Initialize-DependencyCache -RepoRoot $repoRoot
