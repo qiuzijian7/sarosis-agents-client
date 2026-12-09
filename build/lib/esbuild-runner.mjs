@@ -29,6 +29,11 @@ const child = spawn(process.execPath, ['--experimental-strip-types', configPath,
 	env: { ...process.env, FORCE_COLOR: '1' }
 });
 
-child.on('exit', (code) => {
+child.on('exit', (code, signal) => {
+	// A killed child prints nothing; leave an explicit marker so the parent's
+	// failure diagnostics can name the config even without esbuild output.
+	if (signal || (code ?? 1) !== 0) {
+		console.error(`[esbuild-runner] ${configPath} exited with code ${code ?? 'null'}${signal ? ` (signal ${signal})` : ''}`);
+	}
 	process.exit(code ?? 1);
 });

@@ -241,7 +241,7 @@ export function getBuildRootsForExtension(extensionPath: string): string[] {
 		});
 }
 
-function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string): Stream {
+export function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string): Stream {
 	const esbuildConfigPath = path.join(extensionPath, esbuildConfigFileName);
 	const result = es.through();
 
@@ -252,7 +252,22 @@ function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string):
 
 	let hasError = false;
 
+	// CI 只在 gulp 的错误对象里保留文本（Error message tracking）；子进程 stderr 是
+	// 按 data 事件转发的，进程被快速终止时这些行可能来不及落进日志，只剩
+	// "esbuild exited with code 1"。因此在这里留一份有界副本，失败时并入 Error。
+	const MAX_DIAGNOSTICS = 16 * 1024;
+	const ANSI = /\x1b\[[0-9;]*m/g;
+
 	function runEsbuild(configPath: string, onDone: () => void) {
+		const label = `${path.basename(extensionPath)}/${path.basename(configPath)}`;
+		let diagnostics = '';
+		const capture = (data: Buffer) => {
+			diagnostics = (diagnostics + data.toString('utf8')).slice(-MAX_DIAGNOSTICS);
+		};
+		const describeFailure = (reason: string) => {
+			const output = diagnostics.replace(ANSI, '').trim();
+			return `esbuild ${reason} [${label}]${output ? `\n--- esbuild output ---\n${output}` : ' (no output captured)'}`;
+		};
 		const child = cp.fork(
 			path.join(import.meta.dirname, 'esbuild-runner.mjs'),
 			[configPath, ...args.slice(1)],
@@ -264,23 +279,26 @@ function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string):
 		);
 
 		child.stdout?.on('data', (data) => {
+			capture(data);
 			process.stdout.write(data);
 		});
 
 		child.stderr?.on('data', (data) => {
+			capture(data);
 			process.stderr.write(data);
 		});
 
 		child.on('error', (err: Error & { code?: string }) => {
 			hasError = true;
+			err.message = describeFailure(`could not start (${err.message})`);
 			result.emit('error', err);
 		});
 
-		child.on('exit', (code: number) => {
+		child.on('exit', (code: number, signal: NodeJS.Signals | null) => {
 			if (code === 0 && !hasError) {
 				onDone();
 			} else if (!hasError) {
-				result.emit('error', new Error(`esbuild exited with code ${code}`));
+				result.emit('error', new Error(describeFailure(`exited with code ${code}${signal ? ` (signal ${signal})` : ''}`)));
 			}
 		});
 	}
