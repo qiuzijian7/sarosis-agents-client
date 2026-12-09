@@ -4291,8 +4291,9 @@ window.__ModuleLoader__.load({
 		* @returns the resolved path in `base`'s separator style.
 		*/
 		function resolveAddressPath(base, path) {
-			const resolved = resolveSidebarPath(base, path);
-			if (base === void 0 || !base.includes("\\")) return resolved;
+			if (base === void 0 || !base.includes("\\")) return resolveSidebarPath(base, path);
+			const driveSlash = /^\/(?=[A-Za-z]:[/\\])/.test(path);
+			const resolved = resolveSidebarPath(base, driveSlash ? path.slice(1) : path);
 			const folded = resolved.replace(/[/\\]+/g, "\\");
 			return /^[\\/]{2}/.test(resolved) ? `\\\\${folded.replace(/^\\+/, "")}` : folded;
 		}

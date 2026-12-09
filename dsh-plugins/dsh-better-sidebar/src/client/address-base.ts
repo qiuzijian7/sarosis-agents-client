@@ -65,13 +65,22 @@ export function addressBaseOf(ctx: Context, sessionId: string | undefined): stri
  * `\\wsl.localhost\<distro>\...` workspace failed that way. Keep exactly the
  * two leading separators and fold only the rest.
  *
+ * A leading slash before a Windows drive (`/F:/a/b.md`) is NOT a POSIX root
+ * either: a chat link spelled that way reaches the address as
+ * `session/<id>//F:/a/b.md`, whose path begins `/F:`. Folding that slash into
+ * the Windows separator produces `\F:\a\b.md` — a drive-root-relative path
+ * Windows cannot open (the sidebar reports "文件不存在"). Strip the extra
+ * slash before folding so the drive form stays verbatim, the same rule the
+ * HTML route applies to its first `D:` segment (see `html-route.ts`).
+ *
  * @param base - the workspace root whose separator style decides the answer.
  * @param path - an address path (relative to `base`) or an absolute path.
  * @returns the resolved path in `base`'s separator style.
  */
 export function resolveAddressPath(base: string | undefined, path: string): string {
-  const resolved = resolveSidebarPath(base, path)
-  if (base === undefined || !base.includes('\\')) return resolved
+  if (base === undefined || !base.includes('\\')) return resolveSidebarPath(base, path)
+  const driveSlash = /^\/(?=[A-Za-z]:[/\\])/.test(path)
+  const resolved = resolveSidebarPath(base, driveSlash ? path.slice(1) : path)
   const folded = resolved.replace(/[/\\]+/g, '\\')
   return /^[\\/]{2}/.test(resolved) ? `\\\\${folded.replace(/^\\+/, '')}` : folded
 }
