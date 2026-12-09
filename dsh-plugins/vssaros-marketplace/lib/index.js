@@ -62,7 +62,7 @@ import { ALL_OPS, LOCAL_WRITE_KINDS, LOCAL_PLUGIN_KINDS, WRITE_OPS, isKnownOp, r
 // ★ 服务端 pkg → 前端形状的**唯一映射**（list/detail/reviewList/installed 共用）
 import { toInstalledItem, toPackageDetail, toPackageSummary } from './shape.js';
 // ★ 2026-10-29：台账只增不减 ⇒ "算不算已安装"必须以**磁盘落地物**为准（见该文件头注释）
-import { installedKey, resolveEntryVersion, resolveInstalledVersions } from './installedState.js';
+import { installedKey, isSkillDisabled, resolveEntryVersion, resolveInstalledVersions, setSkillEnabled } from './installedState.js';
 
 /** 插件包名（与 package.json 一致；也是 ide.request 的 pluginId => 必须与清单里的 ideCapabilities 对上 ✓）。 */
 const PLUGIN_PACKAGE = '@vssaros/dsh-marketplace';
@@ -637,10 +637,28 @@ export async function apply(ctx, config) {
 			...alive.map(e => toInstalledItem(e, updatable.get(installedKey(e.kind, e.storeId)) ?? '')),
 			...locals.map(e => toInstalledItem(e, '')),
 		];
+		// ★ 2026-12-09：三类 item 的开关都用**真实状态**，不虚构运行/连接成功。
+		const mcpJson = await readMcpJson(state.dataRoot).catch(() => ({ servers: {} }));
+		const bundles = Array.isArray(options.bundles) ? options.bundles : [];
+		const enabledNames = new Set(bundles.filter(b => b && b.enabled === true).map(b => String(b.name || '')));
+		const bySlug = new Map([...alive, ...locals].map(e => [installedKey(e.kind, e.storeId), e]));
+		const stateful = await Promise.all(allItems.map(async base => {
+			const e = bySlug.get(installedKey(base.kind, base.slug)) || {};
+			if (base.kind === 'skill') { return { ...base, disabled: await isSkillDisabled(state.dataRoot, base.slug) }; }
+			if (base.kind === 'mcp') {
+				const entry = mcpJson.servers?.[base.slug];
+				return { ...base, disabled: !!(entry && entry.disabled === true) };
+			}
+			if (base.kind === 'plugin' || base.kind === 'workbench') {
+				const name = String(e.packageName || base.slug);
+				return { ...base, enabled: enabledNames.has(name), selfLocked: SELF_PLUGIN_NAME.includes(name) };
+			}
+			return base;
+		}));
 		// ★ 2026-11-10：「已安装」页签也要按分类过滤（之前只有商城网格过滤 ⇒ 选「知识库」
 		//   分类时已安装折叠组仍混着别的 kind）。折叠组与页签共用这份 items。
 		const wantedKind = String(params?.kind || '').trim();
-		const items = wantedKind ? allItems.filter(it => it.kind === wantedKind) : allItems;
+		const items = wantedKind ? stateful.filter(it => it.kind === wantedKind) : stateful;
 		return { ok: true, total: items.length, items, updateCheck };
 	}
 
@@ -782,6 +800,13 @@ export async function apply(ctx, config) {
 
 		// ★ 2026-10-26（用户：「连接器每个 item 增加开关」）：开关 = mcp.json 里那条的 `disabled`。
 		//   运行时挂载缺省启用 ⇒ 改完即时生效；`=0` 回退到启动期覆盖层时才需要重启 Host。
+		if (op === 'setSkillEnabled') {
+			if (kind !== 'skill') { throw new Error('setSkillEnabled 只适用于技能（kind=skill）'); }
+			const want = params.enabled !== false;
+			const r = await setSkillEnabled(dataRoot, slug, want);
+			return { ok: true, changed: r.changed, enabled: !r.disabled };
+		}
+
 		if (op === 'setMcpEnabled') {
 			if (kind !== 'mcp') { throw new Error('setMcpEnabled 只适用于连接器（kind=mcp）'); }
 			const want = params.enabled !== false;

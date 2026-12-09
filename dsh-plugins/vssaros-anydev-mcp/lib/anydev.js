@@ -22,7 +22,7 @@ export function buildArgs(command, args = [], data, env = process.env) {
   const out = [...command.split(' ').filter(Boolean)];
   if (data !== undefined && data !== null) {
     const json = typeof data === 'string' ? data : JSON.stringify(data);
-    out.push('-d', quoteForPowerShell(json));
+    out.push('-d', json);
   }
   for (const a of args ?? []) { out.push(String(a)); }
   return out;

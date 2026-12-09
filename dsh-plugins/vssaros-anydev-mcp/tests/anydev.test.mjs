@@ -7,7 +7,7 @@ import { ALL_COMMANDS, isAllowedCommand, isWriteCommand, READ_ONLY_COMMANDS, WRI
 
 test('buildArgs quotes JSON for PowerShell and appends args', () => {
   const args = buildArgs('dev env list', ['--extra'], { search: '' }, {});
-  assert.deepEqual(args, ['dev', 'env', 'list', '-d', `'{"search":""}'`, '--extra']);
+  assert.deepEqual(args, ['dev', 'env', 'list', '-d', '{"search":""}', '--extra']);
   assert.deepEqual(buildArgs('status', [], undefined, {}), ['status']);
 });
 

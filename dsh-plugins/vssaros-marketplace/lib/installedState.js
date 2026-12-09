@@ -17,7 +17,7 @@
 // 输出就是页面上的「已安装 vX.Y.Z」：
 //   `list` / `detail` / `installed` **共用这一份** ⇒ 三个表面不可能各说一套 ✓
 
-import { stat } from 'node:fs/promises';
+import { access, rename, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readInstalled } from './installedLedger.js';
 import { installedVersionOf, targetRootOf } from './installers.js';
@@ -43,11 +43,57 @@ async function exists(p) {
 	}
 }
 
+/** 技能停用标记：重命名 SKILL.md ⇒ 技能扫描不再认这个目录，且技能正文可原样恢复。 */
+export const DISABLED_SKILL_FILE = 'SKILL.md.disabled';
+
+export function disabledSkillFileOf(dataRoot, storeId) {
+	return join(targetRootOf(dataRoot, 'skill'), storeId, DISABLED_SKILL_FILE);
+}
+
+export async function isSkillDisabled(dataRoot, storeId) {
+	return exists(disabledSkillFileOf(dataRoot, storeId));
+}
+
+/**
+ * 写技能启停：只把 SKILL.md 改名为 SKILL.md.disabled（或反过来）。
+ * 不删除、不改正文，也不碰台账 ⇒ 卸载/升级/发布仍按原来口径工作。
+ */
+export async function setSkillEnabled(dataRoot, storeId, enabled) {
+	const dir = join(targetRootOf(dataRoot, 'skill'), storeId);
+	const active = join(dir, 'SKILL.md');
+	const disabled = join(dir, DISABLED_SKILL_FILE);
+	const wantDisabled = enabled === false;
+	const activeExists = await exists(active);
+	const disabledExists = await exists(disabled);
+	if (activeExists && disabledExists) {
+		throw new Error('技能目录里 SKILL.md 与停用标记同时存在，请先手工清理');
+	}
+	if (!activeExists && !disabledExists) {
+		throw new Error('技能目录里没有「' + storeId + '」的 SKILL.md（可能已被删除）');
+	}
+	if (disabledExists === wantDisabled) { return { changed: false, disabled: wantDisabled }; }
+	try {
+		await rename(wantDisabled ? active : disabled, wantDisabled ? disabled : active);
+	} catch (error) {
+		throw new Error('技能启停失败：' + String(error?.message ?? error));
+	}
+	try {
+		await access(wantDisabled ? disabled : active);
+	} catch {
+		throw new Error('技能启停后入口文件未就位，请刷新清单核验');
+	}
+	return { changed: true, disabled: wantDisabled };
+}
+
 /**
  * 某个 kind+id 的**落地物文件**（`null` = 这个 kind 没有可查的落地物 ⇒ 信台账）。
  */
-function landingFileOf(dataRoot, kind, storeId) {
-	if (kind === 'skill') { return join(targetRootOf(dataRoot, 'skill'), storeId, 'SKILL.md'); }
+async function landingFileOf(dataRoot, kind, storeId) {
+	if (kind === 'skill') {
+		const dir = join(targetRootOf(dataRoot, 'skill'), storeId);
+		// 停用只是把入口改名，仍算「装了」⇒ 开关关掉后这一行不能从清单里消失。
+		return await exists(join(dir, DISABLED_SKILL_FILE)) ? join(dir, DISABLED_SKILL_FILE) : join(dir, 'SKILL.md');
+	}
 	if (kind === 'agent') { return join(targetRootOf(dataRoot, 'agent'), storeId, '.agent.md'); }
 	if (kind === 'mcp') { return join(mcpDirOf(dataRoot, storeId), 'config.json'); }
 	// ★ 2026-11-10 P1：知识库以**目录本身**为落地物（包内标记是 best-effort 生成的，不能当判据）
@@ -78,7 +124,7 @@ export async function resolveEntryVersion(dataRoot, entry, opts = {}) {
 		}
 		return ledgerVersion;
 	}
-	const landing = landingFileOf(dataRoot, kind, storeId);
+	const landing = await landingFileOf(dataRoot, kind, storeId);
 	// 没有可查的落地物（plugin / workbench …）⇒ 只能信台账
 	if (!landing) { return ledgerVersion; }
 	try {

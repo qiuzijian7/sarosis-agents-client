@@ -1169,7 +1169,7 @@ for (const file of [clientFile, indexFile]) {
 	if (prefs.includes('expectedRevision') && prefs.includes('acquireFileLock') && prefs.includes('atomicWriteFile')) { ok('收藏保存具备 revision 冲突、文件锁与原子写'); }
 	else { fail('商城收藏并发保护缺失'); }
 	try {
-		execFileSync(process.execPath, ['--test', path.join(pluginDir, 'test', 'run-marketplace-ui-state-check.mjs'), path.join(pluginDir, 'test', 'run-marketplace-preferences-check.mjs')], { stdio: 'pipe', windowsHide: true, timeout: 30000 });
+		execFileSync(process.execPath, ['--test', path.join(pluginDir, 'test', 'run-marketplace-ui-state-check.mjs'), path.join(pluginDir, 'test', 'run-marketplace-row-switch-check.mjs'), path.join(pluginDir, 'test', 'run-marketplace-preferences-check.mjs')], { stdio: 'pipe', windowsHide: true, timeout: 30000 });
 		ok('商城状态 / 偏好行为回归通过（已接既有检查链）');
 	} catch (e) { fail('商城新增行为回归失败：' + String(e.stdout || e.message).slice(-1800)); }
 }

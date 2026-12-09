@@ -665,7 +665,9 @@ body {
 .vs-mp-inventory-list-head strong { font-size: 12px; color: var(--vs-mp-fg); }
 .vs-mp-inventory-list { list-style: none; padding: 5px 7px; margin: 0; flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .vs-mp-inventory-list li + li { border-top: 1px solid var(--vs-mp-border); }
-.vs-mp-inventory-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 13px 10px; min-height: 86px; background: transparent; border: 1px solid transparent; border-radius: 7px; text-align: left; }
+.vs-mp-inventory-item { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 0; }
+.vs-mp-inventory-row { display: flex; align-items: center; gap: 11px; width: 100%; min-width: 0; flex: 1; padding: 13px 10px; min-height: 86px; background: transparent; border: 1px solid transparent; border-radius: 7px; text-align: left; }
+.vs-mp-inventory-item .vs-mp-inventory-switch { margin-right: 4px; }
 .vs-mp-inventory-row:hover { background: var(--vs-mp-chip); }
 .vs-mp-inventory-row[aria-current=true] { background: color-mix(in srgb,var(--vs-mp-brand) 6%,var(--vs-mp-card)); border-color: color-mix(in srgb,var(--vs-mp-brand) 25%,var(--vs-mp-border)); box-shadow: inset 3px 0 0 var(--vs-mp-brand); }
 .vs-mp-inventory-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
@@ -709,7 +711,8 @@ body {
 .vs-mp-upgrade-steps span { border: 1px solid var(--vs-mp-border); border-radius: 50%; width: 23px; height: 23px; display: grid; place-items: center; color: var(--vs-mp-muted); flex-shrink: 0; }
 .vs-mp-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 0 20px; font-size: 12px; }
 .vs-mp-setting-row small { display: block; font-size: 10px; color: var(--vs-mp-muted); margin-top: 6px; }
-.vs-mp-inventory-switch { border: 0; border-radius: 15px; width: 36px; height: 21px; padding: 3px; display: flex; align-items: center; background: var(--vs-mp-muted); flex-shrink: 0; }
+.vs-mp-inventory-switch { border: 0; border-radius: 15px; width: 36px; height: 21px; padding: 3px; display: flex; align-items: center; background: var(--vs-mp-muted); flex-shrink: 0; cursor: pointer; }
+.vs-mp-inventory-switch:disabled { cursor: default; opacity: .5; }
 .vs-mp-inventory-switch i { width: 15px; height: 15px; border-radius: 50%; background: var(--vs-mp-panel); }
 .vs-mp-inventory-switch[aria-checked=true] { background: var(--vs-mp-brand); justify-content: flex-end; }
 .vs-mp-muted { color: var(--vs-mp-muted); font-size: 11px; }

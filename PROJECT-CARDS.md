@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F47,Q6 -->
+<!-- deep-ptc:project-cards v1 next=R20,F48,Q6 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=47 updated=2026-12-09T06:47:41.585Z -->
+<!-- card id=features kind=features rev=48 updated=2026-12-09T08:37:37.860Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -92,6 +92,7 @@
 - **F44** 技能插件 0.7.90 修复 Windows 换行导致 frontmatter 末行丢失：扫描兼容 LF 和 CRLF，保留原始技能文件字节与正文内部换行。F42/F43 的加载、草稿提升与名称校验回归通过。旧版定向 CRLF 失败、修复后技能测试 28 项及相关检查 9 条通过；三个 DreamGUI 原始 CRLF 文件经真实导入与扫描，描述和正文均可读。未更新或重启运行中的 Dev，未部署正式版。
 - **F45** 内置 DSH 0.2.3-alpha.4 的斜杠技能目录随 skills/change 更新：无载荷转发，仅使候选缓存失效，保留会话可见范围和草稿。0.7.91 在技能目录尚不存在时监听上级，覆盖首次导入。95 项相关回归、商城守卫和 22 项装载冒烟通过；隔离 DSH + Edge 真正商城首次导入 CRLF 技能，展开菜单原位新增，移除后原位消失。已接预打包，未部署当前桌面宿主。
 - **F46** F46 商城工作台 P0 修复：安装技能 Windows EPERM —— writeFilesAtomic 由 rename(staging,targetDir) 改 cp（staging 写完整后逐文件复制、finally 清 staging），保留覆盖保护/失败清理/升级备份；图标失败与空 icon 改按类型 emoji + 按 slug 稳定色相渐变兜底，不再显示「图标失败」「无图标」。验证：node --check×4、安装预检守卫 22/0、发布守卫 317/0（含新增图标/原子落盘断言）、独立进程在真实 skills 目录落盘成功且无 staging 残留；源码、运行版 profile、工作区种子三处同步。当前桌面 Host 未重启，真机点击安装/图标显示端到端未验。
+- **F47** F47 商城工作台已安装页行内开关：Skill/MCP/插件三类 item 拆出独立开关，状态分别取 SKILL.md.disabled、mcp.json disabled、profile bundles enabled；Skill 新增 setSkillEnabled 动作，点击后清单与行状态同步。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client、dispatch 97/0、row-switch 3/0、ui-state 13/0；dev 真机 47 行 16 开关，Skill 点击落盘并还原，未提交/未发布。
 
 
 ## Completed tasks / 已完成任务

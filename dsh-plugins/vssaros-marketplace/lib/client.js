@@ -1254,6 +1254,14 @@
 			await run('setMcpEnabled', { kind: 'mcp', slug: id, enabled: Boolean(wantEnabled) }, '');
 		}
 
+		/** ★ 2026-12-09：三类 item 的行内开关共用这条链，按 kind 走真实启停动作。 */
+		async function toggleResourceEnabled(item, wantEnabled) {
+			var enabled = Boolean(wantEnabled);
+			if (item.kind === 'skill') { await run('setSkillEnabled', { kind: 'skill', slug: item.slug, enabled: enabled }, ''); }
+			else if (item.kind === 'mcp') { await toggleMcpEnabled(item.slug, enabled); }
+			else if (item.kind === 'plugin') { await run('setPluginEnabled', { name: item.packageName || item.slug, enabled: enabled }, ''); }
+		}
+
 		/** 统一的动作执行（失败如实显示）。 */
 
 		async function run(op, params, okText) {
@@ -1803,7 +1811,7 @@
 				? h(window.MarketplaceUI.InstalledManager, { items: shownItems, metadata: catalogMetadata.current, busy: installedBusy,
 					servers: mcpServerMap, serversKnown: Boolean(mcpState), operations: operations, PkgIcon: PkgIcon, PkgCover: PkgCover,
 					loadMetadata: loadInstalledMetadata, loadFiles: loadPackageFiles, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
-					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onRefresh: refreshInstalled, onCheckUpdates: function () { void refreshInstalled(true); },
+					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onToggleResource: toggleResourceEnabled, onRefresh: refreshInstalled, onCheckUpdates: function () { void refreshInstalled(true); },
 					onPublishLocal: function (it) { void openPublish({ kind: it.kind, localId: it.localId || it.slug, name: textOf(it.name) }); } })
 				: h(React.Fragment, null, discovery ? h('div', { className: 'vs-mp-section-head' }, h('h2', null, '浏览全部资源')) : null,
 					shownItems.length === 0 ? h('div', { className: 'vs-mp-empty', role: 'status' }, busy ? '正在加载…' : '没有匹配的商品，可调整筛选或刷新。')

@@ -1,0 +1,8 @@
+{
+  "name": "anydev-mcp",
+  "version": "1.0.1",
+  "description": "Standalone MCP server package for the VsSaros marketplace: exposes the AnyDev cloud-development CLI as structured tools.",
+  "private": true,
+  "type": "module",
+  "license": "MIT"
+}

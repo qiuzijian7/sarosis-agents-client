@@ -1,0 +1,7 @@
+{
+  "version": "1.0.1",
+  "transport": "stdio",
+  "command": "node",
+  "args": ["${VSSAROS_DATA_ROOT}/mcp/anydev-mcp/bin/anydev-mcp.mjs"],
+  "approved": true
+}

@@ -42,7 +42,7 @@ export const PORTABLE_WRITE_OPS = new Set(['importPortable']);
 // ★ 2026-10-26：`setMcpEnabled` 写的是 `<数据根>/mcp.json` 的 disabled（与装/卸同一类落盘操作）
 // ★ 2026-11-06（P1）：`installSkillContent` = 非商城来源（内容 / 文件夹 / URL / GitHub）装技能，
 //   由 `skillSources.js` 规范化后走同一个 `installBundle` ⇒ 与商城安装共享 sha256/目录/台账契约。
-export const LOCAL_WRITE_OPS = new Set(['install', 'upgrade', 'uninstall', 'trash', 'setMcpEnabled', 'installSkillContent', 'rollbackRestore']);
+export const LOCAL_WRITE_OPS = new Set(['install', 'upgrade', 'uninstall', 'trash', 'setMcpEnabled', 'setSkillEnabled', 'installSkillContent', 'rollbackRestore']);
 
 /**
  * 这三类 op 里，dsh 侧能自持的 kind。

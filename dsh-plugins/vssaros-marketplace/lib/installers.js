@@ -32,6 +32,8 @@ import {
 } from './botPack.js';
 import { registerMcpServer, removeMcpCompletely } from './mcpInstall.js';
 import { readInstalled, removeInstalled, upsertInstalled } from './installedLedger.js';
+// ★ 2026-12-09：停用技能仍留在清单里，版本读法必须认 `SKILL.md.disabled`。
+import { DISABLED_SKILL_FILE, isSkillDisabled } from './installedState.js';
 // ★ 2026-11-10 P1：安装溯源侧车（SKILL.md 保持纯内容，可跨生态拷贝）
 import { SIDECAR_FILE, readSidecar, sidecarOf } from './sidecar.js';
 // ★ 2026-11-10 P3：knowledge 注册表（原子写 / 串行队列 / 与 KB 同口径的路径解析）
@@ -801,7 +803,7 @@ export async function installedVersionOf({ dataRoot, kind, storeId }) {
 		const side = await readSidecar(join(dataRoot, 'skills', storeId));
 		if (side?.version) { return side.version; }
 	}
-	const entry = kind === 'skill' ? 'SKILL.md'
+	const entry = kind === 'skill' ? (await isSkillDisabled(dataRoot, storeId) ? DISABLED_SKILL_FILE : 'SKILL.md')
 		: kind === 'agent' ? '.agent.md'
 		: kind === 'mcp' ? 'config.json'
 		: null;

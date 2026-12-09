@@ -178,5 +178,9 @@ export function toInstalledItem(entry, latest = '') {
 		...(entry.sourceDir ? { sourceDir: entry.sourceDir } : {}),
 		// `知识库列表/<库名>`：详情/发布时用得上，前端也可据此显示归属
 		...(entry.rel ? { rel: entry.rel } : {}),
+		// ★ 2026-12-09：启停状态由 Host 按真实来源补到清单项上，形状层保留透传位。
+		...(entry.disabled !== undefined ? { disabled: entry.disabled === true } : {}),
+		...(entry.enabled !== undefined ? { enabled: entry.enabled === true } : {}),
+		...(entry.selfLocked !== undefined ? { selfLocked: entry.selfLocked === true } : {}),
 	};
 }

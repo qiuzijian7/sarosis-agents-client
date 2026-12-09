@@ -87,6 +87,8 @@
 	function resourceKey(p) { return p.kind + ':' + p.slug; }
 	function installedStatus(p, server, serversKnown) {
 		if (p.isLocal) { return { id: 'local', name: '本机未发布', note: '本机副本不在商城安装台账内。发布前检查目录和隐私，不提供商城卸载。' }; }
+		if (p.kind === 'skill' && p.disabled === true) { return { id: 'disabled', name: '已停用', note: '此技能的 SKILL.md 已停用；启用不代表运行成功。' }; }
+		if (p.kind === 'plugin' && p.enabled === false) { return { id: 'disabled', name: '已停用', note: '此插件未在当前 profile 的组合包选择里。启用生效方式以安装回执为准。' }; }
 		if (p.kind === 'mcp' && server && server.disabled === true) { return { id: 'disabled', name: '已停用', note: '此 MCP 的本地配置为停用。启用不代表连接成功。' }; }
 		if (p.upgradable === true) { return { id: 'update', name: '可升级', warn: true, note: '商城提供新版本。先查看变更、依赖与安装预览，确认后升级。' }; }
 		if (p.restartRequired === true) { return { id: 'restart', name: '待重启', warn: true, note: '安装回执要求重启。请在任务结束后手动重启 Harness，再验证能力生效。' }; }
@@ -138,6 +140,22 @@
 		function select(p) { var id = resourceKey(p); focus.current = id; setSelected(id); setOpen(true); }
 		function back() { focus.current = key; setOpen(false); }
 		function badge(p) { var s = status(p); return h('span', { className: 'vs-mp-inventory-badge' + (s.warn ? ' warn' : '') }, h('i'), s.name); }
+		function toggleState(p) {
+			if (p.isLocal) { return null; }
+			if (p.kind === 'skill') { return { on: p.disabled !== true, key: 'skill' }; }
+			if (p.kind === 'mcp') { var server = servers[p.slug]; return server ? { on: server.disabled !== true, key: 'mcp' } : null; }
+			if (p.kind === 'plugin') { return { on: p.enabled === true, key: 'plugin', locked: p.selfLocked === true }; }
+			return null;
+		}
+		function toggle(p) {
+			var state = toggleState(p);
+			if (!state || state.locked) { return null; }
+			var pending = props.operations && props.operations.get(resourceKey(p)).pending;
+			return btn(h('i'), function (e) {
+				e.preventDefault(); if (e.stopPropagation) { e.stopPropagation(); }
+				void props.onToggleResource(p, !state.on);
+			}, { className: 'vs-mp-inventory-switch', role: 'switch', 'aria-label': '启停 ' + (p.name || p.slug), 'aria-checked': state.on, disabled: Boolean(pending), title: state.on ? '已启用（点一下停用）' : '已停用（点一下启用）', 'data-installed-toggle': resourceKey(p) });
+		}
 		function fact(label, value) { return h('div', null, h('small', null, label), h('strong', null, value || '未提供')); }
 		function configBody(p) {
 			var server = servers[p.slug], pending = props.operations && props.operations.get(resourceKey(p)).pending;
@@ -182,11 +200,11 @@
 			})), h('label', { className: 'vs-mp-inventory-sort' }, '排序 ', h('select', { className: 'vs-mp-input', value: order, 'aria-label': '安装资源排序', onChange: function (e) { ordering[1](e.target.value); } }, [['attention', '待处理优先'], ['name', '名称'], ['type', '资源类型']].map(function (entry) { return h('option', { key: entry[0], value: entry[0] }, entry[1]); })))),
 			h('div', { className: 'vs-mp-inventory-workspace', 'data-open': open }, h('section', { className: 'vs-mp-inventory-list-panel', 'aria-label': '已安装资源列表' },
 				h('header', { className: 'vs-mp-inventory-list-head' }, h('strong', null, '资源 ' + items.length + ' / ' + sources.length), h('span', null, '状态 / 本机版本')),
-				items.length ? h('ul', { className: 'vs-mp-inventory-list' }, items.map(function (p) { var id = resourceKey(p), view = enriched(p); return h('li', { key: id },
+				items.length ? h('ul', { className: 'vs-mp-inventory-list' }, items.map(function (p) { var id = resourceKey(p), view = enriched(p); return h('li', { key: id, className: 'vs-mp-inventory-item' },
 					btn(h(React.Fragment, null, props.PkgIcon ? h(props.PkgIcon, { pkg: view }) : null,
 						h('span', { className: 'vs-mp-inventory-copy' }, h('strong', null, view.name || p.slug), h('span', { className: 'vs-mp-inventory-row-desc' }, view.description || '查看资源详情'), h('span', { className: 'vs-mp-inventory-row-meta' }, (resourceLabels[p.kind] || p.kind) + ' · ' + (p.isLocal ? '本机副本' : '商城安装记录'))),
 						h('span', { className: 'vs-mp-inventory-state' }, badge(p), h('small', null, p.isLocal ? '未上架副本' : 'v' + (p.installedVersion || p.version || '?'))), h('span', { className: 'vs-mp-inventory-chevron' }, '›')),
-					function () { select(p); }, { className: 'vs-mp-inventory-row', ref: function (node) { if (node) rowRefs.current[id] = node; else delete rowRefs.current[id]; }, 'aria-current': resourceKey(p) === key, 'data-installed-select': id, title: (p.name || p.slug) + ' · ' + status(p).name })); }))
+					function () { select(p); }, { className: 'vs-mp-inventory-row', ref: function (node) { if (node) rowRefs.current[id] = node; else delete rowRefs.current[id]; }, 'aria-current': resourceKey(p) === key, 'data-installed-select': id, title: (p.name || p.slug) + ' · ' + status(p).name }), toggle(p)); }))
 					: h('div', { className: 'vs-mp-inventory-empty', role: 'status' }, h(Icon, { name: 'search' }), h('h3', null, props.busy ? '读取本机清单…' : '没有匹配的资源'), h('p', null, props.busy ? '只显示真实返回状态。' : '调整搜索、品类或状态筛选，或刷新本机清单。')),
 				h('footer', { className: 'vs-mp-inventory-list-foot' }, '单击资源查看详情', h('span', null, '状态不等于能力就绪'))),
 				item ? h('aside', { className: 'vs-mp-inventory-inspector', 'aria-label': '选中资源详情' }, btn('← 返回资源列表', back, { ref: backRef, className: 'vs-mp-btn vs-mp-inventory-back' }),
