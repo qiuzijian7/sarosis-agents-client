@@ -50,6 +50,8 @@ const MCP_APPLY_HINT = MCP_RUNTIME_MOUNT
 	: '保存后需重启 Host 才生效';
 const MCP_TOGGLE_TAIL = MCP_RUNTIME_MOUNT ? '，立即生效' : '，重启 Host 后生效';
 const MCP_DISABLED_NOTE = MCP_RUNTIME_MOUNT ? '（运行时已卸载）' : '（重启 Host 后不加载）';
+/** 页面「商城 ›」链接的唯一真源：域名不带端口，智能网关回源到商城主机 80。 */
+const MARKET_HOME_URL = 'https://vssaros-shop.devcloud.woa.com';
 import { buildCapabilityLibrary, parseAgentAttachments, attachmentsForAgent, expandAttachments, DEFAULT_CAPABILITY_PACK } from './core/capabilityLibrary.js';
 import { searchCapabilities, renderCapabilityRows, createCapabilityAttachments, attachProblems, CAPABILITY_SEARCH_MAX, CAPABILITY_ATTACH_MAX } from './core/capabilityTools.js';
 /** 随包 tier 索引（进程内一次，插件加载时解析包根；失败则退回仓库根，守卫可断言）。 */
@@ -3400,7 +3402,7 @@ function renderPage({ skills, errors, missing, root, nativeSkillTool, provider, 
 		<span class="sk-count" data-sk-hcount>${summary.count} 技能 · ${wf.items.length} 工作流 · ${ag.items.length} Agent · ${VISIBLE_TOOLS_WORKBENCHES.length} 工作台</span>
 		<span class="sk-spacer"></span>
 		<label class="sk-search-h"><input data-sk-search placeholder="搜索名称 / 描述 / 路径" aria-label="搜索"><span data-sk-count>${summary.count}/${summary.count}</span></label>
-		<a class="sk-hbtn sk-hbtn-link" href="http://21.91.158.20:3040/" target="_blank" rel="noopener" data-sk-market-link title="在浏览器打开商城：http://21.91.158.20:3040/">商城 \u203A</a>
+		<a class="sk-hbtn sk-hbtn-link" href="${MARKET_HOME_URL}/" target="_blank" rel="noopener" data-sk-market-link title="在浏览器打开商城：${MARKET_HOME_URL}/">商城 \u203A</a>
 		<button type="button" class="sk-hbtn" data-sk-refresh title="重新加载">\u21BB</button>
 		<button type="button" class="sk-hbtn" data-sk-open-full title="在编辑区打开本页">\u2197</button>
 	</div>

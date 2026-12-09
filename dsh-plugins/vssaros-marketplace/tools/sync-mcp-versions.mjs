@@ -30,10 +30,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_MARKET_ENDPOINT } from '../lib/marketClient.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const LIB = path.resolve(HERE, '..', 'lib');
-const ENDPOINT = (process.env.MARKET_ENDPOINT || 'http://21.91.158.20:3040').replace(/\/+$/, '');
+const ENDPOINT = (process.env.MARKET_ENDPOINT || DEFAULT_MARKET_ENDPOINT).replace(/\/+$/, '');
 const CONCURRENCY = 4;
 /** 占位符描述（Issue 表单没填时的默认值） */
 const PLACEHOLDERS = new Set(['_No response_', 'No response', '_No response_ ', 'N/A', '-']);

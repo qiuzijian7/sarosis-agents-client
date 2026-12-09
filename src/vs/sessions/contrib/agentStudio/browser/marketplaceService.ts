@@ -28,7 +28,7 @@ import { SarosPath, resolveSarosPath, userDataRootFromRoamingHome } from '../com
 import {
 	IMarketplaceService, IMarketplaceUser, IMarketplacePackage, IMarketplacePackageDetail,
 	IUpgradeInfo, IUpgradeCheckItem, IInstallResult, IPublishOptions, IListPackagesOptions,
-	IInstalledPackageInfo, PackageKind, MARKETPLACE_URL_SETTING, DistributionType,
+	IInstalledPackageInfo, PackageKind, MARKETPLACE_URL_SETTING, DEFAULT_MARKET_ENDPOINT, DistributionType,
 } from '../common/marketplace.js';
 import { IPackageInstallerRegistry, PackageManifest } from '../common/packageInstaller.js';
 import { ITofAuthService } from '../common/tofAuth.js';
@@ -46,7 +46,6 @@ import { writeFileAtomicSafe } from '../common/atomicWrite.js';
 
 const TOKEN_KEY = 'saros.marketplace.token';
 const USER_KEY = 'saros.marketplace.user';
-const DEFAULT_ENDPOINT = 'http://21.91.158.20:3040';
 
 /** installed-packages.json 条目 */
 interface IInstalledEntry {
@@ -158,7 +157,7 @@ export class MarketplaceService extends Disposable implements IMarketplaceServic
 	}
 
 	get endpoint(): string {
-		return this.configService.getValue<string>(MARKETPLACE_URL_SETTING) || DEFAULT_ENDPOINT;
+		return this.configService.getValue<string>(MARKETPLACE_URL_SETTING) || DEFAULT_MARKET_ENDPOINT;
 	}
 
 	// ── 认证 ──────────────────────────────────────────────────

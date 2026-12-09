@@ -347,5 +347,11 @@ export interface IMarketplaceService {
 
 /** 商城配置键 */
 export const MARKETPLACE_URL_SETTING = 'saros.marketplace.url';
+/**
+ * 商城服务端默认地址 —— IDE 侧唯一真源（service 与配置缺省值共用）。
+ * 域名不带端口：智能网关回源到商城主机 80；换地址请用 `saros.marketplace.url` 覆盖。
+ * 与 dsh 侧 `vssaros-marketplace/lib/marketClient.js` 的 `DEFAULT_MARKET_ENDPOINT` 同值。
+ */
+export const DEFAULT_MARKET_ENDPOINT = 'https://vssaros-shop.devcloud.woa.com';
 export const MARKETPLACE_AUTO_CHECK_SETTING = 'saros.marketplace.autoCheckUpdates';
 export const MARKETPLACE_UPDATE_INTERVAL_SETTING = 'saros.marketplace.updateInterval';

@@ -40,10 +40,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_MARKET_ENDPOINT } from '../lib/marketClient.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const LIB = path.resolve(HERE, '..', 'lib');
-const ENDPOINT = (process.env.MARKET_ENDPOINT || 'http://21.91.158.20:3040').replace(/\/+$/, '');
+const ENDPOINT = (process.env.MARKET_ENDPOINT || DEFAULT_MARKET_ENDPOINT).replace(/\/+$/, '');
 const CATALOG_URL = process.env.PLUGIN_CATALOG || 'https://awesome-dsh-plugin.com/plugins.json';
 const CONCURRENCY = 5;
 

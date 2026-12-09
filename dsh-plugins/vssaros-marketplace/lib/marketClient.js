@@ -34,8 +34,13 @@ export const TOF_IDENTITY_REF = 'VSSAROS_TOF_IDENTITY_DSH';
 /** 商城 JWT 在 dsh 侧的落点（**自己的 ref**，不与上面两份混 ✓）。 */
 export const MARKET_JWT_REF = 'VSSAROS_MARKET_JWT';
 
-/** 商城服务端默认地址（与 IDE 侧 `marketplaceService.DEFAULT_ENDPOINT` 同值）。 */
-export const DEFAULT_MARKET_ENDPOINT = 'http://21.91.158.20:3040';
+/**
+ * 商城服务端默认地址 —— dsh 侧唯一真源（插件与 tools/*.mjs 共用）。
+ * 域名不带端口：智能网关回源到商城主机 80；可用 `config.marketEndpoint` /
+ * `VSSAROS_MARKET_ENDPOINT`（tools 里是 `MARKET_ENDPOINT`）覆盖。
+ * 与 IDE 侧 `agentStudio/common/marketplace.ts` 的 `DEFAULT_MARKET_ENDPOINT` 同值。
+ */
+export const DEFAULT_MARKET_ENDPOINT = 'https://vssaros-shop.devcloud.woa.com';
 
 /**
  * 数据根（`config.dataRoot` → `VSSAROS_DATA_ROOT` → `~/.vssaros`）。

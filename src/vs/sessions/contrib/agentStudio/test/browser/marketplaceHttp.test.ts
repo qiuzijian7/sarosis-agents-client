@@ -24,6 +24,7 @@ import assert from 'assert';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { MarketplaceService } from '../../browser/marketplaceService.js';
+import { DEFAULT_MARKET_ENDPOINT } from '../../common/marketplace.js';
 import type { PackageManifest } from '../../common/packageInstaller.js';
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
@@ -108,7 +109,7 @@ class MockStorageService {
 }
 
 class MockConfigService {
-	getValue<T>(_key: string): T | undefined { return undefined; }   // → 使用 DEFAULT_ENDPOINT
+	getValue<T>(_key: string): T | undefined { return undefined; }   // → 使用 DEFAULT_MARKET_ENDPOINT
 }
 
 class MockEnvironmentService {
@@ -144,8 +145,6 @@ function makeInstaller(installCalls: IInstallCall[], localDir: URI, manifest: Pa
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-const DEFAULT_ENDPOINT = 'http://21.91.158.20:3040';
 
 function makeBaseManifest(overrides: Partial<PackageManifest> = {}): PackageManifest {
 	return {
@@ -217,7 +216,7 @@ suite('MarketplaceHttp', () => {
 		assert.strictEqual(command.count('marketplace.uploadFromFile'), 1, '应上传一次');
 		const up = command.lastArgs('marketplace.uploadFromFile')!;
 		assert.strictEqual(
-			up.url, `${DEFAULT_ENDPOINT}/api/v1/packages/wf-pub/versions/raw`,
+			up.url, `${DEFAULT_MARKET_ENDPOINT}/api/v1/packages/wf-pub/versions/raw`,
 			'上传 URL 应指向 raw 版本端点',
 		);
 		const headers = up.headers as Record<string, string>;

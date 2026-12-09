@@ -23,7 +23,7 @@
  *   node tools/fetch-covers.mjs --limit 5       # 只处理 5 个（先小范围验）
  *
  * 环境变量（与其它脚本同口径）：
- *   MARKET_ENDPOINT  默认 http://21.91.158.20:3040
+ *   MARKET_ENDPOINT  默认 https://vssaros-shop.devcloud.woa.com
  * 凭据：读 dsh 的 credentials 文件里的 TOF 票据（与页面同一身份）
  */
 
@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_MARKET_ENDPOINT } from '../lib/marketClient.js';
 
 const LIB = path.resolve(import.meta.dirname, '..', 'lib');
 const args = new Set(process.argv.slice(2));
@@ -52,7 +53,7 @@ const LIMIT = (() => {
 	return Number.isFinite(n) && n > 0 ? n : 0;
 })();
 
-const ENDPOINT = process.env.MARKET_ENDPOINT || 'http://21.91.158.20:3040';
+const ENDPOINT = process.env.MARKET_ENDPOINT || DEFAULT_MARKET_ENDPOINT;
 const PAGE_SIZE = 60;
 /** 抓取并发（对 Cola Skill 温柔一点：3 个足够，别把人家当压测） */
 const CONCURRENCY = 3;

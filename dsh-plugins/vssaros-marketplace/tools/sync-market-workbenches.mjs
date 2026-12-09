@@ -27,7 +27,7 @@
  *   node tools/sync-market-workbenches.mjs --limit 3
  *
  * 环境变量：
- *   MARKET_ENDPOINT   默认 http://21.91.158.20:3040
+ *   MARKET_ENDPOINT   默认 https://vssaros-shop.devcloud.woa.com
  *   MARKET_CATALOG    覆盖目录地址（默认上面的官方地址）
  */
 
@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_MARKET_ENDPOINT } from '../lib/marketClient.js';
 
 const LIB = path.resolve(import.meta.dirname, '..', 'lib');
 const args = new Set(process.argv.slice(2));
@@ -47,7 +48,7 @@ const LIMIT = (() => {
 	return Number.isFinite(n) && n > 0 ? n : 0;
 })();
 
-const ENDPOINT = (process.env.MARKET_ENDPOINT || 'http://21.91.158.20:3040').replace(/\/$/, '');
+const ENDPOINT = (process.env.MARKET_ENDPOINT || DEFAULT_MARKET_ENDPOINT).replace(/\/$/, '');
 const CATALOG_URL = process.env.MARKET_CATALOG || 'https://market.dshdesktop.com/index.json';
 const CONCURRENCY = 3;
 

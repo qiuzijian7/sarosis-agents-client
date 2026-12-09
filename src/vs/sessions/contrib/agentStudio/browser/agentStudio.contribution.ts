@@ -700,7 +700,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		// --- Marketplace ---
 		[MARKETPLACE_URL_SETTING]: {
 			type: 'string',
-			default: 'http://21.91.158.20:3040',
+			default: DEFAULT_MARKET_ENDPOINT,
 			description: localize('agentStudio.marketplace.url', "Saros 商城服务端地址，用于浏览、上传下载 agent/skill/mcp/知识库。"),
 		},
 		[MARKETPLACE_AUTO_CHECK_SETTING]: {
@@ -3584,7 +3584,7 @@ import { IMcpService } from '../../../../workbench/contrib/mcp/common/mcpTypes.j
 import { ICheckpointService } from '../common/checkpointService.js';
 import { CheckpointService } from './checkpointService.js';
 import { IAgentStudioWebviewPool, AgentStudioWebviewPool } from './agentStudioWebviewPool.js';
-import { IMarketplaceService, MARKETPLACE_URL_SETTING, MARKETPLACE_AUTO_CHECK_SETTING, MARKETPLACE_UPDATE_INTERVAL_SETTING } from '../common/marketplace.js';
+import { IMarketplaceService, MARKETPLACE_URL_SETTING, DEFAULT_MARKET_ENDPOINT, MARKETPLACE_AUTO_CHECK_SETTING, MARKETPLACE_UPDATE_INTERVAL_SETTING } from '../common/marketplace.js';
 import { MarketplaceService } from './marketplaceService.js';
 import { IPackageInstallerRegistry } from '../common/packageInstaller.js';
 import { PackageInstallerRegistry } from './packageInstallerRegistry.js';

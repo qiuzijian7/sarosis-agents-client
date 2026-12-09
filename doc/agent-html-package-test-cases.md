@@ -7,7 +7,7 @@
 ## 测试环境
 
 - 客户端: VsSaros (vssaros-agents-client)
-- 服务端: saros-marketplace (http://21.91.158.20:3040)
+- 服务端: saros-marketplace (https://vssaros-shop.devcloud.woa.com)
 - 测试 Agent: `coder` (有 configMd 配置)
 
 ---

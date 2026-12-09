@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply } from '../lib/index.js';
 import { createFoundationService } from '../../vssaros-foundation/lib/index.js';
-import { MARKET_JWT_REF } from '../lib/marketClient.js';
+import { MARKET_JWT_REF, DEFAULT_MARKET_ENDPOINT } from '../lib/marketClient.js';
 
 const dataRoot = await mkdtemp(join(tmpdir(), 'vssaros-marketplace-ui-'));
 const publicFetch = globalThis.fetch;
-const endpoint = 'http://21.91.158.20:3040';
+const endpoint = DEFAULT_MARKET_ENDPOINT;
 const disposers = [];
 const installedFixture = process.argv.includes('--installed-fixture');
 const fixtureItems = [
