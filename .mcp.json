@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "anydev": {
+      "command": "node",
+      "args": ["dsh-plugins/vssaros-anydev-mcp/bin/anydev-mcp.mjs"]
+    }
+  }
+}

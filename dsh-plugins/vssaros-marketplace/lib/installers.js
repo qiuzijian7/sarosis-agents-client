@@ -214,9 +214,13 @@ async function writeFiles(targetDir, files, opts = {}) {
 /**
  * ★ 2026-11-24 P1：**原子落盘**（普通资源包分支专用）。
  *
- * 先把全部文件写进同级 staging 目录，全部成功后再 rename 到目标：
+ * 先把全部文件写进同级 staging 目录，全部成功后再**复制**到目标：
  *   · 中途任一 writeFile 失败 ⇒ staging 清理，目标目录保持原样（upgrade 时旧版完好）；
  *   · 不再出现「写了半个目录」或「先删旧目录再写失败」。
+ * ★ 2026-12-09 P0（真机）：Windows 不能用 `rename(staging, targetDir)` ——
+ *   目录改名要求源目录没有任何其它进程持有的句柄，技能扫描器 / 杀软 / 索引器
+ *   扫到刚建好的 staging 就会短暂占用 ⇒ `EPERM: operation not permitted, rename …`。
+ *   ⇒ staging 只负责"把内容备齐"，落位改成 `cp`（逐文件写入，不做目录级改名）。
  * ⚠ Bot / components 组合包有自己的多目录 + 台账 + MCP 回滚语义，继续用原 writeFiles，
  *   这里不覆盖它们（避免打断既有回滚契约）。
  * @param {string} targetDir
@@ -239,10 +243,11 @@ export async function writeFilesAtomic(targetDir, files, opts = {}) {
 			}
 			await rm(targetDir, { recursive: true, force: true });
 		}
-		await rename(staging, targetDir);
-	} catch (e) {
+		// ★ 2026-12-09 P0：不用 rename（Windows 上源目录被扫描器/杀软短暂占用就 EPERM）。
+		//   落位改成 cp：staging 已写完整，复制失败时旧版备份仍在且不再做目录级改名 ✓
+		await cp(staging, targetDir, { recursive: true, force: true });
+	} finally {
 		await rm(staging, { recursive: true, force: true }).catch(() => {});
-		throw e;
 	}
 }
 

@@ -65,7 +65,8 @@
 		skill: '⚡',
 		mcp: '🔌',
 		knowledge: '📚',
-		workbench: '🧰'
+		workbench: '🧰',
+		plugin: '🧩'
 	};
 
 	/**
@@ -121,12 +122,16 @@
 	/**
 	 * 商品图标块（卡片 / 详情共用）。
 	 *
-	 * 三态：
+	 * 四态：
 	 *   · `icon` 是**图片地址** ⇒ `<img loading="lazy" decoding="async">`
 	 *     （浏览器原生懒加载：只加载视口内的，168 个卡片也不会一次拉 168 个请求 ✓）
-	 *     · 加载失败 ⇒ 自动退回 emoji（不让格子空着，也不显示破图 ✗）
+	 *     · 加载失败 ⇒ 自动退回「类型 emoji + 稳定渐变」（不让格子空着，也不显示破图/报错 ✗）
 	 *   · `icon` 是 emoji / 短文本 ⇒ 直接显示
 	 *   · 空 ⇒ 按类型给默认 emoji
+	 *
+	 * ★ 2026-12-09 P0（真机）：多张卡片显示「图标失败」「无图标」—— 外链头像被网络策略
+	 *   拦下 / 商城没填 icon，原实现把这两种情况直接写成文字。现在一律用**类型 emoji**
+	 *   和按 slug 稳定的色相渐变兜底（同一商品颜色恒定，刷新不跳），格子永远有内容 ✓
 	 *
 	 * @param {{ pkg: object, large?: boolean }} props
 	 */
@@ -134,14 +139,18 @@
 		var pkg = props.pkg || {}, raw = String(pkg.icon || '').trim(), failed = useState(false);
 		useEffect(function () { failed[1](false); }, [raw]);
 		var cls = 'vs-mp-icon' + (props.large ? ' vs-mp-icon-lg' : '');
+		var seed = String(pkg.slug || pkg.name || raw || pkg.kind || '');
+		var style = { background: iconBg(hueOf(seed)) };
 		if (isImageIcon(raw) && !failed[0]) {
-			return h('div', { className: cls + ' image', title: raw }, h('img', {
+			return h('div', { className: cls + ' image', title: raw, style: style }, h('img', {
 				src: raw, alt: textOf(pkg.name) + ' Logo', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer',
 				onError: function () { failed[1](true); }
 			}));
 		}
-		return h('div', { className: cls, title: failed[0] ? '原始图标加载失败' : raw || '商城未提供图标' },
-			h('span', { className: raw && !failed[0] ? 'vs-mp-icon-emoji' : 'vs-mp-asset-missing' }, failed[0] ? '图标失败' : raw || '无图标'));
+		// emoji 一般 1–2 个 UTF-16 单元（带变体选择符最多 4）；再长就不当图标用了
+		var glyph = (!failed[0] && raw && raw.length <= 4) ? raw : (KIND_EMOJI[pkg.kind] || '📦');
+		return h('div', { className: cls, style: style, title: failed[0] ? '原始图标不可用，已显示类型图标' : (raw || '商城未提供图标') },
+			h('span', { className: 'vs-mp-icon-emoji' }, glyph));
 	}
 
 	/**

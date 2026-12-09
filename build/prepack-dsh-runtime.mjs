@@ -39,6 +39,7 @@ import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
 import { patchDshSessionSurface } from './saros/patch-dsh-session-surface.mjs';
 import { patchDshForgeGithub } from './saros/patch-dsh-forge-github.mjs';
 import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approval.mjs';
+import { patchDshSkillMenu } from './saros/patch-dsh-skill-menu.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UNSCOPED_VENDORED = new Set([...UNSCOPED_SEED_PLUGINS, 'dsh-deep-ptc-mode']);
@@ -250,6 +251,7 @@ if (existsSync(bin) && !force) {
 		patchDshSessionSurface(target);
 		patchDshForgeGithub(target);
 		patchDshFullAccessApproval(target);
+		patchDshSkillMenu(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
 		process.exit(0);
@@ -290,6 +292,7 @@ patchDshMultiRootAcl(target);
 patchDshSessionSurface(target);
 patchDshForgeGithub(target);
 patchDshFullAccessApproval(target);
+patchDshSkillMenu(target);
 prune(target);
 console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
 

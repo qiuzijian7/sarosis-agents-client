@@ -155,6 +155,22 @@ await checkAsync('upgrade 失败 ⇒ 旧目录原封不动（先删后写的老�
   assert.equal(stagingLeft(root).length, 0);
 });
 
+await checkAsync('upgrade 成功 ⇒ 新内容到位、旧文件不残留、无 staging 残留', async () => {
+  const root = path.join(tmp, 'upgrade-ok-root');
+  const targetDir = path.join(root, 'existing');
+  await writeFilesAtomic(targetDir, [{ path: 'old.txt', data: Buffer.from('OLD') }]);
+  await writeFilesAtomic(targetDir, [{ path: 'new.txt', data: Buffer.from('NEW') }], { overwrite: true });
+  assert.equal(fs.readFileSync(path.join(targetDir, 'new.txt'), 'utf8'), 'NEW');
+  assert.equal(fs.existsSync(path.join(targetDir, 'old.txt')), false, '旧文件不许残留');
+  assert.equal(stagingLeft(root).length, 0);
+});
+
+check('原子落盘改走 cp（不再 rename 整个目录，避开 Windows EPERM）', () => {
+  const src = fs.readFileSync(new URL('../lib/installers.js', import.meta.url), 'utf8');
+  assert.ok(!/await rename\(staging, targetDir\)/.test(src), '不许再用 rename 落位');
+  assert.ok(/await cp\(staging, targetDir/.test(src), '必须复制已写完整的 staging');
+});
+
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log('\n================================================');

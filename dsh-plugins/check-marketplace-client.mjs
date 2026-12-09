@@ -726,7 +726,7 @@ for (const file of [clientFile, indexFile]) {
 
 	if (/existsSync, watch \} from 'node:fs'/.test(skillsIdx)
 		&& /function ensureSkillWatcher\(\)/.test(skillsIdx)
-		&& /watch\(root, \{ persistent: false \}/.test(skillsIdx)) {
+		&& /watch\(anchor, \{ persistent: false \}/.test(skillsIdx)) {
 		ok('vssaros-skills：惰性 fs.watch 已接入（persistent:false，不阻止进程退出）');
 	} else { fail('vssaros-skills：技能目录 watcher 没接上'); }
 	if (/ensureSkillWatcher\(\);\s*\n\s*const scan = await scanSkills\(/.test(skillsIdx)) {

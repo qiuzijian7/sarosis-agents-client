@@ -375,7 +375,7 @@ function makeSkill(localId, version, extra = {}) {
 
 // ── ⑭ 商品图标（2026-10-23：用户要"item 有图像显示，可懒加载"）────────────
 //   实测服务端**没有封面字段**，`icon` 全是同一个默认 emoji ⇒ 光显示 icon 等于没有图像信息 ✗
-//   ⇒ 判据：图片走**原生懒加载**、失败要退回 emoji（不留空格子/破图）、空值按类型兜底
+	//   ⇒ 判据：图片走**原生懒加载**、失败要退回类型 emoji（不留空格子/破图/报错）、空值按类型兜底
 {
 	const page = fs.readFileSync(path.resolve(HERE, '..', 'lib', 'client.js'), 'utf8');
 	const css = fs.readFileSync(path.resolve(HERE, '..', 'lib', 'page.css'), 'utf8');
@@ -388,13 +388,15 @@ function makeSkill(localId, version, extra = {}) {
 	check('⑭ 图片走**原生懒加载**（loading=lazy + decoding=async）',
 		/loading:\s*'lazy'/.test(page) && /decoding:\s*'async'/.test(page));
 	const iconSrc = page.slice(page.indexOf('function PkgIcon(props)'), page.indexOf('function PkgCover(props)'));
-	check('⑭ 原始图标失败明确提示，不补造品牌图像',
-		/onError:\s*function\s*\(\)\s*\{\s*failed\[1\]\(true\)/.test(iconSrc) && iconSrc.includes('图标失败'));
+	check('⑭ 原始图标失败退回类型 emoji，不显示失败文案',
+		/onError:\s*function\s*\(\)\s*\{\s*failed\[1\]\(true\)/.test(iconSrc)
+		&& iconSrc.includes('KIND_EMOJI') && !iconSrc.includes("'图标失败'"));
 	check('⑭ 外链图片带 no-referrer（否则部分站点防盗链会 403）',
 		/referrerPolicy:\s*'no-referrer'/.test(page));
 	check('⑭ 只把 http(s)/data:image 当图片，其余（emoji/短文本）当文字',
 		/\^\(https\?:\\\/\\\/\|data:image\\\/\)/i.test(page));
-	check('⑭ 空 icon 如实显示缺失，不生成品牌图形', iconSrc.includes("raw || '无图标'") && !iconSrc.includes('fallbackEmoji'));
+	check('⑭ 空 icon 按类型兜底 emoji，不留空格子',
+		iconSrc.includes('KIND_EMOJI') && !iconSrc.includes("'无图标'") && !iconSrc.includes('vs-mp-asset-missing'));
 	check('⑭ Logo 保留原始地址，图片样式无滤镜', iconSrc.includes('src: raw') && /\.vs-mp-icon img, \.vs-mp-cover img\s*\{[^}]*filter:\s*none/.test(css));
 	check('⑭ 图标格尺寸固定，懒加载前后不跳版', /\.vs-mp-icon\s*\{[^}]*width:\s*38px[^}]*height:\s*38px/.test(css));
 	check('⑭ 卡片顶部是「图标 + 标签/标题」横向布局',

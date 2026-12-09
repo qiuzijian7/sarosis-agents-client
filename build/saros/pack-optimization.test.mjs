@@ -902,7 +902,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 			existsSync: candidate => candidate.endsWith(`${path.sep}dsh${path.sep}lib${path.sep}bin.js`) ? installed : fs.existsSync(candidate),
 			execFileSync: (_file, args) => { if (args.includes('--version')) { return '0.2.2-rc.2\n'; } installed = true; return ''; },
 			patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
-			patchDshFullAccessApproval() { approvalPatchCalls++; }, prune() {}, dirSize: () => 0,
+			patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {}, prune() {}, dirSize: () => 0,
 			process: { argv: [], platform: 'win32', execPath: 'node.exe', exit: () => { throw new Error('unexpected early exit'); } },
 			console: { log() {}, error() {} },
 		});

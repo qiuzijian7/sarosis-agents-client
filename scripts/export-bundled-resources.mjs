@@ -22,6 +22,17 @@ mkdirSync(OUT_MCP, { recursive: true });
 // 从 bundledMcpPresets.ts 手工转写（保持与源码完全一致）
 const mcpPresets = [
   {
+    "id": "anydev",
+    "name": "AnyDev",
+    "description": "司内研发环境(AnyDev)：复用 WorkBuddy 安装的 anydev CLI，查询模板/环境/仓库/指标，创建环境、执行命令、上传文件、开启 SSH、部署与 preview。需先完成 anydev login（status 输出 Logged in as 即已连接）。",
+    "transportType": "stdio",
+    "command": "node",
+    "args": ["dsh-plugins/vssaros-anydev-mcp/bin/anydev-mcp.mjs"],
+    "icon": "☁️",
+    "builtin": true,
+    "envKeys": ["ANYDEV_CLI"]
+  },
+  {
     "id": "codebase-memory-mcp",
     "name": "Codebase Memory",
     "description": "Code intelligence engine: full-indexes repositories into a knowledge graph of functions, classes, call chains, and cross-service links. 14 MCP tools for structural queries.",

@@ -62,6 +62,8 @@ foreach ($asset in $allSetupAssets) { Remove-InstallerArtifact $asset.rel }
 Write-Host "=== Packaging policy regression tests (120s per-test timeout) ==="
 node --test --test-timeout=30000 build/saros/patch-dsh-full-access-approval.test.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Full-access approval regression tests failed"; exit 1 }
+node --test --test-timeout=30000 build/saros/patch-dsh-skill-menu.test.mjs
+if ($LASTEXITCODE -ne 0) { Write-Error "Skill menu regression tests failed"; exit 1 }
 node dsh-plugins/vssaros-images-gen/scripts/build-media.mjs --check
 if ($LASTEXITCODE -ne 0) { Write-Error "Creative media bundle artifacts must be rebuilt"; exit 1 }
 node --test --test-timeout=30000 dsh-plugins/test/images-gen-client.test.mjs dsh-plugins/test/images-gen-host.test.mjs dsh-plugins/test/images-gen-gallery.test.mjs dsh-plugins/test/images-gen-result-node.test.mjs dsh-plugins/test/images-gen-gif-core.test.mjs dsh-plugins/test/video-preview.test.mjs

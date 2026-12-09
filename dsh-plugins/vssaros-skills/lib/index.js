@@ -19,7 +19,7 @@
 import { appendFile, readFile, readdir } from 'node:fs/promises';
 import { readFileSync, readdirSync, existsSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFrontmatter, skillFromFile, summarizeCatalog, toCandidate, toDefinition, VSAROS_SKILL_PROVIDER, catalogSummaryLine, skillSummaryDescription } from './core/skills.js';
 // ★ 2026-11-08（P0）：预算纯函数下沉（不 import IDE 侧退役的 skillInjectionBudget.ts）+
@@ -4847,16 +4847,33 @@ export function apply(ctx, config = {}) {
 		if (state.skillWatcher) { return; }
 		let root;
 		try { root = skillsRootOf(config); } catch { return; }
-		if (!existsSync(root)) { return; }
+		// A fresh profile may not have a skills directory yet. Watch the nearest
+		// existing ancestor without creating directories on a read.
+		let anchor = root;
+		let expected;
+		while (!existsSync(anchor)) {
+			const parent = dirname(anchor);
+			if (parent === anchor) { return; }
+			expected = basename(anchor);
+			anchor = parent;
+		}
 		try {
-			state.skillWatcher = watch(root, { persistent: false }, () => {
+			const changed = (_event, filename) => {
+				if (expected && filename && filename !== expected) { return; }
 				if (state.skillWatchTimer) { clearTimeout(state.skillWatchTimer); }
 				state.skillWatchTimer = setTimeout(() => {
 					state.skillWatchTimer = undefined;
+					if (expected || !existsSync(root)) {
+						state.skillWatcher?.close();
+						state.skillWatcher = undefined;
+						ensureSkillWatcher();
+					}
 					state.providerControl?.invalidate();
 				}, 200);
 				state.skillWatchTimer?.unref?.();
-			});
+			};
+			state.skillWatcher = watch(anchor, { persistent: false }, changed);
+			if (expected && existsSync(join(anchor, expected))) { changed(); }
 		} catch {
 			// watch 不可用（权限 / 平台 / 目录刚被删）⇒ 保留「每次 list 重扫」兜底，绝不让插件挂掉
 			state.skillWatcher = undefined;

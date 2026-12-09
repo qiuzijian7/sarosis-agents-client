@@ -1,0 +1,12 @@
+{
+  "name": "@vssaros/dsh-anydev-mcp",
+  "version": "0.1.0",
+  "description": "Stdio MCP server exposing the AnyDev cloud-development CLI as structured tools for VsSaros agents.",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "bin": { "vssaros-anydev-mcp": "bin/anydev-mcp.mjs" },
+  "files": ["lib/index.js","lib/anydev.js","lib/tools.js","bin/anydev-mcp.mjs","README.md"],
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}
