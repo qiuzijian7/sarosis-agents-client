@@ -54,17 +54,19 @@ export function buildSkillBudgetNote(summaryCount) {
 
 /**
  * 清单行预算：逐行累加字符数，超限的行降级（不静默丢）。
- * @param lines `string[]`（已格式化的一行摘要）
- * @returns `{ kept: string[], omitted: number, chars: number }`
+ * @template T
+ * @param {T[]} lines 已格式化的摘要，或带其结构化条目的行对象
+ * @param {number} maxChars
+ * @param {(line: T) => string} render 用实际展示文本计费，结果保留对应的原条目
  */
-export function planCatalogLines(lines, maxChars = SKILL_CATALOG_MAX_CHARS) {
+export function planCatalogLines(lines, maxChars = SKILL_CATALOG_MAX_CHARS, render = line => String(line ?? '')) {
 	const kept = [];
 	let chars = 0;
 	let omitted = 0;
 	for (const line of Array.isArray(lines) ? lines : []) {
-		const text = String(line ?? '');
+		const text = render(line);
 		if (chars + text.length > maxChars) { omitted += 1; continue; }
-		kept.push(text);
+		kept.push(line);
 		chars += text.length;
 	}
 	return { kept, omitted, chars };

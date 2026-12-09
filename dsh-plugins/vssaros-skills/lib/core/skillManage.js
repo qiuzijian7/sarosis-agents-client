@@ -9,7 +9,9 @@
 //   · 参数名沿用真源：`name` / `content` / `old_string` / `new_string` / `replace_all` / `category` ✓
 //     （⚠ 与 dsh 的参数风格不同：dsh 那边是驼峰 ✓，但**这里照真源用下划线** ✗✓ —— 因为模型在
 //     两个引擎里看到的是同一份文档/习惯，改名字只会让"同一个动作在两个引擎里要用不同参数" ✗）；
-//   · `name` 规则照真源：小写字母/数字/连字符/下划线，≤64 ✓；单个技能正文上限 **256KB** ✓。
+//   · 新建草稿 / 提升：目录名与 frontmatter 的显式 `name` 必须是同一个 DSH kebab-case 名。
+//     维护旧技能时仍支持原有目录名规则（含下划线和旧式连字符）；目录名上限 64，文件固定为 `SKILL.md`。
+//     单个技能正文上限 **256KB** ✓。
 //
 // ⚠ 本文件**不碰审批**：拦截在 `lib/index.js` 的 `tools/pre-execute` 闸里 ✓（写操作必须过闸 ✓，
 //   与 kanban / kb / memory / workflow 同一把 ✓）。**纯函数**只负责"校验 + 落盘 + 围栏" ✓，
@@ -20,7 +22,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { SKILL_FILE } from './skills.js';
+import { isSkillName, parseFrontmatter, SKILL_FILE } from './skills.js';
 // ★ 2026-11-08 P2：promote 时校验 owner: bot:<id> 的 bot 真实存在（防沉淀技能挂到幽灵 Bot）
 import { ownerBotProblems, botExistsInDataRoot } from './agentSkills.js';
 
@@ -47,7 +49,7 @@ export function draftDirOf(root, name) {
 	return dir;
 }
 
-/** 名字规则：小写字母/数字开头，之后可含 `-` `_`，总长 ≤64（照 IDE 真源 ✓）。 */
+/** 路径安全规则（含旧目录名）：小写字母/数字开头，之后可含 `-` `_`，总长 ≤64。 */
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /** 校验名字；不合法就抛（**不要**静默纠正 ✗ —— 静默改名的后果是"模型以为建了 A，其实建了 B" ✗）。 */
@@ -82,6 +84,23 @@ export function assertSkillContent(content) {
 	if (!/^\s*name:\s*\S/m.test(fm)) { throw new Error('frontmatter 里缺 `name:` —— 没有它技能不会被扫描到（写进去也等于没写）。'); }
 	if (!/^\s*description:\s*\S/m.test(fm)) { throw new Error('frontmatter 里缺 `description:` —— 它是模型"找得到它"的唯一依据（skill_search 也靠它）。'); }
 	return text;
+}
+
+/** 安装时只接受显式的顶层标量，不使用扫描器的目录名回退。 */
+function assertInstallSkillContent(text, name) {
+	const closing = text.indexOf('\n---', 3);
+	// 共享解析器会在首个 \n--- 截断；这里要求其确为独立分隔行。
+	if (!/^---\r?\n/.test(text) || closing < 0 || !/^---(?:\r?\n|$)/.test(text.slice(closing + 1))) {
+		throw new Error('frontmatter 必须用单独的 `---` 行起头和收尾。');
+	}
+	const declared = parseFrontmatter(text).meta.name;
+	if (!declared) { throw new Error('frontmatter 缺少显式的顶层 `name:`。'); }
+	if (!isSkillName(declared)) {
+		throw new Error(`frontmatter 的 name 不合法：${JSON.stringify(declared)} —— 须为小写字母/数字组成的短横线分段名（如 code-review）。`);
+	}
+	if (declared !== name) {
+		throw new Error(`frontmatter 的 name「${declared}」与目录名「${name}」不一致。`);
+	}
 }
 
 /** `category` 是可选的组织维度（照真源 ✓）：给了就确保 frontmatter 里有 `category:` 一行 ✓。 */
@@ -124,6 +143,9 @@ export function skillManage(params, skillsRoot, options = {}) {
 		throw new Error(`action 必须是 ${SKILL_MANAGE_ACTIONS.join(' / ')} 之一（收到 ${action || '(空)'}）。`);
 	}
 	const name = assertSkillName(params?.name);
+	if ((action === 'create' || action === 'promote') && !isSkillName(name)) {
+		throw new Error(`name 不合法：${name} —— 创建或提升需要 DSH 技能名（如 code-review），仅小写字母/数字组成的短横线分段名，不能带扩展名，最多 64 字符。`);
+	}
 	const dir = skillDirOf(skillsRoot, name);
 	const file = join(dir, SKILL_FILE);
 	const exists = existsSync(file);
@@ -136,6 +158,7 @@ export function skillManage(params, skillsRoot, options = {}) {
 		const draftFile = join(draftDir, SKILL_FILE);
 		if (existsSync(draftFile)) { throw new Error(`技能 ${name} 的草稿已存在（create 不会覆盖 ✓；要改内容先 promote 再 edit，或删掉草稿重建）。`); }
 		const body = withCategory(assertSkillContent(params?.content), params?.category);
+		assertInstallSkillContent(body, name);
 		mkdirSync(draftDir, { recursive: true });
 		atomicWriteSync(draftFile, body);
 		return { action, id: name, path: draftFile, bytes: Buffer.byteLength(body, 'utf8'), draft: true };
@@ -148,6 +171,7 @@ export function skillManage(params, skillsRoot, options = {}) {
 		if (exists) { throw new Error(`技能 ${name} 已在生效目录（promote 不会覆盖 ✓；要更新先 edit/patch，或删掉再生效的）。`); }
 		// 草稿 → 生效：读草稿正文，原子写进生效目录，删草稿（一次性提升 ✓）。
 		const body = readFileSync(draftFile, 'utf8');
+		assertInstallSkillContent(body, name);
 		// ★ 2026-11-08 P2：promote 是草稿变生效的最后一道闸 ⇒ 在这里挡住幽灵 Bot。
 		//   dataRoot 默认由 skillsRoot 反推（<dataRoot>/skills）；测试可显式注入 botExists。
 		const botExists = options?.botExists ?? botExistsInDataRoot(options?.dataRoot ?? dirname(skillsRoot));

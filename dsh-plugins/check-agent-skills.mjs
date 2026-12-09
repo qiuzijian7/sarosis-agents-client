@@ -31,6 +31,7 @@ const budgetSrc = read(`${SKILLS}/lib/core/skillBudget.js`)
 const agentSrc = read(`${SKILLS}/lib/core/agentSkills.js`)
 const patchSrc = read(`${SKILLS}/cordis.patch.yml`)
 const pkg = JSON.parse(read(`${SKILLS}/package.json`))
+const subsetCall = /skillSubsetFor\(\s*options,\s*dataRootOf\(config\),\s*agentId\s*\)/
 
 // 纯函数走动态 import（守卫与实现同源，不复制口径）
 const mod = async rel => await import(pathToFileURL(join(ROOT, rel)).href)
@@ -94,7 +95,7 @@ console.log('check-agent-skills：技能承接与 agent 绑定（P0）')
 		return i >= 0 && filter > i && map > filter
 	})(), 'filterSkillsForAgent 必须在 map(toCandidate) 之前')
 	ok('② 缺省全量语义未被破坏（subset=null 分支）', agentSrc.includes('return names.length ? names : null')
-		&& indexSrc.includes('skillSubsetFor(options, dataRootOf(config))'))
+		&& subsetCall.test(indexSrc))
 }
 
 // ── ③ 一份清单 ─────────────────────────────────────────────────────────────
@@ -191,7 +192,7 @@ function staticVerdict(src) {
 		})(),
 		oneCatalog: (src.match(/'<available_skills>'/g) || []).length === 1,
 		budgetWired: src.includes('Math.min(SKILL_BODY_MAX, budget)'),
-		subsetWired: src.includes('skillSubsetFor(options, dataRootOf(config))'),
+		subsetWired: subsetCall.test(src),
 		oneMessage: (() => {
 			const i = src.indexOf('const ensureSkillCatalog'), j = src.indexOf('const autoloadHandler')
 			return i >= 0 && j > i && (src.slice(i, j).match(/createUserMessage\(/g) || []).length === 1
@@ -208,7 +209,7 @@ function staticVerdict(src) {
 }
 const baseline = staticVerdict(indexSrc)
 const mutations = [
-	['M1 去掉 scope 子集过滤', s => s.replace('skillSubsetFor(options, dataRootOf(config))', 'null'), 'subsetWired', false],
+	['M1 去掉 scope 子集过滤', s => s.replace(subsetCall, 'null'), 'subsetWired', false],
 	['M2 去掉 always 摘要标记', s => s.replace("catalogSummaryLine(entry, { always: true })", "lineOf(entry)"), 'alwaysWired', false],
 	['M3 预算上限改回硬编码', s => s.replace('Math.min(SKILL_BODY_MAX, budget)', 'Math.min(4000, budget)'), 'budgetWired', false],
 	['M4 同一技能出现两行', s => s.replace("'<available_skills>',\n", "'<available_skills>',\n\t\t\t\t\t\t\t\t...listed.map(entry => `- \\`${entry.name}\\``),\n"), 'noDoubleList', false],

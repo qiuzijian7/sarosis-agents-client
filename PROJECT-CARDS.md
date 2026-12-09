@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F42,Q6 -->
+<!-- deep-ptc:project-cards v1 next=R20,F45,Q6 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=42 updated=2026-12-08T15:57:58.141Z -->
+<!-- card id=features kind=features rev=45 updated=2026-12-09T04:55:54.922Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -87,6 +87,9 @@
 - **F39** 创作插件 0.3.4 在 main 对照本地 dsh-image-gen 0.9.2（a961b7f）复刻聊天正文及工具图卡：12px 圆角、图片点击灯箱、悬浮/聚焦图标栏；可复制、下载静态图与打开新标签，GIF 原件仍经鉴权播放器。保留作品页、归档、去重、旧结果回退及审批。71 项媒体回归、131 项插件检查与 Edge 760/375 宽度预览下载验证通过；未部署或提交。
 - **F40** F40 修复聊天超链接点击后右侧栏文件预览路径多出前导反斜杠：dsh-better-sidebar 的 address-base.ts 与三个 bundle 的 resolveAddressPath 在 Windows 风格 base 下剥掉 /<盘符>:/ 的多余前导斜杠；新增 check-better-sidebar-address-base.mjs 并接入 check:dsh-plugins。验证：3×9 项路径形状回归（含 /F:/… 截图形状）、反向突变按预期变红、node --check×3、compile-check-ts-native、run-checks.test、check-plugin-files 通过；未部署、未做真机点击端到端。
 - **F41** Windows EXE 打包门禁的浏览器与创作插件启动测试先等待异步诊断日志写完，再删除临时目录；Windows 暂态删除错误有限重试，永久错误仍失败。新增确定性回归旧顺序失败、修复后通过，目标套件 33 项、本地门禁 326 通过/1 跳过、前后类型检查及分层通过。42259b687e6 已推送工蜂与 GitHub main；未核验蓝盾实际出包。
+- **F42** 技能插件 0.7.89：显式空 skillAutoload 关闭全文注入但不关闭目录兜底，缺省保留随包名单；兜底持久条目与预算后可见目录一致，用户技能根每次扫描只枚举一次；新建/提升要求短横线分段技能名与正文声明一致，保留旧目录维护与写审批。十二项定向守卫、二十二项冒烟断言、二十六项名称用例、四项组件回归、随附 DSH 配置正反合成及工具快照通过；未安装、重启、提交或推送。
+- **F43** 技能插件 0.7.89：显式空 skillAutoload 关闭全文注入但保留目录，缺省用随包名单；兜底持久条目与预算后可见目录一致，用户技能根每次只枚举一次；新建/提升要求技能名与正文声明一致，保留旧目录维护与写审批。十二项定向守卫、二十二项冒烟断言、二十六项名称用例、四项组件回归、配置正反合成及工具快照通过。另用同版本隔离 DSH（候选归档、临时配置、本地模拟模型）验证默认全文注入、显式关闭保留目录、名称不匹配拒绝及草稿提升后才进模型目录。未安装到当前宿主，未做桌面真机验收，未重启、提交或推送。
+- **F44** 技能插件 0.7.90 修复 Windows 换行导致 frontmatter 末行丢失：扫描兼容 LF 和 CRLF，保留原始技能文件字节与正文内部换行。F42/F43 的加载、草稿提升与名称校验回归通过。旧版定向 CRLF 失败、修复后技能测试 28 项及相关检查 9 条通过；三个 DreamGUI 原始 CRLF 文件经真实导入与扫描，描述和正文均可读。未更新或重启运行中的 Dev，未部署正式版。
 
 
 ## Completed tasks / 已完成任务

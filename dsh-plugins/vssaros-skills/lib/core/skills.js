@@ -73,7 +73,9 @@ export function parseFrontmatter(text) {
 	if (end < 0) {
 		return { meta: {}, body: raw };
 	}
-	const head = raw.slice(raw.indexOf('\n', 3) + 1, end);
+	// end points at the LF before the closing fence; exclude its optional CR as well.
+	const headEnd = raw[end - 1] === '\r' ? end - 1 : end;
+	const head = raw.slice(raw.indexOf('\n', 3) + 1, headEnd);
 	const after = raw.indexOf('\n', end + 1);
 	const body = after < 0 ? '' : raw.slice(after + 1);
 	const meta = {};
@@ -244,11 +246,15 @@ export function toDefinition(skill) {
  * 纯函数，便于 check-agent-skills.mjs 直接断言预算与转义。
  */
 export const SKILL_SUMMARY_MAX = 200;
+export function skillSummaryDescription(value) {
+	const description = String(value ?? '').replace(/\s+/g, ' ').trim();
+	return description.length > SKILL_SUMMARY_MAX ? `${description.slice(0, SKILL_SUMMARY_MAX - 1)}…` : description;
+}
+
 export function catalogSummaryLine(skill, { always = false } = {}) {
 	const name = String(skill?.name ?? '').trim();
 	if (!name) { return ''; }
-	let description = String(skill?.description ?? '').replace(/\s+/g, ' ').trim();
-	if (description.length > SKILL_SUMMARY_MAX) { description = `${description.slice(0, SKILL_SUMMARY_MAX - 1)}…`; }
+	const description = skillSummaryDescription(skill?.description);
 	const escaped = description.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 	return `- \`${name}\`${always ? '（常驻·每轮生效）' : ''}: ${escaped}`;
 }

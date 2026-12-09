@@ -36,16 +36,6 @@ export async function readSkillFile(file) {
 	}
 }
 
-/** 目录指纹：用子目录名集合近似（技能增删会变；技能正文改动由 `get()` 现读，不进指纹）。 */
-async function fingerprintOf(root) {
-	try {
-		const entries = await readdir(root, { withFileTypes: true });
-		return entries.filter(e => e.isDirectory()).map(e => e.name).sort().join(',');
-	} catch {
-		return 'absent';
-	}
-}
-
 /**
  * 扫描技能根：每个子目录找 `SKILL.md`。
  * 返回 `{ skills, errors, root, missing }`——**不因为单个坏文件丢掉其它可用技能**（与 dsh 对来源的
@@ -89,7 +79,8 @@ export async function scanSkills(root, signal) {
 		}
 		skills.push(parsed.skill);
 	}
-	return { skills, errors, root, fingerprint: await fingerprintOf(root) };
+	// Fingerprint the same enumeration used by this scan. Watchers and writes invalidate separately.
+	return { skills, errors, root, fingerprint: dirs.join(',') };
 }
 
 /** `SKILL.md` 所在目录名（技能 id），诊断用。 */

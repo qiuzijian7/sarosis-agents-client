@@ -21,7 +21,7 @@ import { readFileSync, readdirSync, existsSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseFrontmatter, skillFromFile, summarizeCatalog, toCandidate, toDefinition, VSAROS_SKILL_PROVIDER, catalogSummaryLine } from './core/skills.js';
+import { parseFrontmatter, skillFromFile, summarizeCatalog, toCandidate, toDefinition, VSAROS_SKILL_PROVIDER, catalogSummaryLine, skillSummaryDescription } from './core/skills.js';
 // ★ 2026-11-08（P0）：预算纯函数下沉（不 import IDE 侧退役的 skillInjectionBudget.ts）+
 //   agent 的 skills:[] 真绑定（按 options.scope 读 .agent.md，缺省全量语义不变）。
 import { SKILL_BODY_MAX, SKILL_TOTAL_MAX, SKILL_CATALOG_MAX_CHARS, planCatalogLines } from './core/skillBudget.js';
@@ -3418,7 +3418,7 @@ function renderPage({ skills, errors, missing, root, nativeSkillTool, provider, 
 			<div data-sk-pane="skills">
 				<div class="sk-create" data-sk-create>
 					<div class="sk-create-h">新建技能</div>
-					<label>技能名 <input type="text" data-sk-create-name placeholder="code-review" autocomplete="off" /></label>
+					<label>技能名 <input type="text" data-sk-create-name placeholder="code-review" maxlength="64" title="使用小写字母、数字和单个连字符" autocomplete="off" /></label>
 					<label>描述 <input type="text" data-sk-create-desc placeholder="一句话说明什么时候用它" autocomplete="off" /></label>
 					<label>指引正文 <textarea data-sk-create-body rows="3" placeholder="写清步骤、命令与注意事项"></textarea></label>
 					<div class="sk-create-actions">
@@ -3774,7 +3774,7 @@ function skillAutoloadTextOf(message) {
 }
 
 /**
- * 「技能自动加载」（`config.skillAutoload`，缺省 = 空 = **完全不介入**）。
+ * 「技能自动加载」（`config.skillAutoload`）：缺省用随包名单，显式空数组关闭全文注入。
  *
  * 做法与 dsh 官方 catalog 完全同一条路：`agent/pre-step` 往 `decision.messages` 追加一条 **user** 消息。
  * 为什么不能在 systemPrompt：见本函数上方的注释与 `vssaros-agents/lib/core/persona.js` 头注释（dsh 规范硬约束）。
@@ -3869,14 +3869,11 @@ function skillAutoloadFromOwnPatch() {
 const injectedAgents = new WeakSet();
 
 export function installSkillAutoload(ctx, config, deps = {}) {
-	const fromConfig = Array.isArray(config?.skillAutoload)
-		? config.skillAutoload.filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
-		: [];
-	// config 优先（将来 dsh 修好、或用户在 overlay 里显式配置都走这里）；空则读自己包里的 patch。
-	// ⚠ `deps.autoloadFallback` 只为可测性：smoke 里那些"空配置 ⇒ 不注入"的用例，
-	//   若走真实兜底会读到包里的 patch 而意外注入 ⇒ 必须能替换成 `() => []` ✓。
+	// An explicit empty array opts out of full-body injection, not the catalog fallback.
 	const fallback = deps.autoloadFallback ?? skillAutoloadFromOwnPatch;
-	const always = fromConfig.length > 0 ? fromConfig : fallback();
+	const always = Array.isArray(config?.skillAutoload)
+		? config.skillAutoload.filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
+		: fallback();
 	// ⚠ 2026-11-02：这里原来是 `if (always.length === 0) return;` —— 现在同一个 pre-step 监听还承载
 	//   **技能目录兜底**（`ensureSkillCatalog`），没配自动加载技能时也必须挂上 ⇒ 不再提前返回。
 	//   自动加载那一半在 `always` 为空时天然是 no-op（`todo` 为空 ⇒ 原样返回 decision）。
@@ -3995,7 +3992,11 @@ export function installSkillAutoload(ctx, config, deps = {}) {
 						? catalogSummaryLine(entry, { always: true })
 						: `- \`${entry.name}\`: ${escapeCatalogText(entry.description)}`;
 					const ordered = [...listed.filter(entry => alwaysNames.has(entry.name)), ...listed.filter(entry => !alwaysNames.has(entry.name))];
-					const budgeted = planCatalogLines(ordered.map(lineOf), SKILL_CATALOG_MAX_CHARS);
+					const rows = ordered.map(entry => ({
+						entry: alwaysNames.has(entry.name) ? { ...entry, description: skillSummaryDescription(entry.description) } : entry,
+						line: lineOf(entry),
+					}));
+					const budgeted = planCatalogLines(rows, SKILL_CATALOG_MAX_CHARS, row => row.line);
 					const activeNote = extendedHint(tierOmitted + budgeted.omitted, 0);
 					const noteLines = activeNote ? [activeNote] : [];
 					const message = createUserMessage({
@@ -4006,7 +4007,7 @@ export function installSkillAutoload(ctx, config, deps = {}) {
 								'A skill is a reusable set of task-specific instructions. The following skills are available in this session:',
 								'',
 								'<available_skills>',
-								...budgeted.kept,
+								...budgeted.kept.map(row => row.line),
 								...noteLines,
 								'</available_skills>',
 								'',
@@ -4015,7 +4016,7 @@ export function installSkillAutoload(ctx, config, deps = {}) {
 								'</system-reminder>',
 							].join('\n'),
 						}],
-						source: { kind: 'skill-catalog', form: 'catalog', entries },
+						source: { kind: 'skill-catalog', form: 'catalog', entries: budgeted.kept.map(row => row.entry) },
 					});
 					catalogPublished.add(agent);
 					const office = entries.map(e => e.name).filter(n => /^office/.test(n));
@@ -4536,19 +4537,18 @@ export function apply(ctx, config = {}) {
 			//   免得模型以为写失败了反复重试 ✗。
 			name: 'skill_manage',
 			description: [
-				`管理技能库（create / edit / patch / delete，写在 <数据根>/skills/<name>/SKILL.md ✓）。技能是你的程序性记忆——可复用的做事方式。`,
-				'create: 新建一个 SKILL.md（**已存在则失败** ✓，不覆盖）。',
+				'管理技能草稿和生效技能。',
+				'create: 新建草稿，不覆盖现有内容；promote: 将草稿提升为生效技能。',
 				'edit: 用新内容整份替换已有 SKILL.md（用来改掉过时/写错的指引）。',
 				'patch: 精确替换已有 SKILL.md 里的一段文本（小改用这个更安全；old_string 默认必须唯一，replace_all=true 才全替换）。',
 				'delete: 整个删除一个技能。',
-				`⚠ 四种 action **都会写盘** ⇒ 每次调用都需要**用户在审批里确认** ✓（被拒绝是正常的，不要反复重试 ✗）。单个技能正文上限 ${MAX_SKILL_BYTES} 字节。`,
-				'✓ 新建/编辑/删除后技能目录会**立即重建**（provider invalidate），当回合就能看到，不必重启 Host。',
+				`写操作需要审批，拒绝后不要重试。单个技能正文上限 ${MAX_SKILL_BYTES} 字节。`,
 			].join(' '),
 			parameters: {
 				type: 'object',
 				properties: {
-					action: { type: 'string', enum: SKILL_MANAGE_ACTIONS, description: 'create=新建, edit=整份重写, patch=精确替换一段, delete=删除。' },
-					name: { type: 'string', description: '技能名（小写字母/数字开头，可含 - 与 _，≤64 字符；目录名与 frontmatter 的 name 都用它）' },
+					action: { type: 'string', enum: SKILL_MANAGE_ACTIONS, description: 'create=存草稿, promote=提升草稿, edit=整份重写, patch=精确替换, delete=删除。' },
+					name: { type: 'string', description: '技能目录名（最多 64 字符）。create/promote 仅接受由单个连字符分隔的小写字母或数字组，且与 frontmatter 的 name 一致；维护已有技能时用原目录名。' },
 					content: { type: 'string', description: '完整 SKILL.md 内容（YAML frontmatter + markdown 正文；frontmatter 至少要有 name 与 description）。create / edit 必填。' },
 					old_string: { type: 'string', description: '要替换的原文（patch 必填；**逐字匹配**，含空白与换行；默认要求全文唯一）' },
 					new_string: { type: 'string', description: '替换成的文本（patch 必填；可为空 = 删掉那段）' },

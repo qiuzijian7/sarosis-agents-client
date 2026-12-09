@@ -1,6 +1,6 @@
 // @vssaros/dsh-plugins — 能力库 / 按 scope 收窄的守卫（2026-11-08，换架构）
 //
-// 跑法：node dsh-plugins/check-skill-scope.mjs
+// 跑法：node dsh-plugins/check-skill-scope.mjs [--require-runtime]
 //
 // ★ 为什么需要这个守卫：P0/P2 把 tier 过滤写在 `ensureSkillCatalog`（一个只在官方目录
 //   缺失时才跑的兜底），结果生产目录仍是 230 行，而全链守卫全绿。本守卫改为**跑真实
@@ -8,14 +8,14 @@
 //   通过官方 `validateCandidate` 同款校验 ⇒ 从源头钉住「目录为什么会小」。
 //
 // 钉住六件事 + 反向突变自检：
-//   ① 全局 filesystem 行已停用（否则 collectFresh 会把 173 个并进每个 agent）
+//   ① Web 宿主禁用两条根技能行，standard / ptc / VsSaros agent 基座启用；随包全局目录不重复挂载
 //   ② candidate 形状满足官方校验；同名 / rank 600 语义不变
 //   ③ 每个 agent 的 attach 集不同；缺省只挂 core（40），不是全量
 //   ④ 未 attach 的技能 modelInvocable:false 但 userInvocable:true（/name 仍可加载）
 //   ⑤ `get()` 仍能取到未 attach 技能的全文（分级不是删除）
 //   ⑥ legacy 模式一键回退到全量；skill_search / read_skill 能覆盖 173 个
-import { readFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync, existsSync, lstatSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,6 +38,82 @@ const library = caps.buildCapabilityLibrary(index);
 const indexSrc = read('dsh-plugins/vssaros-skills/lib/index.js');
 const patch = read('dsh-plugins/vssaros-skill-bundle/cordis.patch.yml');
 
+const skillRows = new Map([
+	['skill-filesystem', '@deepseek-ai/dsh-skill-filesystem'],
+	['tool-skill', '@deepseek-ai/dsh-tool-skill'],
+]);
+
+function skillPlaneProblems(rows, disabled) {
+	return [...skillRows].flatMap(([id, name]) => {
+		const matches = Array.isArray(rows) ? rows.filter(row => row?.id === id) : [];
+		if (matches.length !== 1) { return [`${id}: 应恰有一行，实有 ${matches.length}`]; }
+		const row = matches[0];
+		if (row.name !== name) { return [`${id}: 应加载 ${name}，实为 ${row.name ?? '缺失'}`]; }
+		// 不执行 !!js：条件表达式不能证明在所有受支持的平台恒开启或恒关闭。
+		const valid = disabled ? row.disabled === true : row.disabled === undefined || row.disabled === false;
+		return valid ? [] : [`${id}: 应${disabled ? '显式禁用' : '启用'}，disabled=${JSON.stringify(row.disabled)}`];
+	});
+}
+
+function verifySkillPlane(label, rows, disabled, mutate) {
+	const errors = skillPlaneProblems(rows, disabled);
+	ok(`① ${label} 两条技能行${disabled ? '禁用' : '启用'}`, errors.length === 0, errors.join('；'));
+	if (errors.length) { return; }
+	for (const id of skillRows.keys()) {
+		const verdict = skillPlaneProblems(mutate(id), disabled);
+		ok(`反向突变 ${label}/${id} ${disabled ? '恢复启用' : '禁用'} ⇒ 判据变红`,
+			verdict.length === 1 && verdict[0].startsWith(`${id}:`), verdict.join('；'));
+	}
+}
+
+function officialPreset(rows, id) {
+	const declarations = rows.filter(row => row.id === `preset-${id}`);
+	const [row] = declarations;
+	return declarations.length === 1 && row.name === '@deepseek-ai/dsh-agent-preset'
+		&& (row.disabled === undefined || row.disabled === false) && row.config?.id === id ? row : undefined;
+}
+
+async function checkRuntimeSkillPlanes() {
+	const { bundled } = JSON.parse(read('dsh-plugins/dsh-compat.json'));
+	if (typeof bundled !== 'string' || !/^[0-9][a-z0-9.+-]*$/i.test(bundled)) { throw new Error('compat.bundled 缺失或无效'); }
+	const bundledRoot = join(ROOT, 'dsh-runtime', bundled);
+	// 仅允许没有随附 runtime 的纯源码检查跳过；目录存在但缺件，不能用安装版掩盖。
+	const runtime = lstatSync(bundledRoot, { throwIfNoEntry: false }) ? bundledRoot
+		: process.env.DSH_RUNTIME_ROOT ? resolve(process.env.DSH_RUNTIME_ROOT) : undefined;
+	if (!runtime) {
+		const detail = `缺少 ${bundledRoot}；请准备随附 runtime，或设置同版本 DSH_RUNTIME_ROOT`;
+		if (process.argv.includes('--require-runtime')) { throw new Error(detail); }
+		console.log(`  ⚠ ① 跳过官方 Web 宿主 / standard / ptc 合成检查 — ${detail}`);
+		return;
+	}
+
+	const packages = join(runtime, 'node_modules', '@deepseek-ai');
+	const manifest = dir => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+	const actual = manifest(join(packages, 'dsh')).version;
+	if (actual !== bundled) { throw new Error(`runtime 版本 ${actual} 与 compat.bundled=${bundled} 不匹配：${runtime}`); }
+	const { bundlePatchPaths, composeEntries, loadOverlayPatches } = await import(pathToFileURL(join(packages, 'dsh-app-boot/lib/index.js')).href);
+	const layersFor = dir => bundlePatchPaths(dir, manifest(dir).dsh.bundle)
+		.map(file => loadOverlayPatches('check-skill-scope', file));
+	const webLayers = [join(packages, 'dsh-base'), join(packages, 'dsh-web-app')].flatMap(layersFor);
+	const productLayers = ['vssaros-skills', 'vssaros-skill-bundle'].flatMap(name => layersFor(join(ROOT, 'dsh-plugins', name)));
+	const webRows = composeEntries(webLayers);
+	const layers = [...webLayers, ...productLayers];
+	const compose = patch => composeEntries(patch ? [...layers, [patch]] : layers);
+	const rows = compose();
+	console.log(`  · 官方配置来源：DSH ${actual} — ${runtime}`);
+	verifySkillPlane('Web 宿主根层', webRows, true, id => composeEntries([...webLayers, [{ id, disabled: false }]]));
+	verifySkillPlane('Web 宿主根层（叠加 VsSaros 技能 bundle）', rows, true, id => compose({ id, disabled: false }));
+	for (const id of ['standard', 'ptc']) {
+		const declaration = officialPreset(rows, id);
+		const plugins = declaration?.config.plugins;
+		verifySkillPlane(`官方 ${id} preset`, plugins, false, skillId => {
+			// preset 子行由声明行的 config.plugins 整体覆盖，不是根技能行。
+			const changed = plugins.map(row => row.id === skillId ? { ...row, disabled: true } : row);
+			return officialPreset(compose({ id: declaration.id, config: { ...declaration.config, plugins: changed } }), id)?.config.plugins;
+		});
+	}
+}
+
 console.log('check-skill-scope：能力库 / 按 agent 收窄');
 
 // ── ① 根因：全局 filesystem 行必须停用 ───────────────────────────────────
@@ -48,9 +124,21 @@ console.log('check-skill-scope：能力库 / 按 agent 收窄');
 		indexSrc.includes('return createBundledProvider({')
 		&& providerMod.BUNDLED_PROVIDER_NAME === 'vssaros-bundled'
 		&& providerMod.BUNDLED_RANK === 600);
-	ok('① builder 的 tool-skill / skill-filesystem 基座行未被禁用',
-		/REQUIRED_BASE_ROW_IDS[\s\S]{0,300}skill-filesystem[\s\S]{0,80}tool-skill/.test(
-			read('dsh-plugins/vssaros-agents/lib/core/agents.js')));
+	const { toPresetDefinition } = await mod('dsh-plugins/vssaros-agents/lib/core/agents.js');
+	const representative = { id: 'shared', name: '共享档', persona: '', tools: [], skills: [], capabilities: [] };
+	const { definition } = toPresetDefinition(representative, { shared: true });
+	verifySkillPlane('VsSaros 共享 agent 实际基座', definition.plugins, false,
+		id => definition.plugins.map(row => row.id === id ? { ...row, disabled: true } : row));
+	for (const id of skillRows.keys()) {
+		const without = skillPlaneProblems(definition.plugins.filter(row => row.id !== id), false);
+		ok(`反向突变 移除 VsSaros 共享 agent 基座 ${id} ⇒ 判据变红`,
+			without.length === 1 && without[0].startsWith(`${id}:`), without.join('；'));
+	}
+	try {
+		await checkRuntimeSkillPlanes();
+	} catch (error) {
+		ok('① 官方 runtime 配置可核验', false, error.message);
+	}
 	// ★ 21 个内置 agent 的 .agent.md 在 `agentsBuiltinRoot`（Host 生成物），不在 <dataRoot>/agents/。
 	//   只读单根会让它们的 skills[]/capabilities[] 永远读不到 ⇒ 必须走 agents 侧双根服务。
 	const agentsSrc = read('dsh-plugins/vssaros-agents/lib/index.js');
@@ -195,11 +283,15 @@ console.log('check-skill-scope：能力库 / 按 agent 收窄');
 	// 且目录确实收窄到 40。这是「provider 不被 skip」的最终证据。
 	// ⚠ `agentDeclarationService` 是模块级单例，上面最后注入的是 declared:true ⇒ 先重置回去。
 	plugin.bindAgentDeclarations({ attachmentsOf: async () => ({ declared: false, capabilities: [], skills: [] }) });
+	let rootReads = 0;
 	const pReal = providerMod.createBundledProvider({
-		index, library, mode: 'attached', dataRoot: () => '/nonexistent-agents', agentIdOfPreset: agents.agentIdOfPreset,
+		index, library, mode: 'attached', agentIdOfPreset: agents.agentIdOfPreset,
+		dataRoot: () => { rootReads += 1; return '/nonexistent-agents'; },
 		attachmentsForAgent: (preset, root, lib, id) => plugin.attachmentsFromAgentService(preset, root, lib, id),
 	});
+	ok('⑧ 真跑 provider：构造时不解析 dataRoot', rootReads === 0, `calls=${rootReads}`);
 	const listReal = await pReal.list({ scope: { session: { header: { agentPreset: 'vssaros-coder' } } } });
+	ok('⑧ 真跑 provider：首次列目录才解析 dataRoot', rootReads === 1, `calls=${rootReads}`);
 	const realVisible = listReal.filter(c => c.invocation.modelInvocable).length;
 	ok('⑦ 端到端：真服务 + 真 provider ⇒ 174 candidate、40 可见（provider 未被 skip）',
 		listReal.length === 174 && realVisible === 40, `candidates=${listReal.length} visible=${realVisible}`);

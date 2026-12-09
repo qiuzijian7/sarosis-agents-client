@@ -5,12 +5,15 @@
  *   ① 首轮注入：消息里出现 <skill_content name="x">，正文来自 ctx.skills.get
  *   ② 幂等：已有 <skill_content name="x"> ⇒ 不再注入（含"模型自己用 skill 工具加载过"的情形）
  *   ③ 技能不存在 ⇒ 不注入、不抛错、只告警一次
- *   ④ 未配置（skillAutoload 空 / 缺省）⇒ 完全不注册监听（零开销）
+ *   ④ 显式空配置只停全文注入；缺省使用随包名单，目录兜底独立工作
  *   ⑤ 每次注入的 message: role=user（dsh 规范：developer 会被剔除、system 写不进）
  *
  * 跑法：node dsh-plugins/vssaros-skills/scripts/smoke-skill-autoload.mjs
  */
 import assert from 'node:assert';
+import fsPromises from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +21,10 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const mod = await import(pathToFileURL(join(HERE, '..', 'lib', 'index.js')).href);
 const { installSkillAutoload } = mod;
+const { bindFoundation } = await import('../lib/foundationRef.js');
+const { scanSkills } = await import('../lib/store.js');
+const temp = await fsPromises.mkdtemp(join(tmpdir(), 'vssaros-skill-smoke-'));
+bindFoundation({ dataRootOf: () => temp });
 
 let pass = 0;
 const ck = (name, cond, extra = '') => {
@@ -95,17 +102,21 @@ const textOf = (msg) => (Array.isArray(msg.content) ? msg.content.map(p => p.tex
 	ck('③ 只告警一次（不刷屏）', warns.filter(w => w.includes('no-such-skill')).length === 1, JSON.stringify(warns));
 }
 
-// ── ④ 未配置 ⇒ 完全不注册 ───────────────────────────────────────────────
+// ── ④ 缺省与显式关闭：目录兜底独立于正文 ─────────────────────────────────
 {
-	const a = fakeCtx();
-	// ⚠ 显式关掉「从自己 patch 兜底读」：本用例验证的是"配置空 ⇒ 完全不介入"，
-	//   走真实兜底会读到包里的 skillAutoload 而意外注入（2026-10-20 加兜底后踩到）。
-	installSkillAutoload(a, {}, { autoloadFallback: () => [] });
-	ck('④ 缺省配置 ⇒ 不注册任何监听', a._listeners.length === 0);
-
-	const b = fakeCtx();
-	installSkillAutoload(b, { skillAutoload: [] }, { autoloadFallback: () => [] });
-	ck('④ 空数组 ⇒ 不注册任何监听', b._listeners.length === 0);
+	const name = 'help-me-understand';
+	const skills = { [name]: { name, content: 'DEFAULT-BODY' } };
+	const base = { createUserMessage: fakeCreate, appendLog: async () => {} };
+	const a = fakeCtx({ skills });
+	installSkillAutoload(a, {}, base);
+	ck('④ 缺省配置仍用随包名单', (await step(a)).messages.some(m => textOf(m).includes('DEFAULT-BODY')));
+	const b = fakeCtx({ skills });
+	let fallbackCalls = 0;
+	b.skills.snapshot = async () => ({ complete: true, skills: [{ name, description: '可以发现', invocation: { modelInvocable: true } }] });
+	installSkillAutoload(b, { skillAutoload: [] }, { ...base, skills: b.skills, autoloadFallback: () => { fallbackCalls++; return [name]; } });
+	const { messages } = await step(b);
+	ck('④ 显式 [] 不回退且不注入正文', fallbackCalls === 0 && !messages.some(m => textOf(m).includes('DEFAULT-BODY')));
+	ck('④ 显式 [] 仍允许发布目录兜底', messages.some(m => m.source?.kind === 'skill-catalog'));
 }
 
 // ── ⑤ reject 决策不被覆盖 ───────────────────────────────────────────────
@@ -131,6 +142,58 @@ const textOf = (msg) => (Array.isArray(msg.content) ? msg.content.map(p => p.tex
 	ck('⑥ 第一次 pre-step ⇒ 注入（+1 条消息）', countOf(first) === 1);
 	ck('⑥ 同一 agent 第二次 ⇒ 不再注入', countOf(second) === 0);
 	ck('⑥ 同一 agent 第三次 ⇒ 仍不注入', countOf(third) === 0);
+}
+
+// 真实目录扫描和真实 pre-step；只替换消息工厂、注册表输入和日志输出。
+{
+	const root = join(temp, 'skills');
+	const always = 'zz-fixture';
+	const long = 'x'.repeat(497) + '<&>';
+	try {
+		await fsPromises.mkdir(join(root, always), { recursive: true });
+		await fsPromises.writeFile(join(root, always, 'SKILL.md'), `---
+name: ${always}
+description: demo
+activation: always
+---
+body
+`);
+		const names = Array.from({ length: 43 }, (_, i) => `fixture-${String(i).padStart(2, '0')}`);
+		const skills = [...names.slice(0, 10), always, ...names.slice(10)].map(name => ({ name, description: long, invocation: { modelInvocable: true } }));
+		const ctx = fakeCtx();
+		let snapshots = 0;
+		installSkillAutoload(ctx, { skillAutoload: [], skillsRoot: root }, {
+			createUserMessage: fakeCreate, appendLog: async () => {}, autoloadFallback: () => [],
+			skills: { snapshot: async () => { snapshots++; return { complete: true, skills }; } },
+		});
+		const existing = { source: { kind: 'skill-catalog' }, content: 'official' };
+		const withOfficial = await step(ctx, { messages: [existing] });
+		ck('⑦ 官方目录已存在时不读兜底快照', snapshots === 0 && withOfficial.messages.length === 1 && withOfficial.messages[0] === existing);
+		const { messages: [catalog] } = await step(ctx);
+		const rows = textOf(catalog).split('\n').filter(line => line.startsWith('- `'));
+		const publishedNames = rows.map(line => line.split('`')[1]);
+		ck('⑦ 条数/字符预算生效，常驻摘要排在首位', publishedNames.length < 40 && publishedNames[0] === always);
+		ck('⑦ 兜底结构化记录与实际顺序及名称一致', JSON.stringify(catalog?.source?.entries?.map(e => e.name)) === JSON.stringify(publishedNames));
+		ck('⑦ 结构化摘要保留实际截断，不存展示转义', catalog?.source?.entries?.[0]?.description === 'x'.repeat(199) + '…'
+			&& catalog.source.entries[1]?.description === long && rows[1]?.endsWith('&lt;&amp;&gt;'));
+
+		const original = fsPromises.readdir;
+		let rootReads = 0;
+		try {
+			fsPromises.readdir = async (path, ...args) => {
+				if (path === root) { rootReads++; }
+				return original(path, ...args);
+			};
+			syncBuiltinESMExports();
+			const scan = await scanSkills(root);
+			ck('⑧ 同一根只枚举一次，指纹与结果同源', rootReads === 1 && scan.fingerprint === 'zz-fixture' && scan.skills[0]?.name === 'zz-fixture');
+		} finally {
+			fsPromises.readdir = original;
+			syncBuiltinESMExports();
+		}
+	} finally {
+		await fsPromises.rm(temp, { recursive: true, force: true });
+	}
 }
 
 console.log(`\n${process.exitCode ? '✗ 有失败' : `✓ 全部通过（${pass} 项）`}`);

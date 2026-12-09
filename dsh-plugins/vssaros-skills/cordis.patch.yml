@@ -21,7 +21,7 @@
         #     · agent 的 skills:[] 现在**真生效**（skills provider 按 options.scope 收窄可见子集），
         #       归属别的 bot 的技能也不会串进当前 agent 的清单。
         #   ⚠ 这份名单是**唯一的全文特例**，只在「不读正文就会做错」时才加；每加一条就常驻一轮上下文
-        #     （help-me-understand ≈ 3.6 KB ≈ 900 tokens/轮）。**置空数组 = 完全不介入**（零开销 ✓）。
+        #     显式 skillAutoload: [] 只关闭全文自动加载，仍保留目录兜底；缺省继续用随包名单。
         #   ⚠ 旧注释「skills: 字段在 dsh 侧不生效」已在 2026-11-08 作废，见
         #     lib/core/agentSkills.js 与 doc/skill-authoring-standard.md §9。
         skillAutoload:

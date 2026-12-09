@@ -31,7 +31,7 @@
 
 | 字段 | 级别 | 说明 |
 |---|---|---|
-| `name` | 必需 | kebab-case（`^[a-z0-9]+(-[a-z0-9]+)*$`）；与目录名一致最省事 |
+| `name` | 必需 | kebab-case（`^[a-z0-9]+(-[a-z0-9]+)*$`）；VsSaros 技能库新建和提升要求与目录名一致，最多 64 字符。旧目录仍可按原名编辑、打补丁和删除 |
 | `description` | **必需** | dsh 用它做路由；**缺了会被直接跳过**（不是"显示为空"，是整个技能不存在） |
 | `whenToUse` | 建议 | 一句"什么时候该想到我"；比 description 更口语 |
 | `activation` | 建议 | `manual`（默认）/ `auto` / `always`，语义见 §4 |
@@ -68,6 +68,8 @@ skill_context({ include: ['always','auto'] })  // 连 auto 一起
 
 用法约定：**接任务时先调一次**，把返回内容当作本回合必须遵守的约束。
 ⚠ 不要在任何文档/文案里把这条说成"自动注入"——它不是。
+
+`vssaros-skills` 的 `skillAutoload` 是独立的显式名单，不由 `activation` 推导。缺省仍使用随包名单；显式设为 `[]` 只停全文自动加载，不停官方目录或目录兜底。
 
 ## 5. 宿主统一追加的执行纪律
 
@@ -219,8 +221,8 @@ skills: [act-on-feedback]        # 显式点名，绕过 tier，永远可见
 内置包：`core`（40 条）、`all`（174 条）、`office`、`engineering`。
 未知包名 / 幽灵技能名会在 Host 日志里报 `[capabilities]` 警告，并由守卫判红。
 
-**验收判据（换掉错误的那个）**：`catalog-fallback` 是**兜底日志**，官方目录正常时本就
-不该出现，不能用来验收。用 `scripts/verify-catalog-runtime.mjs` 多帧解压
+**验收判据**：`catalog-fallback` 是兜底日志，官方目录正常时本就不该出现，不能用来验收正常链路。兜底目录的 `source.entries` 与实际展示条目同序，只包含预算内的条目；省略提示不是技能条目。
+正常链路可用 `scripts/verify-catalog-runtime.mjs` 多帧解压
 `session.v4.jsonl.zstd`，断言：最后一个 `<available_skills>` 块 ≤ 40 行、不含未 attach
 的 extended 技能名、不同 agent 的目录内容确实不同。离线等价判据在
 `dsh-plugins/check-skill-scope.mjs`：真跑 `provider.list({scope})` 并按官方
