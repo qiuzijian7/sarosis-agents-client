@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F52,Q6 -->
+<!-- deep-ptc:project-cards v1 next=R20,F53,Q6 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=52 updated=2026-12-09T09:58:14.964Z -->
+<!-- card id=features kind=features rev=53 updated=2026-12-09T11:35:03.430Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -97,6 +97,7 @@
 - **F49** F49 按产品口径「mcp.json 注册即算已安装」：installedState 以 mcp.json.servers 为 MCP 存在判据，config.json 只取版本（包内→entry→台账→?），resolveInstalledVersions 与 installed 页面都补进「注册但未记台账」的服务器；未注册/目录残留仍不列出。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client、installer 41/0、mcp-install 25/0、dispatch 101/0、row-switch 4/0（新增注册判据用例）、ui-state 13/0；dev 页面 installed 返回 4 个已注册 MCP，knot-mcp-gongfeng-mcp-5 渲染为「已注册 v1.0.0」带开关。未提交/未发布。
 - **F50** F50 商城「已安装」插件分类按产品口径显示 dsh 随包自带插件与已安装第三方插件：installed 以 options.bundles（listBundles）中 installed:true 为补集真源，带 builtin/removable 标记透传到形状层；随包内置/不可移除 bundle 的卸载按钮禁用、详情按钮显示「随包内置插件」。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client（新增 pluginBundles 守卫）、installer 41/0、mcp-install 25/0、dispatch 101/0、row-switch 4/0、ui-state 13/0；dev 插件分类 49 行（41 内置 + 8 第三方/台账），含 @vssaros/dsh-foundation 与 dsh-better-sidebar。未提交/未发布。
 - **F51** F51 商城「已安装」本机未发布技能详情补删除按钮：client.ui.js 的 actions 对 isLocal 加「删除…」，确认抽屉切为「删除到回收站」并在确认时调用 onDeleteLocal；client.js 的 onDeleteLocal 走既有 run(trash)，把本机目录移到 .trash-<时间戳> 并清台账（可恢复），商城卸载路径不变。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client（新增删除接线守卫）、installer 41/0、mcp-install 25/0、dispatch 101/0、row-switch 5/0、ui-state 13/0；dev 点开 dream-gui-create 本地技能详情出现「删除…」与「删除到回收站」确认抽屉，未实际删除用户数据。未提交/未发布。
+- **F52** 修复 Windows EXE Build #390 技能菜单门禁：首次安装技能的测试夹具先取消计时器、关闭并等待目录监听结束，再异步限次删除临时树；永久错误仍令门禁失败。原顺序确定性反例和修复后探针验证通过，同版 Node/Windows 真实监听连续三十轮零失败。保留 F45 的首次导入刷新和现有斜杠菜单行为；不改生产代码和门禁阈值，未推送或重跑蓝盾整包。
 
 
 ## Completed tasks / 已完成任务

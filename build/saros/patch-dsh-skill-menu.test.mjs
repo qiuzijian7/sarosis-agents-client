@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, watch } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -13,9 +15,21 @@ const installed = new URL(`../../dsh-runtime/${version}/node_modules/@deepseek-a
 const require = createRequire(new URL('dsh/package.json', installed));
 const files = { 'dsh-api-remotes': 'lib/index.js', 'dsh-client-ui-skill': 'lib/client.js', 'dsh-client-ui-input-trigger': 'lib/client.js' };
 
-function fixture(t) {
+function temporaryDirectory(t, dispose) {
 	const root = mkdtempSync(join(tmpdir(), 'vssaros-skill-menu-'));
-	t.after(() => rmSync(root, { recursive: true, force: true }));
+	// One hook owns the order; a failed deletion must not prevent resource disposal.
+	t.after(async () => {
+		try {
+			await dispose?.();
+		} finally {
+			await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+	return root;
+}
+
+function fixture(t) {
+	const root = temporaryDirectory(t);
 	const path = (name, file) => join(root, 'node_modules', '@deepseek-ai', name, file);
 	for (const [name, entry] of Object.entries(files)) {
 		for (const file of ['package.json', entry]) {
@@ -37,6 +51,17 @@ function loadClient(source) {
 	runInNewContext(source, { window, AbortController, console });
 	return client;
 }
+
+test('temporary directory stays available until asynchronous resource disposal finishes', async t => {
+	let root;
+	await t.test('owns a temporary directory', child => {
+		root = temporaryDirectory(child, async () => {
+			await setImmediate();
+			assert.equal(existsSync(root), true, 'fixture removed before its resources were released');
+		});
+	});
+	assert.equal(existsSync(root), false, 'test completion must include directory removal');
+});
 
 test('catalog change refreshes the already-mounted slash source without reloading', { timeout: 4000 }, async t => {
 	const f = fixture(t);
@@ -135,9 +160,19 @@ test('the active menu refreshes even if Lexical re-tracks the same draft', async
 });
 
 test('the first installed skill invalidates a snapshot taken before the directory exists', { timeout: 3000 }, async t => {
-	const f = fixture(t);
-	const root = join(f.root, 'skills');
 	const state = {};
+	let keepAlive;
+	const parent = temporaryDirectory(t, async () => {
+		clearTimeout(keepAlive);
+		clearTimeout(state.skillWatchTimer);
+		const watcher = state.skillWatcher;
+		if (watcher) {
+			const closed = once(watcher, 'close');
+			watcher.close();
+			await closed;
+		}
+	});
+	const root = join(parent, 'skills');
 	const source = readFileSync(new URL('../../dsh-plugins/vssaros-skills/lib/index.js', import.meta.url), 'utf8');
 	const start = source.indexOf('function ensureSkillWatcher()');
 	const end = source.indexOf('\n\t// 技能来源', start);
@@ -147,9 +182,7 @@ test('the first installed skill invalidates a snapshot taken before the director
 	state.providerControl = { invalidate: changed };
 	const ensure = runInNewContext(`${source.slice(start, end)}\nensureSkillWatcher`, { state, config: {}, skillsRootOf: () => root, existsSync, watch, dirname, basename, join, setTimeout, clearTimeout });
 	// Keep the native watcher unref'ed while this test awaits its notification.
-	const keepAlive = setTimeout(() => {}, 3000);
-	t.after(() => clearTimeout(keepAlive));
-	t.after(() => { clearTimeout(state.skillWatchTimer); state.skillWatcher?.close(); });
+	keepAlive = setTimeout(() => {}, 3000);
 	ensure();
 	assert.equal(existsSync(root), false, 'catalog reads must not create the skills directory');
 	mkdirSync(join(root, 'first-skill'), { recursive: true });
