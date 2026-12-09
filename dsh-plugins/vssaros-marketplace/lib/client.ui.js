@@ -187,8 +187,12 @@
 			if (p.isLocal) { buttons.push(btn('发布前检查', function () { props.onPublishLocal(p); }, { key: 'publish', className: 'vs-mp-btn primary', disabled: op.pending })); }
 			else if (p.upgradable) { buttons.push(btn('升级前检查', function () { props.onUpgrade(p); }, { key: 'upgrade', className: 'vs-mp-btn primary', disabled: op.pending })); }
 			else if (p.kind === 'mcp') { buttons.push(btn('MCP 配置', props.onMcpConfig, { key: 'config', className: 'vs-mp-btn primary', disabled: op.pending })); }
+			else if (p.builtin === true) { buttons.push(btn('随包内置插件', function () {}, { key: 'builtin', className: 'vs-mp-btn primary', disabled: true })); }
 			else { buttons.push(btn('查看商品详情', function () { props.onDetail(p.slug, p.kind); }, { key: 'detail', className: 'vs-mp-btn primary', disabled: op.pending })); }
-			if (!p.isLocal) { buttons.push(btn('卸载…', function () { confirming[1](p); }, { key: 'uninstall', className: 'vs-mp-btn danger', disabled: op.pending })); }
+			// ★ 2026-12-09：本地未发布技能允许删除到回收站（可恢复）；其余沿用卸载确认。
+			if (p.isLocal) { buttons.push(btn('删除…', function () { confirming[1](p); }, { key: 'delete-local', className: 'vs-mp-btn danger', disabled: op.pending })); }
+			// ★ 2026-12-09：随包内置 / 不可移除的 bundle 禁用卸载（后端也会拒绝）。
+			if (!p.isLocal) { buttons.push(btn('卸载…', function () { confirming[1](p); }, { key: 'uninstall', className: 'vs-mp-btn danger', disabled: op.pending || p.builtin === true || p.removable === false })); }
 			return h('footer', { className: 'vs-mp-inspector-actions' }, h('div', { className: 'vs-mp-tools', 'aria-busy': Boolean(op.pending) }, buttons), op.pending ? h('p', { role: 'status' }, '资源操作进行中…') : null,
 				op.error ? h('p', { role: 'alert', className: 'vs-mp-error' }, op.error) : null, h('small', null, '保留预检与确认；安装不代表全部能力已就绪。'));
 		}
@@ -211,8 +215,8 @@
 					h('div', { className: 'vs-mp-inspector-title' }, h('div', { className: 'vs-mp-inspector-title-row' }, props.PkgIcon ? h(props.PkgIcon, { pkg: enriched(item), large: true }) : null, h('h2', null, enriched(item).name || item.slug)), h('p', { className: 'vs-mp-inspector-id' }, key), badge(item)),
 					h('nav', { className: 'vs-mp-inspector-tabs', 'aria-label': '资源详情页签' }, [['overview', '概要'], ['version', '版本'], ['config', '配置']].map(function (entry) { return btn(entry[1], function () { panels[1](entry[0]); }, { key: entry[0], 'aria-pressed': panel === entry[0], 'data-installed-panel': entry[0] }); })), detailBody(item), actions(item))
 					: h('aside', { className: 'vs-mp-inventory-inspector vs-mp-inventory-unselected' }, h('h3', null, '选择一项资源'), h('p', null, '这里展示详情、版本和配置。'))),
-			confirm ? h(Drawer, { title: '卸载资源', onClose: function () { confirming[1](null); } }, h('p', null, '确认卸载 ' + (confirm.name || confirm.slug) + '？将按本机安装记录清理资源，失败时保留清单。'),
-				btn('保留资源', function () { confirming[1](null); }), btn('确认卸载', function () { var target = sources.find(function (p) { return resourceKey(p) === resourceKey(confirm); }); confirming[1](null); if (target && !target.isLocal) { void props.onUninstall(target); } }, { disabled: Boolean(props.operations && props.operations.get(resourceKey(confirm)).pending), className: 'vs-mp-btn danger' })) : null);
+			confirm ? h(Drawer, { title: confirm.isLocal ? '删除到回收站' : '卸载资源', onClose: function () { confirming[1](null); } }, h('p', null, confirm.isLocal ? '确认删除 ' + (confirm.name || confirm.slug) + '？将把本机目录移到回收站（可恢复），不改动商城内容。' : '确认卸载 ' + (confirm.name || confirm.slug) + '？将按本机安装记录清理资源，失败时保留清单。'),
+				btn('保留资源', function () { confirming[1](null); }), btn(confirm.isLocal ? '确认删除' : '确认卸载', function () { var target = sources.find(function (p) { return resourceKey(p) === resourceKey(confirm); }); confirming[1](null); if (target && target.isLocal) { void props.onDeleteLocal(target); } else if (target) { void props.onUninstall(target); } }, { disabled: Boolean(props.operations && props.operations.get(resourceKey(confirm)).pending), className: 'vs-mp-btn danger' })) : null);
 	}
 	window.MarketplaceUI = { Drawer: Drawer, Discovery: Discovery, Favorites: Favorites, InstalledManager: InstalledManager, Icon: Icon, installedStatus: installedStatus };
 })();

@@ -66,7 +66,7 @@ test('已安装列表、详情页签、筛选和操作使用同一稳定身份�
 test('升级只进入既有预览回调，卸载确认前不写入，本机条目不可强制卸载', () => {
 	const calls = [];
 	const p = { ...managerFixtures[0] }, items = [p];
-	const h = managerHarness({ items, onUpgrade: target => calls.push(['preview', target.slug]), onUninstall: target => calls.push(['uninstall', target.slug]), operations: { get: () => ({ pending: false }) } });
+	const h = managerHarness({ items, onUpgrade: target => calls.push(['preview', target.slug]), onUninstall: target => calls.push(['uninstall', target.slug]), onDeleteLocal: target => calls.push(['delete', target.slug]), operations: { get: () => ({ pending: false }) } });
 	let tree = h.render();
 	h.nodes(tree).find(x => x.type === 'button' && h.text(x) === '升级前检查').props.onClick();
 	assert.deepEqual(calls, [['preview', p.slug]]);
@@ -74,8 +74,9 @@ test('升级只进入既有预览回调，卸载确认前不写入，本机条�
 	assert.equal(calls.length, 1);
 	const modal = h.nodes(tree).find(x => x.type === h.ui.Drawer); assert.ok(modal);
 	p.isLocal = true;
+	// ★ 2026-12-09：本地未发布条目删除走回收站（trash），不再调用商城卸载。
 	h.nodes(modal).find(x => x.type === 'button' && h.text(x) === '确认卸载').props.onClick();
-	assert.equal(calls.length, 1);
+	assert.deepEqual(calls, [['preview', p.slug], ['delete', p.slug]]);
 });
 
 test('发现页没有已安装折叠或剔除命中，独立安装状态同步仍在', async () => {

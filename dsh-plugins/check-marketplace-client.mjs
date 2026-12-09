@@ -1077,6 +1077,9 @@ for (const file of [clientFile, indexFile]) {
 	if (/const scanned = await listPublishables\(state\.dataRoot\)/.test(host)
 		&& /isLocal: true, localId: it\.localId/.test(host)
 		&& /const allItems = \[[\s\S]{0,240}\.\.\.locals\.map/.test(host)
+		&& /Object\.keys\(mcpJson\.servers \|\| \{\}\)/.test(host)
+		&& /\.\.\.registeredMcps\.map/.test(host)
+		&& /b\.installed === true/.test(host) && /\.\.\.pluginBundles\.map/.test(host)
 		&& /total: items\.length/.test(host)) {
 		ok('lib/index.js：installed 用磁盘扫描与台账做差集，本地新建条目并入已安装页（并按分类过滤）');
 	} else { fail('lib/index.js：installed 仍是纯台账 ⇒ 本地新建资源不出现在已安装页'); }
@@ -1099,7 +1102,15 @@ for (const file of [clientFile, indexFile]) {
 		&& /onForcePublish/.test(ui) && /确认公开并发布/.test(ui)) {
 		ok('lib/client.js：隐私体检被拦后有「确认公开并发布」出口，放行标志真传给 Host');
 	} else { fail('lib/client.js：隐私拦截仍无出口（用户被卡死）'); }
-	if (/MarketplaceUI\.InstalledManager/.test(ui) && fs.readFileSync(path.join(pluginDir, 'lib', 'client.ui.js'), 'utf8').includes('if (!p.isLocal) { buttons.push')) {
+	const managerSrc = fs.readFileSync(path.join(pluginDir, 'lib', 'client.ui.js'), 'utf8');
+	if (/onPublishLocal: function \(it\)/.test(ui) && managerSrc.includes('props.onPublishLocal(p)')) {
+		ok('lib/client.js：折叠组行的发布按钮已接到 openPublish（不是死按钮）');
+	} else { fail('lib/client.js：折叠组本地发布回调没接上'); }
+	if (managerSrc.includes("btn('删除…'") && managerSrc.includes('props.onDeleteLocal(target)') && /confirm\.isLocal \? '确认删除'/.test(managerSrc)
+		&& /onDeleteLocal: onDeleteLocal/.test(ui) && /run\('trash',/.test(ui)) {
+		ok('本地未发布技能详情有「删除」按钮且确认走 trash 回收站通道');
+	} else { fail('本地未发布技能详情缺少删除按钮或删除未接 trash'); }
+	if (/MarketplaceUI\.InstalledManager/.test(ui) && managerSrc.includes('if (!p.isLocal) { buttons.push')) {
 		ok('lib/client.js：本地条目不显示必然失败的「卸载」按钮');
 	} else { fail('lib/client.js：本地条目仍会给出卸载按钮 ⇒ 点了报错'); }
 

@@ -104,6 +104,10 @@ for (const kind of ['knowledge']) {
 		...LOCAL_READ_OPS, ...LOCAL_WRITE_OPS, ...LOCAL_HTTP_OPS, ...LOCAL_PUBLISH_OPS, 'publish',
 	].filter(op => !ALL_OPS.includes(op));
 	check('④ 所有本地 op 都在 ALL_OPS 里（对外声明不漏）', localOnly.length === 0, localOnly.join(', '));
+	// ★ 2026-12-09：启停开关缺 kind / pluginManager 缺席 ⇒ 都不许落到 IDE 的 marketplace 能力。
+	for (const [op, params] of [['setMcpEnabled', { slug: 'map-mcp', enabled: false }], ['setSkillEnabled', { slug: 'map', enabled: false }], ['setPluginEnabled', { name: 'map', enabled: false }], ['pluginState', {}]]) {
+		check(`④ ${op} 不落 IDE 兜底`, resolveOp(op, params) !== 'ide', resolveOp(op, params));
+	}
 }
 
 // ── ⑤ 防漂移：index.js 不许再手写 op 清单 ────────────────────────

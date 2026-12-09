@@ -289,7 +289,7 @@
 	async function action(op, params, options) {
 		if (['list', 'detail', 'installed', 'mcpConfig', 'preferencesRead', 'reviewList'].indexOf(op) >= 0) { return readClient.read(op, params, options); }
 		readClient.invalidate();
-		if (['install', 'upgrade', 'uninstall', 'setPluginEnabled'].indexOf(op) >= 0) {
+		if (['install', 'upgrade', 'uninstall', 'trash', 'setPluginEnabled'].indexOf(op) >= 0) {
 			try { return await window.MarketplaceState.runOperation(op, params); }
 			finally { readClient.invalidate(); }
 		}
@@ -1701,6 +1701,7 @@
 		var onUpgrade = function (pkg) { void openPreview(pkg, true); };
 
 		var onUninstall = function (pkg) { return run('uninstall', { kind: pkg.kind, slug: pkg.slug }, '已卸载'); };
+		var onDeleteLocal = function (pkg) { return run('trash', { kind: pkg.kind, slug: pkg.slug }, '已删除到回收站（可恢复）'); };
 		var onReview = function (pkg, status) {
 			void run('reviewStatus', { slug: pkg.slug, status: status }, status === 'active' ? '已通过审核' : '已拒绝并下架');
 		};
@@ -1810,7 +1811,7 @@
 				saving: savingPreferences, status: preferenceStatus }) : tab === 'installed'
 				? h(window.MarketplaceUI.InstalledManager, { items: shownItems, metadata: catalogMetadata.current, busy: installedBusy,
 					servers: mcpServerMap, serversKnown: Boolean(mcpState), operations: operations, PkgIcon: PkgIcon, PkgCover: PkgCover,
-					loadMetadata: loadInstalledMetadata, loadFiles: loadPackageFiles, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall,
+					loadMetadata: loadInstalledMetadata, loadFiles: loadPackageFiles, onDetail: openDetail, onUpgrade: onUpgrade, onUninstall: onUninstall, onDeleteLocal: onDeleteLocal,
 					onMcpConfig: openMcpConfig, onToggleMcp: toggleMcpEnabled, onToggleResource: toggleResourceEnabled, onRefresh: refreshInstalled, onCheckUpdates: function () { void refreshInstalled(true); },
 					onPublishLocal: function (it) { void openPublish({ kind: it.kind, localId: it.localId || it.slug, name: textOf(it.name) }); } })
 				: h(React.Fragment, null, discovery ? h('div', { className: 'vs-mp-section-head' }, h('h2', null, '浏览全部资源')) : null,

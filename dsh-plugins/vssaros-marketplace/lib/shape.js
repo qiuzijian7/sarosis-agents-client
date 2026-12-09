@@ -182,5 +182,9 @@ export function toInstalledItem(entry, latest = '') {
 		...(entry.disabled !== undefined ? { disabled: entry.disabled === true } : {}),
 		...(entry.enabled !== undefined ? { enabled: entry.enabled === true } : {}),
 		...(entry.selfLocked !== undefined ? { selfLocked: entry.selfLocked === true } : {}),
+		// ★ 2026-12-09：listBundles 补进来的自带/第三方插件行带这两个标记，
+		//   前端据此决定「能不能卸载 / 是不是随包内置」。
+		...(entry.builtin !== undefined ? { builtin: entry.builtin === true } : {}),
+		...(entry.removable !== undefined ? { removable: entry.removable === true } : {}),
 	};
 }

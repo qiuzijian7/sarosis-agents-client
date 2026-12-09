@@ -58,7 +58,7 @@ import { preflightPublish } from './publishPreflight.js';
 import { marketToolDefinitions } from './agentTools.js';
 // ★ 2026-10-26：商城专用 agent（写 .agent.md，让新建会话默认选中）
 import { ensureMarketAgent, MARKET_PRESET } from './marketAgent.js';
-import { ALL_OPS, LOCAL_WRITE_KINDS, LOCAL_PLUGIN_KINDS, WRITE_OPS, isKnownOp, resolveOp, toChangeReceipt } from './dispatch.js';
+import { ALL_OPS, LOCAL_WRITE_KINDS, LOCAL_PLUGIN_KINDS, PLUGIN_STATE_OPS, WRITE_OPS, isKnownOp, resolveOp, toChangeReceipt } from './dispatch.js';
 // ★ 服务端 pkg → 前端形状的**唯一映射**（list/detail/reviewList/installed 共用）
 import { toInstalledItem, toPackageDetail, toPackageSummary } from './shape.js';
 // ★ 2026-10-29：台账只增不减 ⇒ "算不算已安装"必须以**磁盘落地物**为准（见该文件头注释）
@@ -633,13 +633,34 @@ export async function apply(ctx, config) {
 				console.warn(`[marketplace] installed: 升级检查失败（不影响列表）：${String(e?.message ?? e)}`);
 			}
 		}
+		// ★ 2026-12-09 产品口径：mcp.json 注册即算已安装 ⇒ 台账/本地扫描缺项时补齐注册项。
+		const mcpJson = await readMcpJson(state.dataRoot).catch(() => ({ servers: {} }));
+		const listed = new Set([...alive, ...locals].map(e => installedKey(e.kind, e.storeId)));
+		const registeredMcps = Object.keys(mcpJson.servers || {})
+			.filter(id => !listed.has(installedKey('mcp', id)))
+			.map(id => ({ kind: 'mcp', storeId: id, version: '', installedAt: '' }));
+		// ★ 2026-12-09 产品口径：已安装插件 = dsh 随包自带的 bundle + 已装的第三方 bundle。
+		//   pluginState/listBundles() 是唯一真源；台账里从商城装的那条已在 alive 中，这里补差集。
+		const bundles = Array.isArray(options.bundles) ? options.bundles : [];
+		const builtinBundle = /^@(vssaros|deepseek-ai)\//;
+		const pluginBundles = bundles
+			.filter(b => b && b.installed === true && String(b.name || '')
+				&& !listed.has(installedKey('plugin', String(b.name)))
+				&& !listed.has(installedKey('workbench', String(b.name))))
+			.map(b => ({
+				kind: 'plugin', storeId: String(b.name), packageName: String(b.name),
+				version: String(b.version || ''), installedAt: '',
+				description: String(b.description || ''),
+				builtin: builtinBundle.test(String(b.name)) || b.official === true,
+				removable: b.removable === true,
+			}));
 		const allItems = [
 			...alive.map(e => toInstalledItem(e, updatable.get(installedKey(e.kind, e.storeId)) ?? '')),
 			...locals.map(e => toInstalledItem(e, '')),
+			...registeredMcps.map(e => toInstalledItem(e, '')),
+			...pluginBundles.map(e => toInstalledItem(e, '')),
 		];
 		// ★ 2026-12-09：三类 item 的开关都用**真实状态**，不虚构运行/连接成功。
-		const mcpJson = await readMcpJson(state.dataRoot).catch(() => ({ servers: {} }));
-		const bundles = Array.isArray(options.bundles) ? options.bundles : [];
 		const enabledNames = new Set(bundles.filter(b => b && b.enabled === true).map(b => String(b.name || '')));
 		const bySlug = new Map([...alive, ...locals].map(e => [installedKey(e.kind, e.storeId), e]));
 		const stateful = await Promise.all(allItems.map(async base => {
@@ -1225,6 +1246,11 @@ export async function apply(ctx, config) {
 			try {
 				const local = await runLocalPlugin(op, params);
 				if (local) { return local; }
+				// ★ 2026-12-09：开关类动作 IDE 侧没有实现（marketplace 能力只认装升卸）。
+				//   pluginManager 缺席时如实报错，不再退回 IDE 吃 20s「renderer 没有回执」超时。
+				if (PLUGIN_STATE_OPS.has(op)) {
+					return { ok: false, error: '插件管理服务未就绪，无法启停插件；请重启 Host 后重试' };
+				}
 				return await callIde(op, params);
 			} finally { installedSnapshot = undefined; }
 		}

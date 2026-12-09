@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
-import { DISABLED_SKILL_FILE, isSkillDisabled, setSkillEnabled, resolveEntryVersion } from '../lib/installedState.js';
+import { DISABLED_SKILL_FILE, isSkillDisabled, setSkillEnabled, resolveEntryVersion, resolveInstalledVersions } from '../lib/installedState.js';
+import { upsertInstalled } from '../lib/installedLedger.js';
 import { toInstalledItem } from '../lib/shape.js';
 
 const uiSource = readFileSync(new URL('../lib/client.ui.js', import.meta.url), 'utf8');
@@ -39,10 +40,35 @@ test('技能开关真改 SKILL.md 入口，停用后仍算已安装且正文不�
 	assert.equal(await isSkillDisabled(root, 'demo'), false);
 });
 
+test('MCP 以 mcp.json 注册为已安装判据，注册但无台账/无目录也列出', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'mp-mcp-registered-'));
+	await writeFile(join(root, 'mcp.json'), JSON.stringify({ servers: { 'registered-only': { type: 'http', url: 'https://example.test/mcp' } } }), 'utf8');
+	await upsertInstalled(root, { kind: 'mcp', storeId: 'ghost-mcp', version: '1.0.0' });
+	const map = await resolveInstalledVersions(root);
+	assert.equal(map.get('mcp:registered-only'), '?');
+	assert.equal(map.has('mcp:ghost-mcp'), false);
+});
+
 test('前端清单项保留 Host 给出的三类真实启停状态', () => {
 	assert.equal(toInstalledItem({ kind: 'skill', storeId: 's', version: '1', disabled: true }).disabled, true);
 	assert.equal(toInstalledItem({ kind: 'plugin', storeId: 'p', version: '1', enabled: false, selfLocked: true }).enabled, false);
 	assert.equal(toInstalledItem({ kind: 'plugin', storeId: 'p', version: '1', enabled: false, selfLocked: true }).selfLocked, true);
+});
+
+test('本机未发布技能详情有删除按钮，确认后走 onDeleteLocal 而非商城卸载', () => {
+	const calls = [];
+	const fixtures = [{ kind: 'skill', slug: 'local-skill', name: '本地技能', version: '1', isLocal: true, localId: 'local-skill' }];
+	const h = managerHarness({ items: fixtures, servers: {}, operations: { get: () => ({}) },
+		onPublishLocal: () => {}, onDeleteLocal: p => calls.push(['delete', p.slug]), onUninstall: p => calls.push(['uninstall', p.slug]) });
+	const tree = h.render();
+	const all = h.nodes(tree);
+	const del = all.find(x => x.props && x.props.key === 'delete-local');
+	assert.ok(del);
+	del.props.onClick({ preventDefault: () => {}, stopPropagation: () => {} });
+	const confirmBtn = h.nodes(h.render()).find(x => x.type === 'button' && x.children && x.children.includes('确认删除'));
+	assert.ok(confirmBtn);
+	confirmBtn.props.onClick();
+	assert.deepEqual(calls, [['delete', 'local-skill']]);
 });
 
 test('已安装的三类 item 行都有独立开关，点开关不进入详情选择', () => {

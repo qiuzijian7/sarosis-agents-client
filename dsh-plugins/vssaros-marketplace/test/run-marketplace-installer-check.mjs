@@ -254,11 +254,13 @@ check('① 支持 skill / agent / mcp / knowledge 四类；未知 kind 仍明说
 	// ② 落地物不在（幽灵条目）
 	// ③ 老技能手写的 SKILL.md 没有 `version:` 字段 ⇒ 仍算已装，版本回退台账
 	write('skills/no-ver/SKILL.md', '---\nname: no-ver\ndescription: 老技能\n---\n\nx\n');
-	// ④ agent 要有 .agent.md；⑤ mcp 要目录 + mcp.json 注册项都在
+	// ④ agent 要有 .agent.md；⑤ mcp 按产品口径「mcp.json 注册即算已安装」
+	//   ⑥ 注册了但台账/目录都没有 ⇒ 仍算已装（版本标 '?'）
+	//   ⑦ 只有目录、没有注册 ⇒ 不算已装（避免幽灵条目）
 	write('agents/ok-agent/.agent.md', '---\nid: ok-agent\n---\n\n正文\n');
 	write('mcp/ok-mcp/config.json', JSON.stringify({ version: '3.1.0', command: 'node' }));
 	write('mcp/no-reg/config.json', JSON.stringify({ version: '1.0.0' }));
-	write('mcp.json', JSON.stringify({ servers: { 'ok-mcp': { command: 'node' } } }));
+	write('mcp.json', JSON.stringify({ servers: { 'ok-mcp': { command: 'node' }, 'registered-only': { type: 'http', url: 'https://example.test/mcp' } } }));
 
 	for (const e of [
 		{ kind: 'skill', storeId: 'disk-skill', version: '1.0.0' },
@@ -268,6 +270,7 @@ check('① 支持 skill / agent / mcp / knowledge 四类；未知 kind 仍明说
 		{ kind: 'agent', storeId: 'ghost-agent', version: '1.0.0' },
 		{ kind: 'mcp', storeId: 'ok-mcp', version: '1.0.0' },
 		{ kind: 'mcp', storeId: 'no-reg', version: '1.0.0' },
+		{ kind: 'mcp', storeId: 'registered-only', version: '9.9.9' },
 		{ kind: 'plugin', storeId: 'some-plugin', version: '0.7.0' },
 	]) { await upsertInstalled(root, e); }
 
@@ -280,9 +283,9 @@ check('① 支持 skill / agent / mcp / knowledge 四类；未知 kind 仍明说
 	check('⑩ 老技能没有 version 字段 ⇒ 仍算已装（回退台账版本，不误判成未装）',
 		map.get('skill:no-ver') === '0.4.2', String(map.get('skill:no-ver')));
 	check('⑩ agent 看 .agent.md', map.get('agent:ok-agent') === '1.0.0' && !map.has('agent:ghost-agent'));
-	check('⑩ mcp 要「目录 + mcp.json 注册项」都在',
-		map.get('mcp:ok-mcp') === '3.1.0' && !map.has('mcp:no-reg'),
-		`ok-mcp=${String(map.get('mcp:ok-mcp'))} no-reg=${String(map.get('mcp:no-reg'))}`);
+	check('⑩ mcp 以 mcp.json 注册为准：有目录取包内版本、无目录也列出、未注册不列出',
+		map.get('mcp:ok-mcp') === '3.1.0' && map.get('mcp:registered-only') === '9.9.9' && !map.has('mcp:no-reg'),
+		`ok-mcp=${String(map.get('mcp:ok-mcp'))} registered-only=${String(map.get('mcp:registered-only'))} no-reg=${String(map.get('mcp:no-reg'))}`);
 	check('⑩ plugin 没有可查的落地物 ⇒ 信台账', map.get('plugin:some-plugin') === '0.7.0');
 	check('⑩ 空/缺 dataRoot ⇒ 空 Map（不抛）',
 		(await resolveInstalledVersions('')).size === 0 && (await resolveInstalledVersions(undefined)).size === 0);

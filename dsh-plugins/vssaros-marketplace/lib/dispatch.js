@@ -149,6 +149,10 @@ export function resolveOp(op, params = {}) {
 	if (PLUGIN_STATE_OPS.has(name)) { return 'local-plugin'; }
 	// mcp.json 整份保存：本地写文件（不带 kind）
 	if (MCP_CONFIG_OPS.has(name)) { return 'local-write'; }
+	// ★ 2026-12-09：启停开关永远在 Host 本地落盘。缺 kind / 状态未读到时也不能落到 IDE——
+	//   IDE 的 marketplace 能力只认装升卸那几个老 op，开关 op 发过去只会 20s「renderer 没有回执」。
+	if (name === 'setMcpEnabled') { return 'local-write'; }
+	if (name === 'setSkillEnabled') { return 'local-write'; }
 	if (LOCAL_WRITE_OPS.has(name)) {
 		// 插件 / 工作台：dsh 侧有 pluginManager 就能自己装（调用方按能力再兜底回 IDE）
 		if (LOCAL_PLUGIN_KINDS.has(kind)) { return 'local-plugin'; }
