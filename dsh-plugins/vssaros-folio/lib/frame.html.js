@@ -12,7 +12,7 @@ html,body{margin:0;padding:0;background:#1b1b1b;color:#d8d8d8;font:12px system-u
 (function(){
 window.__VSSAROS_FOLIO_NONCE__ = window.__VSSAROS_FOLIO_NONCE__ || '';
 		const nonce = window.__VSSAROS_FOLIO_NONCE__;
-let module=null,engine=null,tree=null,selection=null,documentPath='',draft='',frameStarted=false;
+let module=null,engine=null,tree=null,selection=null,documentPath='',draft='',frameStarted=false,mode='edit';
 let width=1280,height=720,scale=1,drag=null;
 const surface=document.getElementById('surface'),outline=document.getElementById('outline'),handle=document.getElementById('handle'),status=document.getElementById('status');
 function send(type,payload){window.parent.postMessage({source:'vssaros-folio-frame',nonce,type,payload},'*');}
@@ -37,11 +37,13 @@ if(type==='boot'){const script=document.createElement('script');script.textConte
 else if(type==='open'){openDocument(payload.path,payload.text,payload.size);}
 else if(type==='draft'){applyDraft(payload.text);}
 else if(type==='zoom'){scale=Math.max(.25,Math.min(2,Number(payload.scale)||1));surface.style.transform='scale('+scale+')';drawSelection();}
+else if(type==='mode'){mode=payload.mode==='play'?'play':'edit';if(mode==='play'){drag=null;selection=null;drawSelection();send('selection',{id:null,rect:null,inspection:null});}else{if(engine&&engine.canvas)engine.canvas.focus();}}
+else if(type==='select'){selection=payload.id||null;drawSelection();let inspection=null;if(selection){inspection=JSON.parse(engine.inspect(selection,JSON.stringify(['position','left','top','width','height','margin','padding'])));}send('selection',{id:selection,rect:rectOf(selection),inspection});}
 else if(type==='dispose'){frameStarted=false;if(engine)engine.close();}
 }catch(e){fail('初始化或操作失败：'+(e&&e.message||e));}
 });
-surface.addEventListener('pointerdown',event=>{const bounds=surface.getBoundingClientRect(),x=(event.clientX-bounds.left)/scale,y=(event.clientY-bounds.top)/scale;selectAt(x,y);const rect=rectOf(selection);if(!rect)return;const onHandle=Math.abs(x-rect[0]-rect[2])<10&&Math.abs(y-rect[1]-rect[3])<10;drag={x,y,mode:onHandle?'resize':'move'};surface.setPointerCapture(event.pointerId);});
-surface.addEventListener('pointermove',event=>{if(!drag)return;const bounds=surface.getBoundingClientRect(),dx=(event.clientX-bounds.left)/scale-drag.x,dy=(event.clientY-bounds.top)/scale-drag.y;if(Math.abs(dx)+Math.abs(dy)>2){sendLayout(dx,dy,drag.mode);drag.x+=dx;drag.y+=dy;}});
+surface.addEventListener('pointerdown',event=>{if(mode!=='edit')return;const bounds=surface.getBoundingClientRect(),x=(event.clientX-bounds.left)/scale,y=(event.clientY-bounds.top)/scale;selectAt(x,y);const rect=rectOf(selection);if(!rect)return;const onHandle=Math.abs(x-rect[0]-rect[2])<10&&Math.abs(y-rect[1]-rect[3])<10;drag={x,y,mode:onHandle?'resize':'move'};surface.setPointerCapture(event.pointerId);});
+surface.addEventListener('pointermove',event=>{if(!drag||mode!=='edit')return;const bounds=surface.getBoundingClientRect(),dx=(event.clientX-bounds.left)/scale-drag.x,dy=(event.clientY-bounds.top)/scale-drag.y;if(Math.abs(dx)+Math.abs(dy)>2){sendLayout(dx,dy,drag.mode);drag.x+=dx;drag.y+=dy;}});
 surface.addEventListener('pointerup',()=>{drag=null;});
 frameStarted=true;send('ping',{});requestAnimationFrame(tick);
 })();
