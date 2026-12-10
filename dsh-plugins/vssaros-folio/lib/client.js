@@ -187,6 +187,19 @@ window.__ModuleLoader__.load({
 			return [state, (patch) => setState(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }))];
 		}
 
+		const FOLIO_SINGLETON_KEY = Symbol.for('vssaros.folio.designerSingleton');
+		function FolioDesignerHost(props) {
+			const registry = globalThis[FOLIO_SINGLETON_KEY] || (globalThis[FOLIO_SINGLETON_KEY] = { owner: null, count: 0 });
+			const [primary, setPrimary] = React.useState(registry.owner === null);
+			React.useEffect(() => {
+				registry.count += 1;
+				if (registry.owner === null) { registry.owner = registry.count; setPrimary(true); }
+				return () => { registry.count -= 1; if (registry.count === 0) { registry.owner = null; } };
+			}, []);
+			if (!primary) { return h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#858585', background: '#161616', font: '12px system-ui' }, 'data-vssaros-folio': 'duplicate' }, 'Folio Studio is already open in another panel.'); }
+			return h(FolioDesigner, props);
+		};
+
 		function FolioDesigner(props) {
 			const [state, update] = useFolioState();
 			const frameRef = React.useRef(null);
@@ -385,7 +398,7 @@ window.__ModuleLoader__.load({
 				try {
 					return sidebar.registerTab({
 						id: TAB_ID, title: 'Folio', description: '不启动 UE 创建、编辑并调整 Folio 界面', order: 85, single: true,
-						component: FolioDesigner,
+						component: FolioDesignerHost,
 					});
 				} catch (error) { console.warn('[vssaros-folio] 右栏注册失败：' + String(error && error.message || error)); return () => {}; }
 			};
