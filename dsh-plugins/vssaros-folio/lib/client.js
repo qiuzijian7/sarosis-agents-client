@@ -361,11 +361,44 @@ window.__ModuleLoader__.load({
 			for (const [index, child] of (node.children || []).entries()) { out.push(...nodeRows(child, depth + 1, id === '' ? String(index) : id + '/' + index)); }
 			return out;
 		};
+		const propertiesBody = () => {
+			const selection = state.selection || {};
+			const computed = selection.inspection?.computed || {};
+			const rect = selection.rect || [];
+			const editable = ui.mode === 'edit' && !!selection.id && !!state.tree;
+			const fields = ['left', 'top', 'width', 'height'];
+			const readonly = ['display', 'position', 'font-size', 'color'];
+			const commit = (key, value) => {
+				const current = stateRef.current;
+				if (!current.tree || !current.selection?.id) { return; }
+				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
+				if (!result.changed) { update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
+				setText(result.text); post('draft', { text: result.text });
+				update({ message: key + ' 已写入草稿，按保存写回磁盘' });
+			};
+			const rows = [];
+			if (!selection.id) { rows.push(h('div', { key: 'empty', style: { color: C.dim, padding: '8px' } }, 'Select an element on the canvas or in Outline.')); }
+			else {
+				rows.push(h('div', { key: 'selected', style: S.propertyRow }, h('span', { style: S.propertyName }, 'element'), h('span', { style: S.propertyValue }, selection.inspection?.tag || selection.id)));
+				for (const key of fields) {
+					rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key),
+						h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono },
+						disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key,
+						onKeyDown: event => { if (event.key === 'Enter') { commit(key, event.target.value); event.preventDefault(); } },
+						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })));
+				}
+				for (const key of readonly) { rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('span', { style: S.propertyValue }, String(computed[key] || '-')))); }
+				rows.push(h('div', { key: 'rect', style: S.propertyRow }, h('span', { style: S.propertyName }, 'rect'), h('span', { style: S.propertyValue }, rect.length ? rect.map(value => Math.round(value)).join(', ') : '-')));
+			}
+			return h('div', { style: { ...S.panel, padding: '4px 8px' }, 'data-vssaros-folio': 'inspector' }, rows);
+		};
+
 		const body = name => {
 			if (name === 'Files') { return h('div', { style: S.panel, 'data-vssaros-folio': 'files' }, title('UI / screens'), state.documents.map(path => h('div', { key: path, title: path, style: { ...S.row, ...(state.path === path ? S.rowSelected : {}) }, onClick: () => void openDocument(path).catch(error => update({ message: String(error.message || error) })), 'data-vssaros-folio-file': path }, '▸ ', basename(path), state.dirty && state.path === path ? h('span', { style: { color: C.accent } }, '●') : null)), h('div', { style: { ...S.row, marginTop: '8px', color: C.dim } }, 'New document:'), h('input', { style: S.input, value: state.newName, placeholder: 'name.rml', onChange: event => update({ newName: event.target.value }) }), h('button', { style: { ...S.button, marginTop: '6px' }, onClick: createDocument, 'data-vssaros-folio': 'create' }, 'New Document…')); }
 			if (name === 'Library') { return h('div', { style: S.panel }, title('Recipes'), h('div', { style: S.row }, '▸ Default screen'), h('div', { style: S.row }, '▸ HUD'), title('Engine'), h('div', { style: S.row }, 'Folio Studio WASM')); }
 			if (name === 'Outline') { return h('div', { style: { ...S.panel, padding: '4px 0' }, 'data-vssaros-folio': 'outline' }, state.tree ? nodeRows(state.tree) : h('div', { style: { color: C.dim, padding: '10px' } }, 'No document.')); }
-			if (name === 'Properties') { const selection = state.selection || {}, computed = selection.inspection?.computed || {}, rect = selection.rect || []; const editable = ui.mode === 'edit' && !!selection.id && !!state.tree; const fields = ['left', 'top', 'width', 'height', 'display', 'position', 'font-size', 'color']; const commit = (key, value) => { const current = stateRef.current; if (!current.tree || !current.selection?.id) { return; } const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value }); if (!result.changed) { update({ message: '该元素没有可写的源码位置，未改动草稿' }); return; } setText(result.text); post('draft', { text: result.text }); update({ message: key + ' 已写入草稿，按保存写回磁盘' }); }; return h('div', { style: { ...S.panel, padding: '4px 8px' }, 'data-vssaros-folio': 'inspector' }, !selection.id ? h('div', { style: { color: C.dim, padding: '8px' } }, 'Select an element on the canvas or in Outline.') : [h('div', { key: 'selected', style: S.propertyRow }, h('span', { style: S.propertyName }, 'element'), h('span', { style: S.propertyValue }, selection.inspection?.tag || selection.id)), ...fields.map(key => h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono }, disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key, onKeyDown: event => { if (event.key === 'Enter') { commit(key, event.target.value); event.preventDefault(); } }, onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } }))), h('div', { key: 'rect', style: S.propertyRow }, h('span', { style: S.propertyName }, 'rect'), h('span', { style: S.propertyValue }, rect.length ? rect.map(value => Math.round(value)).join(', ') : '-'))]); }
+			if (name === 'Properties') { return propertiesBody(); }
+
 			if (name === 'Problems') { return h('div', { style: S.panel }, state.diagnostics?.length ? state.diagnostics.slice(0, 12).map((entry, index) => h('div', { key: index, style: S.problem, title: entry.message }, h('span', { style: { color: entry.severity === 'error' ? C.error : C.warning } }, entry.severity || 'note'), h('span', null, entry.message), h('span', { style: { color: C.dim, fontFamily: C.mono } }, entry.code))) : h('div', { style: { color: C.dim, padding: '10px' } }, 'No problems.')); }
 			if (name === 'Activity') { return h('div', { style: S.panel }, title('Activity'), h('div', { style: S.row }, state.frameReady ? 'Idle — renderer ready' : 'Waiting for renderer'), h('div', { style: S.row }, 'Documents: ' + state.documents.length)); }
 			if (name === 'Screen Reader') { return h('div', { style: S.panel }, title('Screen Reader'), h('div', { style: { color: C.dim } }, state.path ? basename(state.path) : 'No document open.')); }
