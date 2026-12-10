@@ -7,6 +7,9 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { normalizePath, removeTrailingPathSeparator } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { findWindowOnWorkspaceOrFolder } from '../../../../../platform/windows/electron-main/windowsFinder.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { State } from '../../../../../platform/update/common/update.js';
 import { IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../../common/dshDesktopUpdate.js';
@@ -171,6 +174,55 @@ suite('更新在后台安装，不遮挡页面 UI', () => {
 			await rendererFallback.call({ _desktopUpdates: controller }, 'desktopUpdateOpen', { restart: true });
 			assert.deepStrictEqual({ calls, events: f.events }, { calls: ['restart', 'restart'], events: [] });
 		} finally { controller.dispose(); emitter.dispose(); }
+	});
+
+	test('桌面页面 IPC 只显示匹配的工作区窗口，不存在则打开目标', async () => {
+		const f = pageCommandFixture();
+		f.host._connection = { origin: f.event.senderFrame!.origin };
+		const calls: string[] = [];
+		const windowAt = (id: number, configPath: string) => ({
+			id, openedWorkspace: { id: String(id), configPath: URI.file(configPath) },
+			win: {
+				isMinimized: () => id === 2,
+				restore: () => calls.push(`restore:${id}`),
+				show: () => calls.push(`show:${id}`),
+			},
+			focus: () => calls.push(`focus:${id}`),
+		});
+		const matching = windowAt(2, 'F:/Project/Target.code-workspace');
+		const receiver = {
+			_windowsMainService: {
+				getWindows: () => [windowAt(1, 'F:/Other.code-workspace'), matching],
+				open: async ({ urisToOpen, forceNewWindow }: { urisToOpen: [{ folderUri: URI }]; forceNewWindow: boolean }) => {
+					const folderUri = urisToOpen[0].folderUri;
+					calls.push(`open:${folderUri.toString()}:${forceNewWindow}`);
+					return [{ ...windowAt(3, ''), openedWorkspace: { id: '3', uri: folderUri } }];
+				},
+			},
+			_ideWindowGuard: { windowId: 2 },
+			_setIdeWindowGuard: (id: number, hidden: boolean) => calls.push(`guard:${id}:${hidden}`),
+		};
+		const [handler] = registrationArguments('this._views.setPageCommandHandler');
+		const code = ts.transpileModule(`class Channel { ${methods(CHANNEL, ['_openSessionWorkspace'])} }
+			Object.assign(receiver, {_openSessionWorkspace: Channel.prototype._openSessionWorkspace});
+			globalThis.handler = (function () { return ${handler}; }).call(receiver);`,
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+		const sandbox = {
+			handler: undefined as PageHost['_pageCommandHandler'], receiver, URI, normalizePath, removeTrailingPathSeparator, findWindowOnWorkspaceOrFolder,
+			fsp: { stat: async (path: string) => {
+				if (path.includes('missing')) { throw new Error('missing'); }
+				return { isDirectory: () => !path.endsWith('.code-workspace'), isFile: () => path.endsWith('.code-workspace') };
+			} },
+			OpenContext: { API: 1 }, FocusMode: { Force: 1 }, localize: (_key: string, text: string) => text,
+		};
+		vm.runInNewContext(code, sandbox);
+		f.host._pageCommandHandler = sandbox.handler;
+		const method = 'openSessionWorkspace';
+		await f.invoke(f.event, { method, path: 'F:/Project/./Target.code-workspace', kind: 'workspace' });
+		await f.invoke(f.event, { method, path: 'G:/Standalone/', kind: 'folder' });
+		await assert.rejects(f.invoke(f.event, { method, path: 'G:/missing', kind: 'folder' }), /找不到会话工作区/);
+		assert.deepStrictEqual(calls, ['guard:2:false', 'restore:2', 'show:2', 'focus:2', `open:${URI.file('G:/Standalone').toString()}:true`, 'show:3', 'focus:3']);
+		assert.deepStrictEqual(f.events, [], '主进程直返，不广播给其他 IDE 窗口');
 	});
 
 	test('保留页面只可查询、推进或重试更新；旧桥安装按钮也可用', async () => {

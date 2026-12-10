@@ -21,6 +21,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { dirname, join } from '../../../../base/common/path.js';
+import { normalizePath, removeTrailingPathSeparator } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
 // dsh 会话投影解析（纯逻辑 + 单测：`test/common/dshSessionIndex.test.ts`）
 import { buildDshSessionList } from '../common/dshSessionIndex.js';
 // 静态真源（与插件中心「随包」段、容器聚合表同一份）：用来和"扫目录"的结果对账，
@@ -30,6 +33,8 @@ import { IServerChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { IAuxiliaryWindowsMainService } from '../../../../platform/auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWindowsMainService, OpenContext } from '../../../../platform/windows/electron-main/windows.js';
+import { findWindowOnWorkspaceOrFolder } from '../../../../platform/windows/electron-main/windowsFinder.js';
+import { FocusMode } from '../../../../platform/native/common/native.js';
 // ★ 2026-10-31：platform 层的「安装更新之前」注册点（platform 不认识 dsh ⇒ 由这里注入"释放 dsh Host"）
 import { registerBeforeUpdateInstallHook } from '../../../../platform/update/electron-main/updateInstallHooks.js';
 import { toAppUpdateCheckUrl } from '../common/dshAppUpdate.js';
@@ -451,6 +456,10 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			}));
 		}
 		this._views.setPageCommandHandler(async command => {
+			if (command.method === 'openSessionWorkspace') {
+				await this._openSessionWorkspace(command.path, command.kind);
+				return { handled: true };
+			}
 			if (command.method === 'pickProjectFolders') {
 				const picked = await dialog.showOpenDialog({
 					title: '选择源文件夹',
@@ -1101,6 +1110,36 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			this._logService.trace(`[dshHarness] 读 dsh 外观偏好失败（降级为页面自报）：${String((e as Error)?.message ?? e)}`);
 			return undefined;
 		}
+	}
+
+	private async _openSessionWorkspace(path: string, kind: 'folder' | 'workspace'): Promise<void> {
+		const uri = removeTrailingPathSeparator(normalizePath(URI.file(path)));
+		const stat = await fsp.stat(uri.fsPath).catch(() => undefined);
+		if (!(kind === 'folder' ? stat?.isDirectory() : stat?.isFile())) {
+			throw new Error(localize('dshHarness.page.sessionWorkspaceMissing', "找不到会话工作区：{0}", path));
+		}
+
+		let target = findWindowOnWorkspaceOrFolder(this._windowsMainService.getWindows(), uri);
+		if (!target) {
+			const opened = await this._windowsMainService.open({
+				context: OpenContext.API,
+				cli: { _: [] },
+				urisToOpen: [kind === 'workspace' ? { workspaceUri: uri } : { folderUri: uri }],
+				forceNewWindow: true,
+			});
+			target = findWindowOnWorkspaceOrFolder(opened, uri);
+		}
+		if (!target?.win) {
+			throw new Error(localize('dshHarness.page.sessionWorkspaceOpenFailed', "未能打开会话工作区：{0}", path));
+		}
+		if (this._ideWindowGuard?.windowId === target.id) {
+			this._setIdeWindowGuard(target.id, false);
+		}
+		if (target.win.isMinimized()) {
+			target.win.restore();
+		}
+		target.win.show();
+		target.focus({ mode: FocusMode.Force });
 	}
 
 	private _setIdeWindowGuard(windowId: number, hidden: boolean): void {

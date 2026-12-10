@@ -167,7 +167,8 @@
 		// ★ 2026-11-17：`26 → 27`（新增 `createWorktree` / `removeWorktree` —— worktree 意图转发给 dsh Host）。
 		// ★ 2026-11-23：29 → 30（新增 upgradeAll —— 宿主侧串行编排的批量升级任务）。
 		// ★ 2026-12-01：30 → 31（新增 pickProjectFolders / createProjectWorkspace —— 创建项目并生成 .code-workspace）。
-		bridgeVersion: 31,
+		// 31 → 32：从会话菜单定向打开对应的 IDE 工作区。
+		bridgeVersion: 32,
 		surface,
 		// ★ 2026-10-18：`chatOnly` 也放进 bridge（**同步可知**）。
 		//   为什么不能只靠 `data-vssaros-chat-only`：那个 DOM 标记要等 DOMContentLoaded 才写，
@@ -307,6 +308,7 @@
 		// 就是它的入口（用户要求"窗口版中增加 IDE 入口可以进入 VsSaros 界面"）。
 		// 页面拿不到窗口级 API（`window.focus()` 只能激活自己所在的窗口 ✗）⇒ 只能交宿主 `focusWindow` ✓。
 		focusIde: () => invoke({ method: 'focusIde' }),
+		openSessionWorkspace: (path: string, kind: 'folder' | 'workspace') => invoke({ method: 'openSessionWorkspace', path, kind }),
 		// **新开一扇 dsh 桌面窗口**（桥 `21 → 22`，2026-10-29）：桌面窗口里的「＋ 新窗口」按钮。
 		// 页面是 WebContentsView 里的前端，**开不了窗口**（aux 窗口是 IDE 渲染进程的 window.open 通道）
 		// ⇒ 只能交宿主代劳 ✓。无参（页面不能指定开几扇 / 绑哪条会话）✓。

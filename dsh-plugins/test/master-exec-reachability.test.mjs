@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import test from 'node:test';
 import { createReadonlyCodeTool } from '../vssaros-master/lib/readonly-code.js';
 
@@ -173,4 +173,54 @@ test('successful project opening starts a turn while refusal notices remain pass
   assert.match(open, /key: .opened:\$\{p\.id\}.,\s*to: id,\s*mode: "followup"/u);
   assert.match(open, /tellLoose\(id, .second-master:.*"inject"\);/u);
   assert.match(open, /tellLoose\(id, .owned:.*"inject"\);/u);
+});
+
+test('only the execution preset and registered member guidance opt into conclusion delivery', () => {
+  const root = new URL('../vssaros-master/', import.meta.url);
+  const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8');
+  const [exec, master] = patch.split('    - id: vssaros-master-master-preset');
+  assert.match(exec, /name: '@deepseek-ai\/dsh-tool-present'/);
+  assert.match(exec, /name: '@vssaros\/dsh-pele'/);
+  assert.doesNotMatch(master, /dsh-tool-present|dsh-pele/);
+  const source = readFileSync(new URL('lib/index.js', root), 'utf8');
+  const rolePrompt = source.slice(source.indexOf('function rolePrompt('), source.indexOf('// src/heavy.ts'));
+  const [masterPrompt, execPrompt] = rolePrompt.split('# 你是执行会话');
+  assert.doesNotMatch(masterPrompt, /结论文档/);
+  assert.match(execPrompt, /明确要求[^\n]*收尾/);
+  assert.match(execPrompt, /背景[^\n]*解决方案[^\n]*Mermaid[^\n]*参考文献/);
+  assert.match(execPrompt, /present[^\n]*ui_card[^\n]*本执行会话/);
+  assert.match(execPrompt, /不替代 master_report/);
+  assert.match(execPrompt, /轻任务[^\n]*回报「完成」之前交付/);
+  assert.match(execPrompt, /重任务[^\n]*终闸门[^\n]*通过后[^\n]*不重复回报/);
+  assert.match(source, /if \(!u \|\| !role\) return;/);
+});
+
+test('present checks every canonical attachment path before publishing', async () => {
+  const { hasProtectedConclusionAttachment } = await import('../vssaros-master/lib/exec-conclusion.js');
+  const dirs = ['C:\\sandbox\\logs', 'C:\\sandbox\\.env'];
+  const allowed = { path: 'C:\\workspace\\out\\report.html' };
+  const blocked = { path: 'c:/SANDBOX/logs/report.html' };
+  const checks = (name, files, decision) => hasProtectedConclusionAttachment({ name }, { value: { files } }, decision, dirs, win32);
+  assert.equal(checks('present', [allowed]), false);
+  assert.equal(checks('present', [allowed, blocked]), true);
+  assert.equal(checks('present', [blocked], { kind: 'accept', value: { files: [allowed] } }), true);
+  assert.equal(checks('present', [allowed], { kind: 'accept', value: { files: [blocked] } }), true);
+  assert.equal(checks('read', [blocked]), false);
+});
+
+test('only registered execution members can receive complete bounded SVG for HTML composition', async () => {
+  const { conclusionSvg } = await import('../vssaros-master/lib/exec-conclusion.js');
+  const exec = { name: 'render_diagram', arguments: { includeSvg: true } };
+  const value = { ok: true, svg: '<svg><g/></svg>' };
+  assert.equal(conclusionSvg('exec', exec, { value }), value.svg);
+  assert.equal(conclusionSvg('exec', exec, { value }, { kind: 'accept', value }), undefined);
+  assert.equal(conclusionSvg('exec', exec, { value }, { kind: 'block', feedback: [] }), undefined);
+  assert.equal(conclusionSvg('exec', exec, { value }, { kind: 'accept', content: [] }), value.svg);
+  for (const role of [undefined, 'master']) assert.equal(conclusionSvg(role, exec, { value }), undefined);
+  assert.equal(conclusionSvg('exec', exec, { isError: true, value }), undefined);
+  assert.equal(conclusionSvg('exec', exec, { value: { ...value, svg: '<svg>' } }), undefined);
+  assert.equal(conclusionSvg('exec', exec, { value: { ...value, svg: '<svg>' + 'x'.repeat(8192) + '</svg>' } }), undefined);
+  assert.equal(conclusionSvg('exec', { ...exec, arguments: { includeSvg: true, saveTo: 'x.svg' } }, { value }), undefined);
+  const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
+  assert.match(source, /conclusionSvg\(role, exec, result, decision\)/);
 });

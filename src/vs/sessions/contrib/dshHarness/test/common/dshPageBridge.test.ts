@@ -142,6 +142,19 @@ suite('dshHarness / page bridge', () => {
 		assert.ok(DSH_PAGE_COMMANDS_WITHOUT_IDE_UI.has('createProjectWorkspace'));
 	});
 
+	test('openSessionWorkspace accepts only typed absolute local paths', () => {
+		const folder = { method: 'openSessionWorkspace', kind: 'folder', path: 'F:/project' };
+		const workspace = { ...folder, kind: 'workspace', path: 'F:/project/Project.code-workspace' };
+		assert.deepStrictEqual(validatePageCommand({ ...folder, windowId: 42 }), folder);
+		assert.deepStrictEqual(validatePageCommand(workspace), workspace);
+		for (const path of ['relative/path', 'file:///F:/project', 'F:/bad\npath', '//?/C:/workspace', '//./device']) {
+			assert.strictEqual(validatePageCommand({ ...folder, path }), undefined, path);
+		}
+		assert.strictEqual(validatePageCommand({ ...workspace, path: 'F:/file.txt' }), undefined);
+		assert.strictEqual(validatePageCommand({ ...folder, kind: 'file' }), undefined);
+		assert.deepStrictEqual(validatePageCommand({ method: 'focusIde', path: folder.path }), { method: 'focusIde' });
+	});
+
 	test('openTerminal：cwd 必须绝对、command 有上限；页面桥**只填空不执行**', () => {
 		// 2026-10-13：工具卡里"跑过的命令"要能一键在 VsSaros 终端重现。协议侧刻意**不做 runInTerminal**
 		// （页面里任何第三方前端插件都能调页面桥 ⇒ 替用户执行命令属于执行类能力 ✗✗）——

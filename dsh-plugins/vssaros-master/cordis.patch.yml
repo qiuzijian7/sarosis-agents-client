@@ -63,6 +63,10 @@
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: vssaros-pele
+            name: '@vssaros/dsh-pele'
           - id: compaction
             name: cordis:group
             group: true

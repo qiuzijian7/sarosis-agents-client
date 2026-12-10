@@ -14,6 +14,10 @@ Node 22.19+，pnpm 10.28.2。运行 `pnpm install --frozen-lockfile`、`pnpm typ
 
 状态目录为 `$DSH_HOME/vssaros-master/`（由 `cordis.patch.yml` 的 `dshHomePath('vssaros-master')` 解析，与 `~/.vssaros` 数据根不是同一个目录），项目文档为 `<项目根>/.vssaros-master/`；默认不创建旧全局总管，总管和成员使用 workspace-write。界面读取真实任务数据，不自动创建演示任务。
 
+## 执行会话按需交付结论
+
+用户或总管明确要求时，登记成员在执行任务收尾生成 HTML：背景、解决方案、离线 Mermaid 流程图和参考文献。附件和缩略卡片只在执行会话展示；总管仍通过原有回报接收产物路径和验证结果。普通回合和中间闸门不生成。
+
 ## 只读程序试点（默认关闭）
 
 仅在独立测试配置中把 `vssaros-master` 插件的 `readonlyCode` 设为 `true`，已登记的项目执行成员才会看到 `master_readonly_run_code`。DSH 将 `run_code` 保留给注册表执行入口；这里使用独立工具名，不替换成员的原有工具注册表。

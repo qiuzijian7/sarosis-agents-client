@@ -90,8 +90,9 @@ import { validateCreateProjectWorkspaceInput } from '../../agentStudio/common/cr
  *   （选文件 → 解析 folders → 落一条多根工作区记录 → 各根注册进 dsh）。**只导入，不切窗口** ✓。
  * 2026-12-01：`30 → 31`，新增 `pickProjectFolders` / `createProjectWorkspace` ——
  *   页面弹窗通过原生对话框多选源文件夹，再由 IDE 侧生成 `.code-workspace` 并登记为多根工作区。
+ * `31 → 32`：从会话的「在应用中打开」菜单定向打开 VsSaros 工作区。
  */
-export const DSH_PAGE_BRIDGE_VERSION = 31;   // 2026-12-01：`30 → 31`，新增 `pickProjectFolders` / `createProjectWorkspace`
+export const DSH_PAGE_BRIDGE_VERSION = 32;
 
 /** preload → 主进程的 IPC 通道（经 webContents.ipc，作用域限于该视图）。 */
 export const DSH_PAGE_IPC_INVOKE = 'vssaros:dsh:page';
@@ -909,6 +910,7 @@ export type DshPageCommand =
  * 桌面窗口仍在原处，用户可以随时再切回来 ✓（不做成"关闭桌面窗口"是刻意的：关了就回不去）。
  */
 | { readonly method: 'focusIde' }
+	| { readonly method: 'openSessionWorkspace'; readonly path: string; readonly kind: 'folder' | 'workspace' }
 	/**
 	 * **新开一扇 dsh 桌面窗口**（2026-10-29，桌面窗口多开）。
 	 *
@@ -1599,6 +1601,15 @@ export function validatePageCommand(raw: unknown): DshPageCommand | undefined {
 		//   由 dshPageBridge.test.ts 的全族扫描守卫钉住。
 		case 'focusIde':
 			return { method: 'focusIde' };
+		case 'openSessionWorkspace': {
+			if (!isPath(r.path) || !isAbsoluteFsPath(r.path) || /[\u0000-\u001f]/.test(r.path) || /^[\\/]{2}[?.][\\/]/.test(r.path)) {
+				return undefined;
+			}
+			if (r.kind !== 'folder' && (r.kind !== 'workspace' || !/\.code-workspace$/i.test(r.path))) {
+				return undefined;
+			}
+			return { method: 'openSessionWorkspace', path: r.path, kind: r.kind };
+		}
 		// 桥 `21 → 22`（2026-10-29）：**新开一扇 dsh 桌面窗口**（桌面窗口多开）。无参。
 		// ⚠ 协议声明了就必须有 case —— 漏了会落到 default 被**静默丢弃**（真机表现"点了没反应"✗），
 		//   由 dshPageBridge.test.ts 的全族扫描守卫钉住 ✓。

@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F56,Q8 -->
+<!-- deep-ptc:project-cards v1 next=R20,F58,Q10 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=56 updated=2026-12-10T02:30:32.580Z -->
+<!-- card id=features kind=features rev=58 updated=2026-12-10T03:02:28.166Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -101,6 +101,8 @@
 - **F53** 桌面权限菜单：Master 0.6.15 仅在桌面官方权限菜单定位异常时重算坐标和尺寸，仍被覆盖时将原节点升到浏览器弹层顶层；正常桌面、Web、模态对话框及权限审批规则不变。旧实现两个回归失败，新版二十二项目标回归、插件清单一百三十四项与前后类型检查通过。同版 Electron 39.8.8 隔离夹具确认遮挡和零尺寸均恢复点击，网页和模态不提升。候选包干跑通过，尚未替换当前桌面插件或验收原会话。
 - **F54** 知识库插件 0.5.95 新增默认关闭的会话产物自动入库：仅成功正式交付文件及【交付定稿】最终回复，固定本地库和分类，保留原件、回执及重启去重；不回填或自动同步飞书，手动导入不变。隔离宿主与回归 44 项、双界面 8 项、插件清单 134 项、类型及分层检查通过，候选已打包；隔离桌面缺 winregistry.node 未完成验收，未部署。
 - **F55** 随附 Deep PTC 2.3.4 按明确请求交付 HTML 结论文档（显式非 HTML 格式优先）：背景、解决方案、离线 Mermaid 设计框架及参考文献，复用文件附件与缩略卡片；普通回合不触发，保留 F33/F35。7 项回归、134 项打包守卫及类型检查通过；隔离 DSH 用本地模拟模型验证正负流程，浏览器核对 HTML，未装当前宿主或验证线上模型。
+- **F56** 聊天界面 0.2.509：会话顶部「在应用中打开 → VsSaros」按菜单捕获的会话定向打开 IDE。多根项目使用原 .code-workspace，独立工作树使用自身目录；匹配窗口优先还原，否则新开，左上角 IDE 入口不变。31 项菜单与项目回归、85 项宿主专项（含真实 IPC 接线夹具）、42 项 Windows Electron 桥协议通过；完整聊天守卫缺 clsx，未部署或点验当前桌面。
+- **F57** 随附 Master 0.6.16：执行成员按明确请求在收尾交付四节离线 HTML 和聊天缩略卡，附件和卡只在执行会话。轻任务完成回报前交付；重任务终闸门前准备候选、通过后展示。保留 master_report、认领和作业规则。22 项回归、134 项插件文件守卫通过；隔离原生工具及本地模拟模型验证一份附件、一张卡、总管零副本、规范路径拒绝，浏览器核验 HTML。未安装当前宿主；候选打包及清理由当前守卫拒绝。
 
 
 ## Completed tasks / 已完成任务
@@ -167,7 +169,7 @@
 
 
 ## User requirements / 用户要求
-<!-- card id=requirements kind=requirements rev=11 updated=2026-12-10T02:30:32.553Z -->
+<!-- card id=requirements kind=requirements rev=14 updated=2026-12-10T03:02:28.107Z -->
 
 - **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。
 - **Q2** [done] Master 项目首次成功开张后须通过 followup 自动开始总管首轮，无需用户先发消息；已有总管和目录占用的拒绝分支不唤醒会话。
@@ -176,3 +178,5 @@
 - **Q5** [done] 深度 PTC 的「当前上下文中的 Skill」卡片默认整行缩略，点击整行展开和收起；保留加载数、待移除提示及原有技能操作。
 - **Q6** 将会话产出的报告、总结和文档自动沉淀到知识库，作为 VsSaros 产品功能实现，不以会话提示规则替代。
 - **Q7** [done] 随附 Deep PTC 仅在用户明确要求时生成结论：复用交付 Skill、HTML 文件交付和聊天卡片；正文含背景、解决方案、离线 Mermaid 设计框架和参考文献。仓库实现须隔离验证，不安装到当前运行宿主。
+- **Q8** [done] Master 登记执行成员仅在用户或总管明确要求时，于任务收尾交付含背景、解决方案、离线 Mermaid 流程图及参考文献的 HTML。附件和缩略卡只在执行会话展示；沿用既有回报、闸门与认领，改动只在仓库及隔离环境验证。
+- **Q9** [done] 会话顶部「在应用中打开 → VsSaros」打开该菜单所属会话的工作区；优先复用匹配的 IDE 窗口，无匹配时新开，不聚焦无关工作区；左上角 IDE 快捷入口保持原行为。

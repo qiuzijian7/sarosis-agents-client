@@ -33,26 +33,50 @@ window.__ModuleLoader__.load({
 
 		const FLAG = "data-vssaros-open-in-app-vs";
 
-		/** 打开 VsSaros IDE 窗口：宿主桥 focusIde（桥 16，showWindow + focusWindow，绝不新开 IDE）。 */
-		function openIde(state) {
-			const api = (typeof window !== "undefined" && window.vssarosDsh) || null;
-			if (api && typeof api.focusIde === "function") {
-				try {
-					const p = api.focusIde();
-					if (p && typeof p.catch === "function") {
-						p.catch((e) => {
-							state.openInAppVsSarosError = String((e && e.message) || e);
-							try { api.notify && api.notify("warn", "打开 VsSaros IDE 失败：" + state.openInAppVsSarosError); } catch { /* 通知失败不阻塞 */ }
-						});
-					}
-				} catch (e) {
-					state.openInAppVsSarosError = String((e && e.message) || e);
-					try { api.notify && api.notify("warn", "打开 VsSaros IDE 失败：" + state.openInAppVsSarosError); } catch { /* 通知失败不阻塞 */ }
-				}
-				return;
+		function pathKey(path) {
+			if (typeof path !== "string") { return ""; }
+			return /^[a-z]:[\/\\]|^\\\\|^\/\//i.test(path)
+				? path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+				: path.replace(/\/+$/, "") || path;
+		}
+
+		function resolveTarget(sessions, sessionId, doc, projects) {
+			const list = sessions?.list?.getSnapshot();
+			const row = list?.byId?.[sessionId];
+			// Same directory as the official Open With action: an independent checkout takes precedence over the header cwd.
+			const directory = list?.projectionsBySession?.[sessionId]?.values?.workingDirectory
+				?? row?.projectionValues?.workingDirectory ?? row?.cwd;
+			if (typeof directory !== "string" || !directory) { return null; }
+			let imported = [];
+			try {
+				const records = JSON.parse(doc.documentElement.dataset.vssarosWorkspaces || "[]");
+				if (Array.isArray(records)) { imported = records; }
+			} catch { /* Host-managed projects remain available. */ }
+			const byFile = new Map();
+			for (const project of [...imported, ...projects]) {
+				const key = pathKey(project?.codeWorkspacePath);
+				if (key) { byFile.set(key, project); }
 			}
-			state.openInAppVsSarosError = "focusIde unavailable (bridgeVersion=" + (api && api.bridgeVersion) + ")";
-			try { api && api.notify && api.notify("warn", "当前宿主不支持「打开 VsSaros IDE」（需要页面桥 16）"); } catch { /* 通知失败不阻塞 */ }
+			const directoryKey = pathKey(directory);
+			const matches = [...byFile.values()].filter(project => Array.isArray(project.roots)
+				&& project.roots.some(root => pathKey(root?.path) === directoryKey));
+			// If projects share a root and the session has no project identity, never guess a project.
+			return matches.length === 1 ? [matches[0].codeWorkspacePath, "workspace"] : [directory, "folder"];
+		}
+
+		async function openIde(state, contextMenus, sessions, sessionId, doc, projects) {
+			try {
+				if (typeof window.vssarosDsh?.openSessionWorkspace !== "function") {
+					throw new Error("当前宿主不支持打开会话工作区，请使用新版 VsSaros 桌面应用。");
+				}
+				const target = resolveTarget(sessions, sessionId, doc, projects);
+				if (!target) { throw new Error("找不到当前会话的工作区。"); }
+				await window.vssarosDsh.openSessionWorkspace(...target);
+				delete state.openInAppVsSarosError;
+			} catch (error) {
+				state.openInAppVsSarosError = error?.message || String(error);
+				contextMenus.notify("打开 VsSaros IDE 失败：" + state.openInAppVsSarosError);
+			}
 		}
 
 		function install(ctx, shell) {
@@ -104,11 +128,14 @@ window.__ModuleLoader__.load({
 				} catch (e) { /* 清理失败不影响下拉项 */ }
 			};
 
-			/** 找到官方 open-in-app 下拉并插入一项；FLAG 判重（注入本身也会触发 observer）。 */
-			const scan = () => {
+			/** The portal has no session ancestor. Use the official menu occurrence’s captured target. */
+			const scan = (contextMenus, sessions) => {
 				removeStandaloneChip();
+				const target = contextMenus.active.getSnapshot();
+				if (target?.kind !== "sessionHeader" || !target.value?.sessionId) { return; }
+				const sessionId = target.value.sessionId;
 				let menus = [];
-				try { menus = Array.prototype.slice.call(doc.querySelectorAll('[role="menu"]')); } catch (e) { return; }
+				try { menus = Array.prototype.slice.call(doc.querySelectorAll('[role="menu"][data-contextual]')); } catch (e) { return; }
 				for (const menu of menus) {
 					let sampleImg = null;
 					try { sampleImg = menu.querySelector('img[src*="open-in-app/icon/"]'); } catch (e) { continue; }
@@ -145,11 +172,11 @@ window.__ModuleLoader__.load({
 						 *   原来点击后手动 `menu.parentNode.removeChild(menu)` —— 菜单是 **React portal**，
 						 *   手动删节点会让 React 下一次 render 去移除一个已不存在的子节点 ⇒ 抛
 						 *   `NotFoundError: ... removeChild ...` ⇒ React 卸载整棵子树 ⇒ 头部那排 chip 全没 ✗。
-						 *   ⇒ 现在**只派发 Escape**，让官方菜单组件自己 setMenuOpen(false) 并正常卸载；
-						 *     绝不碰它管理的 DOM。
+						 *   只走官方 close()，让菜单正常卸载，不移除 React 管理的节点。
 						 */
-						try { doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) { /* 忽略 */ }
-						openIde(state);
+						if (contextMenus.active.getSnapshot() !== target) { return; }
+						contextMenus.close();
+						void openIde(state, contextMenus, sessions, sessionId, doc, shell.projectWorkspaces?.getSnapshot() || []);
 					}, true);
 					try {
 						viewport.appendChild(wrap);
@@ -160,19 +187,23 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const mo = new MutationObserver(() => scan());
-			try {
-				mo.observe(doc.body, { childList: true, subtree: true });
-				state.openInAppVsSaros = "installed";
-				scan();
-				// 生命周期清理（ALWAYS 分支的 ctx.effect 可能缺席 ⇒ 容错）
-				try {
-					ctx.effect(() => () => { try { mo.disconnect(); } catch (e) { /* 已断开 */ } },
-						"vssaros: open-in-app VsSaros menu item");
-				} catch (e) { /* 无 ctx.effect 时留在页面生命周期内，不影响功能 */ }
-			} catch (e) {
-				state.openInAppVsSaros = "observer-failed:" + String((e && e.message) || e);
-			}
+			removeStandaloneChip();
+			ctx.inject(["contextMenus"], scope => {
+				const contextMenus = scope.contextMenus;
+				const sessions = ctx.get("sessions");
+				scope.effect(() => {
+					const mo = new MutationObserver(() => scan(contextMenus, sessions));
+					const unsubscribe = shell.projectWorkspaces?.subscribe(() => {});
+					mo.observe(doc.body, { childList: true, subtree: true });
+					state.openInAppVsSaros = "installed";
+					scan(contextMenus, sessions);
+					return () => {
+						mo.disconnect();
+						unsubscribe?.();
+						for (const item of doc.querySelectorAll("[" + FLAG + "]")) { item.remove(); }
+					};
+				}, "vssaros: open-in-app VsSaros menu item");
+			});
 		}
 
 		exports.install = install;

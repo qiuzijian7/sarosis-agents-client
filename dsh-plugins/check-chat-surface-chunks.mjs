@@ -29,7 +29,7 @@ const LIB = path.join(PLUGIN_DIR, 'lib');
 
 // client-registration.test.mjs 用真实 bundled 的 ClientModuleSystem 验 chunk 注册与装载；
 // 2026-12-06 升级 0.2.3-alpha.4 后已适配 registration 数组与 parseBootManifest wire。
-execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, ['--test', path.join(PLUGIN_DIR, 'test', 'client-registration.test.mjs'), path.join(PLUGIN_DIR, 'test', 'prompt-transport.test.mjs'), path.join(PLUGIN_DIR, 'test', 'interaction-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'submission-controls.test.mjs'), path.join(PLUGIN_DIR, 'test', 'stop-feedback.test.mjs'), path.join(PLUGIN_DIR, 'test', 'codebuddy-auth-recovery.test.mjs'), path.join(PLUGIN_DIR, 'test', 'app-update-model-selection.test.mjs'), path.join(PLUGIN_DIR, 'test', 'sidebar-account.test.mjs'), path.join(PLUGIN_DIR, 'test', 'forge-markers.test.mjs'), path.join(PLUGIN_DIR, 'test', 'open-in-app-menu.test.mjs')], { stdio: 'inherit' });
 
 /** 官方占位（真源：官方包里 registration 原文，行号写在这里，便于 dsh 升级后复核）。 */
 const OFFICIAL_ENTRIES = [
@@ -2471,12 +2471,12 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 		for (const [needle, why] of [
 			['img[src*="open-in-app/icon/"]', '注入判据必须只认官方 open-in-app 菜单（别误伤其它菜单）'],
 			['sampleWrap.cloneNode(true)', '菜单项必须从现有项 clone（CSS-module 类名是 hash，写死会失效）'],
-			['typeof api.focusIde === "function"', 'VsSaros 菜单项必须走宿主桥 focusIde（不能页面自己开窗）'],
-			['new MutationObserver(() => scan())', '菜单是异步 portal ⇒ 必须用 MutationObserver 才能挂上'],
+			['window.vssarosDsh.openSessionWorkspace(...target)', 'VsSaros 菜单项必须带会话工作区目标走宿主桥'],
+			['new MutationObserver(() => scan(contextMenus, sessions))', '菜单是异步 portal ⇒ 必须用 MutationObserver 才能挂上'],
 			// ★ 2026-11-03 三次：独立 VsSaros 按钮必须消失（旧 chunk 缓存也可能残留 ⇒ DOM 兜底清理）
 			['removeStandaloneChip()', '无条件部件必须清理残留的独立 VsSaros 按钮（只允许在下拉里出现）'],
 			['data-vssaros-open-ide', '清理判据必须认准独立 chip 的锚点'],
-			['new KeyboardEvent("keydown", { key: "Escape", bubbles: true })', '点击 VsSaros 后必须只派发 Escape 让官方菜单自己卸载'],
+			['contextMenus.close()', '点击 VsSaros 后走官方关闭，让 React 自己卸载菜单'],
 			// ★ 2026-11-03：logo 必须与项目正式 SVG 一致（sessions-logo-dark.svg / client.brand.js BrandMark）
 			['viewBox="0 0 512 512" width="512" height="512"', 'VsSaros 图标必须用正式 512 viewBox（不许再自画 16×16 蓝底 V）'],
 			['rx="96" fill="#FFFFFF"', '必须白底 + rx96 圆角（品牌规范）'],

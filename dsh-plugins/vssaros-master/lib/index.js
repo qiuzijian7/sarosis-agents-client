@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { createExecReachabilityGuard } from "./exec-reachability.js";
 import { createExecJobBindings } from "./exec-job-binding.js";
 import { createReadonlyCodeTool } from "./readonly-code.js";
+import { conclusionSvg, hasProtectedConclusionAttachment } from "./exec-conclusion.js";
 // src/workspace-roots.ts
 /**
 * 持久化的多根工作区配置（$DSH_HOME/projects/*.code-workspace）。
@@ -1746,6 +1747,9 @@ function readsSecret(call, secret, env, P = path) {
 	}
 	const home = env.HOME;
 	const vals = [];
+	if (call.name === "present" && Array.isArray(args.files)) for (const file of args.files) {
+		if (typeof file?.path === "string" && file.path.trim()) vals.push(file.path);
+	}
 	for (const k of [
 		"file_path",
 		"path",
@@ -1870,6 +1874,9 @@ function touchesCredential(call, creds, env, P = path) {
 	}
 	const home = env.HOME;
 	const vals = [];
+	if (call.name === "present" && Array.isArray(args.files)) for (const file of args.files) {
+		if (typeof file?.path === "string" && file.path.trim()) vals.push(file.path);
+	}
 	for (const k of [
 		"file_path",
 		"path",
@@ -2044,6 +2051,14 @@ ${COMMON}`;
 - 你没有给用户出选择题的工具：需要用户点选时，用 master_report 的 ask 写清问题和选项，总管会用 master_ask_user 代问，答案会转给你。
 - 你没有给别的会话发消息的工具；有事只通过 master_report 告诉总管。
 - 总管派活开的一轮结束却没回报，插件会提醒总管——所以每轮结束前想一下要不要回报。
+
+## 按需交付结论文档
+- 只有用户直接明确要求，或总管在本任务派活中明确要求生成结论文档，才在该任务收尾时交付。普通问答、进展、等待、失败、取消和中间闸门不触发；不要越过闸门。明确指定其他格式时尊重该格式。
+- HTML 用 UTF-8，包含背景（解释清楚问题）、解决方案与实测/未验证边界、Mermaid 流程图、参考文献（只引用实际核对的来源）。在当前工作区内有权写入的任务产物目录生成文件，遵守认领；不要写凭据、实例日志或完整对话。
+- 调用现有 render_diagram，传 Mermaid flowchart 源码和 includeSvg=true，不传 saveTo。工具结果会附上不超过 7000 字符的完整 SVG；若没有完整 SVG，缩小流程图后再试，不从截断文本拼图。把完整 SVG 内嵌进 HTML，并用可展开区保留转义后的 Mermaid 源码。不要加载外部资源或嵌入可执行内容；流程图不用链接、点击指令或 HTML 节点标签。
+- 核对四节正文、完整 SVG 和引用后，先用 present 发布 HTML 成品，再用 ui_card 发一句关键结论和附件文件名。仅在本执行会话展示；卡片不用执行命令或回复按钮。渲染、写入、附件或卡片失败时说明缺项，不假报成功、不绕过审批。
+- 轻任务在原本要回报「完成」之前交付。重任务只在明确是终闸门时准备好候选文档，并在「就绪」回报里列出路径供验收；收到终闸门通过后再发布附件和卡片，不重复回报「完成」，也不提前把候选标成定稿。
+- 结论文档不替代 master_report；派活任务在原回报的 body 里记录产物绝对路径、实测结果及未验证项。原状态、作业和闸门规则不变；不要向总管会话转发附件或卡片。
 
 ## 用户直接找你时
 - 用户有时会直接在你的会话里问你、让你做事。能自己答、自己做的就直接答、直接做，不用先问总管；这种对话结束不回报，插件也不会去叫总管。
@@ -5286,10 +5301,20 @@ function apply(ctx, config = {}) {
 		const decision = await next();
 		try {
 			const member = exec?.agent?.id;
-			const jobNote = execJobs.finish(unitOf(member), member, exec, result);
+			const unit = unitOf(member);
+			const role = unit?.core.roleOf(member);
+			if (exec?.name === "present" && hasProtectedConclusionAttachment(exec, result, decision, role === "master" ? credentialPaths : [...credentialPaths, ...secretPaths])) {
+				return { kind: "block", feedback: [{ type: "text", text: "[vssaros-master 守卫] 不允许把凭据或受限日志作为交付文件。" }] };
+			}
+			const jobNote = execJobs.finish(unit, member, exec, result);
 			if (jobNote) {
 				const content = decision?.content ?? result.content ?? [];
 				return { ...decision, kind: decision?.kind ?? "accept", content: [...content, { type: "text", text: jobNote }] };
+			}
+			const svg = conclusionSvg(role, exec, result, decision);
+			if (svg) {
+				const content = decision?.content ?? result.content ?? [];
+				return { ...decision, kind: "accept", content: [...content, { type: "text", text: svg }] };
 			}
 			if (!result?.isError || !["write", "edit"].includes(exec?.name)) return decision;
 			const callerId = exec?.agent?.id;
