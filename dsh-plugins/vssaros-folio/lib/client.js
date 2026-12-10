@@ -372,9 +372,9 @@ window.__ModuleLoader__.load({
 				const current = stateRef.current;
 				if (!current.tree || !current.selection?.id) { return; }
 				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
-				setText(result.text); post('draft', { text: result.text });
-				update({ message: key + ' 已写入草稿，按保存写回磁盘' });
+				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
+				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
+				post('draft', { text: result.text });
 			};
 			const rows = [];
 			if (!selection.id) { rows.push(h('div', { key: 'empty', style: { color: C.dim, padding: '8px' } }, 'Select an element on the canvas or in Outline.')); }
