@@ -260,7 +260,7 @@ window.__ModuleLoader__.load({
 						if (current.path) { post('open', { path: current.path, text: current.text, size: current.size }); }
 						else if (current.documents[0]) { void openDocument(current.documents[0]).catch(error => update({ message: String(error.message || error) })); }
 					} else if (data.type === 'selection') {
-						update({ selection: payload, tree: stateRef.current.tree });
+						update({ selection: payload, tree: payload.tree || stateRef.current.tree });
 						if (payload.id && ui.mode === 'edit') { setUi(current => ({ ...current, rightBottom: 'Properties' })); }
 					} else if (data.type === 'tree') {
 						update({ tree: payload.tree, diagnostics: payload.diagnostics || [] });
