@@ -884,7 +884,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 		.replace(/^#![^\n]*\n/, '')
 		.replace(/^import .+;\r?$/gm, '')
 		.replaceAll('import.meta.url', "'probe'")
-		.replace(/await safeBuildProfileSeed\([^;]+;/g, "return discoverRepoPluginDirs(join(root, 'dsh-plugins'));");
+		.replace(/await safeBuildProfileSeed\([^;]+;/g, "return probeSeed(() => discoverRepoPluginDirs(join(root, 'dsh-plugins')));");
 	f.write('repo/dsh-plugins/dsh-compat.json', JSON.stringify({ bundled: '0.2.2-rc.2', versions: [{ version: '0.2.2-rc.2' }] }));
 	const names = ['@vssaros/dsh-foundation', '@tt-a1i/archify-dsh', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'vssaros-images-gen'];
 	const directories = ['vssaros-foundation', 'vssaros-archify', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'vssaros-images-gen'];
@@ -892,22 +892,30 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 	f.write('repo/dsh-plugins/not-shipped/package.json', JSON.stringify({ name: 'unapproved-package', version: '1.0.0' }));
 	f.write('repo/dsh-plugins/retired-computer/package.json', JSON.stringify({ name: '@vssaros/dsh-computer', version: '1.0.0' }));
 	for (const reused of [false, true]) {
-		let installed = reused;
-		let approvalPatchCalls = 0;
-		const discover = () => runInNewContext(`(async () => {\n${program}\n})()`, {
-			join: path.join, dirname: path.dirname, sep: path.sep, delimiter: path.delimiter,
-			UNSCOPED_SEED_PLUGINS,
-			fileURLToPath: () => path.join(f.repo, 'build/prepack-dsh-runtime.mjs'),
-			readFileSync: fs.readFileSync, readdirSync: fs.readdirSync,
-			existsSync: candidate => candidate.endsWith(`${path.sep}dsh${path.sep}lib${path.sep}bin.js`) ? installed : fs.existsSync(candidate),
-			execFileSync: (_file, args) => { if (args.includes('--version')) { return '0.2.2-rc.2\n'; } installed = true; return ''; },
-			patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
-			patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {}, prune() {}, dirSize: () => 0,
-			process: { argv: [], platform: 'win32', execPath: 'node.exe', exit: () => { throw new Error('unexpected early exit'); } },
-			console: { log() {}, error() {} },
-		});
+		const discover = () => {
+			let installed = reused;
+			let approvalPatchCalls = 0;
+			let modelEffortPatchCalls = 0;
+			return runInNewContext(`(async () => {\n${program}\n})()`, {
+				join: path.join, dirname: path.dirname, sep: path.sep, delimiter: path.delimiter,
+				UNSCOPED_SEED_PLUGINS,
+				fileURLToPath: () => path.join(f.repo, 'build/prepack-dsh-runtime.mjs'),
+				readFileSync: fs.readFileSync, readdirSync: fs.readdirSync,
+				existsSync: candidate => candidate.endsWith(`${path.sep}dsh${path.sep}lib${path.sep}bin.js`) ? installed : fs.existsSync(candidate),
+				execFileSync: (_file, args) => { if (args.includes('--version')) { return '0.2.2-rc.2\n'; } installed = true; return ''; },
+				patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
+				patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {},
+				patchDshModelEffort() { modelEffortPatchCalls++; }, prune() {}, dirSize: () => 0,
+				probeSeed(discoverPlugins) {
+					assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
+					assert.equal(modelEffortPatchCalls, 1, `apply model effort patch before seed work (reused=${reused})`);
+					return discoverPlugins();
+				},
+				process: { argv: [], platform: 'win32', execPath: 'node.exe', exit: () => { throw new Error('unexpected early exit'); } },
+				console: { log() {}, error() {} },
+			});
+		};
 		const result = await discover();
-		assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
 		assert.equal(result.length, names.length);
 		assert.equal(path.basename(result[0]), 'vssaros-foundation');
 		assert.deepEqual(Array.from(result, directory => JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).name).sort(), [...names].sort());
