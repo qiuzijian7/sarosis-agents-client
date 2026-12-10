@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F58,Q10 -->
+<!-- deep-ptc:project-cards v1 next=R20,F60,Q10 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=58 updated=2026-12-10T03:02:28.166Z -->
+<!-- card id=features kind=features rev=60 updated=2026-12-10T12:28:49.961Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -103,6 +103,8 @@
 - **F55** 随附 Deep PTC 2.3.4 按明确请求交付 HTML 结论文档（显式非 HTML 格式优先）：背景、解决方案、离线 Mermaid 设计框架及参考文献，复用文件附件与缩略卡片；普通回合不触发，保留 F33/F35。7 项回归、134 项打包守卫及类型检查通过；隔离 DSH 用本地模拟模型验证正负流程，浏览器核对 HTML，未装当前宿主或验证线上模型。
 - **F56** 聊天界面 0.2.509：会话顶部「在应用中打开 → VsSaros」按菜单捕获的会话定向打开 IDE。多根项目使用原 .code-workspace，独立工作树使用自身目录；匹配窗口优先还原，否则新开，左上角 IDE 入口不变。31 项菜单与项目回归、85 项宿主专项（含真实 IPC 接线夹具）、42 项 Windows Electron 桥协议通过；完整聊天守卫缺 clsx，未部署或点验当前桌面。
 - **F57** 随附 Master 0.6.16：执行成员按明确请求在收尾交付四节离线 HTML 和聊天缩略卡，附件和卡只在执行会话。轻任务完成回报前交付；重任务终闸门前准备候选、通过后展示。保留 master_report、认领和作业规则。22 项回归、134 项插件文件守卫通过；隔离原生工具及本地模拟模型验证一份附件、一张卡、总管零副本、规范路径拒绝，浏览器核验 HTML。未安装当前宿主；候选打包及清理由当前守卫拒绝。
+- **F58** F58 vssaros-folio 离线设计插件：独立 Git 工作树交付 @vssaros/dsh-folio 内置插件；/x/folio 有界 Host 路由、AIDemo 自带 Folio WASM 渲染器、VsSaros Dev 右栏设计器、RML 源码与布局写回、客户端注入与 Cordis bundle 接线。Dev 真机验收右栏页签、项目发现、引擎/117 个资源、新建/编辑/保存/重开/同名保护、1280×720 WASM canvas 与截图；唯一 UnrealEditor 为 19:13 外部任务既有进程，Folio 未启动新 UE。9 项定向回归和 5 项 node --check 通过；改后 compile-check-ts-native 与 valid-layers-check 受隔离工作树工具链缺失未验证。
+- **F59** F59 知识库插件按用户要求把「会话产物自动入库」改为默认开启：首次装载时在第一个有效本地库自动建「知识库列表/会话交付」专用分类并通过既有指纹/CAS 校验写入启用状态，用户手动关闭或改目标后不重开；F54 的候选、回执、重启去重、不回填、不自动同步飞书及手动导入行为不变。验证：状态 15 项、双端 UI 8 项、隔离 Host 11 项、语法检查、compile-check-ts-native、valid-layers-check 通过；check-all 全集中 check-kb-kblist 与 check-kb-doc-route 的失败经 HEAD 基线对照为既有问题。只改仓库，未写当前运行宿主状态。
 
 
 ## Completed tasks / 已完成任务

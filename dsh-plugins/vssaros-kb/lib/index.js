@@ -97,7 +97,7 @@ import { kernelStaleCheck, rebuildKernelCache } from './core/kbKernelBuild.js';
 
 // P2 素材转文本（§16.12）：PDF → 同名 .md（python ＋ 随包脚本 ✓），挂在 kb_build 的枚举之前 ✓
 import { resolvePythonPath, stageDocSourcesToText } from './core/kbDocExtract.js';
-import { createArchiveState } from './core/kbSessionArchiveSettings.js';
+import { DEFAULT_ARCHIVE_CATEGORY, createArchiveState, provisionArchiveDefault } from './core/kbSessionArchiveSettings.js';
 import { ARCHIVE_RECORD, archiveProjection, installSessionArchiveHost } from './core/kbSessionArchiveHost.js';
 import { archiveTargetFingerprint, readArchiveOriginal, verifyArchiveDerivedTargets } from './core/kbSessionArchiveWriter.js';
 
@@ -6702,6 +6702,36 @@ async function resolveArchiveVault(config, vaultId) {
 	return vaults.find(vault => vault.id === vaultId)?.dir;
 }
 
+/** Default-on once: create the dedicated local category on the first eligible vault, then enable through the normal guarded state path. */
+async function ensureArchiveDefaultCategory(config, vaultId, category) {
+	const vaultRoot = await resolveArchiveVault(config, vaultId);
+	if (!vaultRoot) { return false; }
+	const target = resolveOrganizePath(vaultRoot, category);
+	if (!target.inside) { return false; }
+	try {
+		await mkdir(target.abs, { recursive: true });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function provisionDefaultArchive(config, archiveState) {
+	try {
+		const { vaults } = await listAllVaults(kbRootOf(config), config, { withDocs: false });
+		const vaultId = vaults.find(vault => typeof vault?.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(vault.id))?.id;
+		if (!vaultId) { return; }
+		const done = await provisionArchiveDefault(archiveState, {
+			vaultId,
+			category: DEFAULT_ARCHIVE_CATEGORY,
+			ensureCategory: (id, category) => ensureArchiveDefaultCategory(config, id, category),
+		});
+		if (!done) { console.warn('[vssaros-kb] session archive default provisioning unavailable'); }
+	} catch (error) {
+		console.warn('[vssaros-kb] session archive default provisioning unavailable: ' + String(error?.message ?? error));
+	}
+}
+
 function setupSessionArchive(config) {
 	const dir = dataRootOf(config);
 	return createArchiveState({ dir, requireFingerprint: true, getTargets: async () => {
@@ -9916,13 +9946,15 @@ export function apply(ctx, config = {}) {
 		},
 		});
 		if (endRoute) {
-			void sessionArchiveAppender().then(append => {
+			void sessionArchiveAppender().then(async append => {
 				if (!active) { return; }
 				const sessions = page.get('sessions');
 				const projections = page.get('sessionProjections');
 				if (!sessions || !projections || !append) { return; }
 				archiveProjectionDispose = projections.register(archiveProjection());
 				const state = setupSessionArchive(config);
+				await provisionDefaultArchive(config, state);
+				if (!active) { return; }
 				archiveHost = installSessionArchiveHost(page, {
 					archiveState: state,
 					resolveVault: id => resolveArchiveVault(config, id),

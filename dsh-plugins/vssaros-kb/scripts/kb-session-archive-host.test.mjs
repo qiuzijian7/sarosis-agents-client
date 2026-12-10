@@ -491,15 +491,21 @@ test('product apply authenticates archive settings, enforces CAS, and publishes 
 		}
 		const readyBy = Date.now() + 2_000;
 		let initial = await request('GET');
-		while (initial.status === 503 && Date.now() < readyBy) { await delay(10); initial = await request('GET'); }
+		while (Date.now() < readyBy) {
+			if (initial.status === 200 && initial.body?.settings?.enabled === true) { break; }
+			await delay(10);
+			initial = await request('GET');
+		}
 		assert.equal(initial.status, 200, JSON.stringify(initial));
+		assert.equal(initial.body.settings.enabled, true, 'default provisioning must enable the dedicated category');
 		assert.equal(initial.responseHeaders['cache-control'], 'no-store');
 		assert.deepEqual(initial.body, {
 			ok: true,
-			settings: { enabled: false, vaultId: null, category: null, revision: 0, changedAt: 0 },
+			settings: { enabled: true, vaultId, category, revision: 1, changedAt: initial.body.settings.changedAt },
 			targets: [{ vaultId, name: 'Isolated route vault', categories: [category] }],
 		});
-		const settings = { enabled: true, vaultId, category, expectedRevision: initial.body.settings.revision };
+		assert.ok(initial.body.settings.changedAt > 0, 'default provisioning must record a change time');
+		const settings = { enabled: true, vaultId, category, expectedRevision: 1 };
 		const json = { 'content-type': 'application/json' };
 		assert.equal((await request('GET', { peer: null })).status, 401);
 		assert.equal((await request('GET', { peer: guest })).status, 403);
@@ -517,9 +523,12 @@ test('product apply authenticates archive settings, enforces CAS, and publishes 
 		assert.equal(invalid.body.code, 'invalid_target');
 		assert.equal((await request('POST', { body: { ...settings, path: vault }, headers: json })).status, 400);
 		assert.deepEqual((await request('GET')).body, initial.body, 'rejected requests must not mutate configuration');
-		const saved = await request('POST', { body: settings, headers: json });
+		const disabled = await request('POST', { body: { ...settings, enabled: false }, headers: json });
+		assert.equal(disabled.status, 200, JSON.stringify(disabled));
+		assert.deepEqual(disabled.body.settings, { enabled: false, vaultId, category, revision: 2, changedAt: disabled.body.settings.changedAt });
+		const saved = await request('POST', { body: { ...settings, expectedRevision: 2 }, headers: json });
 		assert.equal(saved.status, 200, JSON.stringify(saved));
-		assert.deepEqual(saved.body.settings, { enabled: true, vaultId, category, revision: 1, changedAt: saved.body.settings.changedAt });
+		assert.deepEqual(saved.body.settings, { enabled: true, vaultId, category, revision: 3, changedAt: saved.body.settings.changedAt });
 		assert.ok(saved.body.settings.changedAt > 0);
 		const stale = await request('POST', { body: { ...settings, enabled: false }, headers: json });
 		assert.equal(stale.status, 409);
@@ -576,7 +585,7 @@ test('product apply authenticates archive settings, enforces CAS, and publishes 
 			}
 			assert.deepEqual(state.pending, []);
 		assert.equal(state.completed.length, 1);
-		assert.deepEqual(state.completed[0], { sessionId: session.id, turn: 1, revision: 1,
+		assert.deepEqual(state.completed[0], { sessionId: session.id, turn: 1, revision: 3,
 			from: f.eventsOf(session, 'turn/start')[0].seq, to: f.eventsOf(session, 'turn/end')[0].seq });
 		const outside = join(f.root, 'outside-index');
 		assert.equal((await request('GET', { url: '/x/kb/api/view-data' })).status, 200);
