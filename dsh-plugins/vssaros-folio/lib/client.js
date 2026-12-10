@@ -189,6 +189,7 @@ window.__ModuleLoader__.load({
 		function FolioDesigner(props) {
 			const [state, update] = useFolioState();
 			const frameRef = React.useRef(null);
+			const bootPayloadRef = React.useRef(null);
 			const nonceRef = React.useRef('folio-' + Math.random().toString(36).slice(2));
 			const stateRef = React.useRef(state);
 			stateRef.current = state;
@@ -222,7 +223,8 @@ window.__ModuleLoader__.load({
 						const [engine, assets] = await Promise.all([api('/api/engine'), api('/api/assets')]);
 						if (disposed) { return; }
 						update({ phase: 'renderer', project, documents: project.documents || [] });
-						post('boot', { script: engine.script, wasm: engine.wasm, assets: assets.assets || [] });
+						bootPayloadRef.current = { script: engine.script, wasm: engine.wasm, assets: assets.assets || [] };
+					post('boot', bootPayloadRef.current);
 					} catch (error) {
 						if (!disposed) { update({ phase: 'error', message: String(error.message || error) }); }
 					}
@@ -237,7 +239,9 @@ window.__ModuleLoader__.load({
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 					if (event.source !== frameRef.current?.contentWindow) { return; }
 					const payload = data.payload || {};
-					if (data.type === 'ready') {
+					if (data.type === 'ping') {
+					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
+				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
 						if (current.path) { post('open', { path: current.path, text: current.text, size: current.size }); }
