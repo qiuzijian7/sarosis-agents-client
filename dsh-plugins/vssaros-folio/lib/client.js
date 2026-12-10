@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
 		const h = React.createElement;
 		const frameModule = { exports: {} };
 		(function (module, exports) {
-		// 独立 iframe 内的 Folio WASM 渲染器封装。
+				// 独立 iframe 内的 Folio WASM 渲染器封装。
 		exports.frameHtml = function frameHtml() {
 			return `<!doctype html><html><head><meta charset=\"utf-8\"><style>
 		html,body{margin:0;padding:0;background:#1b1b1b;color:#d8d8d8;font:12px system-ui,sans-serif;overflow:hidden}
@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
 		#status{position:absolute;left:8px;top:8px;padding:4px 8px;background:#252526e8;border-radius:4px;max-width:90%;display:none;white-space:pre-wrap}
 		</style></head><body><div id=\"surface\"><div id=\"outline\"></div><div id=\"handle\"></div></div><div id=\"status\"></div><script>
 		(function(){
-		const nonce=new URLSearchParams(location.search).get('nonce')||'';
+		const nonce=(window.__VSSAROS_FOLIO_NONCE__||'');
 		let module=null,engine=null,tree=null,selection=null,documentPath='',draft='',frameStarted=false;
 		let width=1280,height=720,scale=1,drag=null;
 		const surface=document.getElementById('surface'),outline=document.getElementById('outline'),handle=document.getElementById('handle'),status=document.getElementById('status');
@@ -310,7 +310,7 @@ window.__ModuleLoader__.load({
 				h('div', { style: styles.split },
 					h('textarea', { style: styles.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' }),
 					h('div', { style: styles.preview, 'data-vssaros-folio': 'preview' },
-						h('iframe', { ref: frameRef, style: styles.frame, title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameHtml(), src: 'about:blank?nonce=' + nonceRef.current, 'data-vssaros-folio': 'frame' }))),
+						h('iframe', { ref: frameRef, style: styles.frame, title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameHtml().replace('__VSSAROS_FOLIO_NONCE__', JSON.stringify(nonceRef.current)), 'data-vssaros-folio': 'frame' }))),
 				h('div', { style: styles.inspector, 'data-vssaros-folio': 'inspector' }, state.selection?.id
 					? ['选中 ' + selection.id + ' · ' + (selection.inspection?.tag || '') + ' · 位置 [' + rect.map(value => Math.round(value)).join(', ') + '] · left ' + (computed.left || '-') + ' · top ' + (computed.top || '-') + ' · width ' + (computed.width || '-') + ' · height ' + (computed.height || '-') + '\n拖动元素调整位置，拖动右下角调整尺寸；改动写入草稿后按保存。',
 						...(state.diagnostics || []).slice(0, 3).map(entry => entry.code + ' ' + entry.message)]
