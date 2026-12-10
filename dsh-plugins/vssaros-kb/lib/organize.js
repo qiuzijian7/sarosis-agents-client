@@ -361,7 +361,7 @@ export async function readNotesForGraph(notesDir) {
  * @param {string} notesDir
  * @returns {Promise<{ written: string[], unchanged: string[], scanned: number }>}
  */
-export async function maintainNavigation(notesDir) {
+export async function maintainNavigation(notesDir, { allowLegacyFallback = true } = {}) {
 	// 「算不算笔记」由纯模块裁决（与对账探针同一函数 ✓ ⇒ 规则只有一处 ✓）
 	const notes = selectNoteFiles(await readNotesTree(notesDir));
 	const files = buildNavigationFiles(notes);
@@ -384,7 +384,8 @@ export async function maintainNavigation(notesDir) {
 		const vaultRoot = dirname(notesDir);
 		navDir = join(vaultRoot, '.kb', 'nav');
 		await mkdir(navDir, { recursive: true });
-	} catch {
+	} catch (error) {
+		if (!allowLegacyFallback) { throw error; }
 		navDir = notesDir;
 	}
 	for (const [name, content] of [['index.md', files.index], ['overview.md', files.overview], ['insights.md', insights.content]]) {

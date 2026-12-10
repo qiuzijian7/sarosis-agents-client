@@ -14,6 +14,11 @@ import { fileURLToPath } from 'node:url';
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 
 const STEPS = [
+	{ file: 'kb-session-archive-candidates.test.mjs', desc: '自动入库：真实交付候选和定稿标记' },
+	{ file: 'kb-session-archive-state.test.mjs', desc: '自动入库：设置代次与持久队列' },
+	{ file: 'kb-session-archive-writer.test.mjs', desc: '自动入库：文件围栏、写入与原件' },
+	{ file: 'kb-session-archive-feishu.test.mjs', desc: '自动入库：远端发布隔离（离线假 CLI）' },
+	{ file: 'check-kb-session-archive-ui.mjs', desc: '自动入库：双端设置交互' },
 	// ★ 2026-11-10：知识库根配置以 dsh 侧为唯一真源 +「选中的根直接当唯一库根」
 	{ file: 'check-kb-root-config.mjs', desc: '根配置：绝对路径校验 / 单根模式 / 页面快照 / 存量兼容' },
 	{ file: 'check-kb-vault-selection.mjs', desc: '有效库选择：陈旧当前 ID / list-read-build-write 一致 / 多库拒绝歧义 / 当前库上报' },

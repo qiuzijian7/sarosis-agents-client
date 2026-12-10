@@ -34,6 +34,9 @@ import { spawnSync } from 'node:child_process';
 const SYS_FILES = new Set(['index.md', 'overview.md', 'insights.md', 'log.md', 'lint-report.md', 'dedup-report.md']);
 /** 目录跳过（工具/配置目录）。 */
 const SKIP_DIRS = new Set(['.obsidian', '.workbuddy', '.trash', 'node_modules', '.git']);
+// Mirrors the reserved raw directory and managed filename produced by kbSessionArchiveWriter.js.
+const ARCHIVE_RAW_DIR = '数据源/raw/.session-archive';
+const ARCHIVE_NOTE_NAME = /--[0-9a-f]{64}(?:-[0-9]+)?[.]md$/i;
 
 const INDEX_FILE = '.kb/feishu-sync.json';
 const LOG_FILE = '.kb/feishu-sync.log';   // ★ 2026-11-02：日志收进 .kb/
@@ -80,6 +83,7 @@ function parseArgs(argv) {
 		autoCreateSpaces: true,
 		/** 本地已删除的文档是否同时移除远端节点（默认关，安全）。 */
 		prune: false,
+		automatic: false,
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
@@ -101,6 +105,7 @@ function parseArgs(argv) {
 		else if (a === '--auto-create-spaces') { out.autoCreateSpaces = true; }
 		else if (a === '--no-auto-create-spaces') { out.autoCreateSpaces = false; }
 		else if (a === '--prune') { out.prune = true; }
+		else if (a === '--automatic') { out.automatic = true; }
 		else if (a === '--refresh-remote') { out.refreshRemote = true; }
 	else if (a === '--plan-file') { out.planFile = next(); }
 		else if (a === '--space-map') { out.spaceMap = next(); }
@@ -124,6 +129,7 @@ const USAGE = `kb-feishu-sync — 知识库 → 飞书同步（规则见 doc/kb-
                                      [--parent my_library | <folderToken>] [--limit N] [--interval ms]
                                      [--on-conflict overwrite | skip] [--identity bot | user]
                                      [--category-depth N] [--no-auto-create-spaces] [--prune]
+                                     [--automatic（仅同步非本地专用笔记）]
                                      [--plan-file <path>（写本次报告：计划/结果逐篇；UTF-8，dry-run 也写）]
                                     [--refresh-remote（配 --apply；重建远端指纹基线）]
 
@@ -190,7 +196,7 @@ const IMAGE_REF_RE = new RegExp(`!\\[\\[([^\\]\\n]+\\.(?:${IMAGE_EXT}))\\]\\]|!\
  * 定位插图，再删除占位文本。
  * @returns `{ markdown, images: [{ placeholder, ref, absPath }] }`（absPath 为空 ⇒ 文件不存在，跳过）
  */
-export function extractImages(markdown, noteDir) {
+export function extractImages(markdown, noteDir, isPrivatePath) {
 	const missing = [];
 	const inline = [];
 	const images = [];
@@ -199,6 +205,7 @@ export function extractImages(markdown, noteDir) {
 		const ref = String(obsRef ?? mdRef ?? '').trim();
 		if (!ref || /^https?:|^data:|^file:/i.test(ref) || ref.startsWith('/')) { return _m; } // 远程/绝对引用不处理
 		const absPath = path.resolve(noteDir, ref);
+		if (isPrivatePath?.(absPath)) { return ''; }
 		if (!fs.existsSync(absPath)) { missing.push(ref); return _m; } // 找不到文件：保留原样并记录（调用方告警）
 
 		// ⚠ 插图用的是 `block_replace`（**整块**替换）⇒ 占位必须独占段落，
@@ -243,7 +250,7 @@ export function findBlockIdByText(xml, text) {
  *     临时 xml 也写到该目录（用完即删）。
  *  3. `path` 必须是**本地相对路径**（`<img img_key="token">` 会报 `Image resource resolve failed`）。
  */
-function insertImages(docToken, images, noteDir, interval) {
+function insertImages(docToken, images, noteDir, interval, isPrivatePath) {
 	let ok = 0;
 	if (!images.length) { return ok; }
 
@@ -256,6 +263,8 @@ function insertImages(docToken, images, noteDir, interval) {
 	}
 
 	for (const img of images) {
+		// The path may have changed while the CLI was fetching the document structure.
+		if (isPrivatePath?.(img.absPath)) { continue; }
 		if (!img.standalone) {
 			console.warn(`        ↳ ⚠ 行内/表格内图片无法自动插入（占位 ${img.placeholder} 保留）：${img.ref}`);
 			continue;
@@ -314,7 +323,7 @@ const ATTACH_REF_RE = new RegExp(`!\\[\\[([^\\]\\n]+\\.(?:${ATTACH_EXT}))\\]\\]`
  * 抽取正文中的本地 HTML 附件引用并替换为占位标记。
  * @returns `{ markdown, attachments: [{ placeholder, ref, absPath, name, standalone }], missing, inline }`
  */
-export function extractAttachments(markdown, noteDir) {
+export function extractAttachments(markdown, noteDir, isPrivatePath) {
 	const missing = [];
 	const inline = [];
 	const attachments = [];
@@ -323,6 +332,7 @@ export function extractAttachments(markdown, noteDir) {
 		const ref = String(ref0 ?? '').trim();
 		if (!ref || /^https?:|^data:|^file:/i.test(ref) || ref.startsWith('/')) { return _m; } // 远程/绝对引用不处理
 		const absPath = path.resolve(noteDir, ref);
+		if (isPrivatePath?.(absPath)) { return ''; }
 		if (!fs.existsSync(absPath)) { missing.push(ref); return _m; } // 找不到文件：保留原样并记录
 
 		// 与图片同理：block_replace 是**整块**替换 ⇒ 占位必须独占段落
@@ -340,7 +350,7 @@ export function extractAttachments(markdown, noteDir) {
 }
 
 /** 把占位块替换为 `<figure view-type="Preview"><source/></figure>`（与 insertImages 同构）。 */
-function insertAttachments(docToken, attachments, noteDir, interval) {
+function insertAttachments(docToken, attachments, noteDir, interval, isPrivatePath) {
 	let ok = 0;
 	if (!attachments.length) { return ok; }
 
@@ -352,6 +362,7 @@ function insertAttachments(docToken, attachments, noteDir, interval) {
 	}
 
 	for (const att of attachments) {
+		if (isPrivatePath?.(att.absPath)) { continue; }
 		if (!att.standalone) {
 			console.warn(`        ↳ ⚠ 行内/表格内附件无法自动插入（占位 ${att.placeholder} 保留）：${att.ref}`);
 			continue;
@@ -392,6 +403,47 @@ export function splitFrontmatter(raw) {
 	const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
 	if (!m) { return { frontmatter: null, body: raw, header: '' }; }
 	return { frontmatter: m[1], body: raw.slice(m[0].length), header: m[0] };
+}
+
+function managedArchive(rel, frontmatter, record) {
+	return record?.sessionArchive === true || ARCHIVE_NOTE_NAME.test(rel)
+		|| /^(?:sessionArchiveVisibility:[ \t]*['" ]*local-only['" ]*(?:#[^\r\n]*)?|sessionArchiveKey:[ \t]*['" ]*[a-f0-9]{64}['" ]*(?:#[^\r\n]*)?)[ \t]*\r?$/im.test(frontmatter ?? '');
+}
+
+function insidePath(root, target) {
+	const rel = path.relative(root, target);
+	return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function canonicalPath(file) {
+	try { return fs.realpathSync.native(file); } catch { return null; }
+}
+
+function archiveRawPath(vaultRoot, file, canonical = canonicalPath(file)) {
+	const rawRoot = path.join(vaultRoot, ARCHIVE_RAW_DIR);
+	if (insidePath(rawRoot, file)) { return true; }
+	const canonicalRawRoot = canonicalPath(rawRoot);
+	return !!(canonical && canonicalRawRoot && insidePath(canonicalRawRoot, canonical));
+}
+
+function privateArchiveReference(vaultRoot, noteDir, ref) {
+	ref = ref.trim();
+	if (/^https?:|^data:/i.test(ref)) { return false; }
+	const plain = ref.replace(/^<|>$/g, '').replace(/^file:\/\/\/(?=[a-z]:)/i, '').replace(/^file:\/\//i, '').split(/[?#]/, 1)[0];
+	let decoded = plain;
+	try { decoded = decodeURIComponent(plain); } catch { /* leave literal paths intact */ }
+	return [...new Set([plain, decoded])].some(candidate => {
+		const file = path.resolve(noteDir, candidate.replace(/[\\/]/g, path.sep));
+		return archiveRawPath(vaultRoot, file);
+	});
+}
+
+function stripPrivateArchiveLinks(markdown, isPrivateReference) {
+	// Archive notes use percent-encoded relative Markdown links; Obsidian embeds use unencoded paths.
+	return markdown.replace(/!?\[\[([^\]\r\n]+)\]\]|!?\[([^\]\r\n]*)\]\(<?([^\s)<>]+)>?(?:[ \t]+"[^"\r\n]*")?\)/g, (match, wiki, label, target) => {
+		const [ref, alias] = wiki?.split('|') ?? [];
+		return isPrivateReference(ref ?? target) ? (alias ?? label ?? '') : match;
+	});
 }
 
 /** 从 frontmatter 文本解析 feishu 块（简化 YAML：只取两层键值）。 */
@@ -526,7 +578,7 @@ function updateMindmaps(args, idx, plan, spaces, logLines) {
 	 */
 	const liveSpaceIds = new Set(Object.values(spaces || {}).map(s => s?.spaceId).filter(Boolean));
 	for (const sid of Object.keys(idx.mindmaps)) {
-		if (!liveSpaceIds.has(sid)) {
+		if (!liveSpaceIds.has(sid) && !args.protectedMindmaps?.has(sid)) {
 			delete idx.mindmaps[sid];
 			console.log(`[mindmap] ℹ 清理已不在当前映射内的导图记录：${sid}`);
 		}
@@ -550,6 +602,8 @@ function updateMindmaps(args, idx, plan, spaces, logLines) {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kbmind-'));
 	try {
 		for (const [spaceId, entries] of groups) {
+			// Rebuilding a mindmap destroys the old remote node. Do not drop manually published archive titles.
+			if (idx.mindmaps[spaceId] && args.protectedMindmaps?.has(spaceId)) { continue; }
 			const key = Object.keys(spaces).find(k => spaces[k]?.spaceId === spaceId);
 			const rootText = spaces[key]?.name || key || '知识库';
 			const nodes = buildMindmapNodes(rootText, entries);
@@ -940,6 +994,7 @@ function walk(dir, acc) {
 export function collectPlan(vaultRoot, srcDirs, opts = {}) {
 	const depth = opts.categoryDepth ?? 1;
 	const idx = opts.index ?? loadIndex(vaultRoot);
+	const canonicalVault = opts.automatic ? canonicalPath(vaultRoot) : null;
 	// token → 历史记录：文件被**改名 / 移动**后 rel 变化，新路径在索引里查不到历史 ⇒
 	// 用 frontmatter 的 token 反查，即可拿到上次落点（space）与节点（node）。
 	// 这是「类别改名后复用原知识库」「搬迁无需额外 API 反查」的前提。
@@ -951,12 +1006,27 @@ export function collectPlan(vaultRoot, srcDirs, opts = {}) {
 	for (const src of srcDirs) {
 		const root = path.join(vaultRoot, ...src.split('/'));
 		if (!fs.existsSync(root)) { continue; }
+		if (opts.automatic) {
+			const target = canonicalPath(root);
+			if (!canonicalVault || !target || !insidePath(canonicalVault, target) || archiveRawPath(vaultRoot, root, target)) { continue; }
+		}
 		for (const file of walk(root, [])) {
+			if (opts.automatic) {
+				const target = canonicalPath(file);
+				if (!target || !insidePath(canonicalVault, target) || archiveRawPath(vaultRoot, file, target)) { continue; }
+			}
 			let raw;
 			try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
 			const rel = path.relative(vaultRoot, file).replace(/\\/g, '/');
+			const { frontmatter } = splitFrontmatter(raw.replace(/^\uFEFF/, ''));
+			const feishu = parseFeishuBlock(frontmatter);
+			const rec = idx.files[rel] ?? (feishu?.token ? byToken.get(feishu.token) : undefined) ?? {};
+			const sessionArchive = managedArchive(rel, frontmatter, rec);
+			if (opts.automatic && sessionArchive) {
+				opts.onSkippedArchive?.({ token: feishu?.token || rec.token, node: feishu?.node || rec.node, space: feishu?.space || rec.space });
+				continue;
+			}
 			const hash = contentHash(raw);
-			const feishu = parseFeishuBlock(splitFrontmatter(raw).frontmatter);
 			const title = titleOf(rel);
 			// 「文件名（= 标题）变化」同样需要同步：CLI 1.0.9x 的 update 不带 --new-title，
 			// 需额外调 `drive +update-title`。这里把它**提升为 update 动作**，从而复用同一条通路
@@ -966,10 +1036,9 @@ export function collectPlan(vaultRoot, srcDirs, opts = {}) {
 			const titleChanged = !!feishu?.token && prevTitle !== '' && prevTitle !== title;
 			const action = !feishu?.token ? 'create' : (feishu.hash === hash && !titleChanged ? 'skip' : 'update');
 			const category = categoryOf(rel, src, depth);
-			// 历史记录：优先按路径取；改名/移动后按 token 兜底（见上 byToken 说明）
-			const rec = idx.files[rel] ?? (feishu?.token ? byToken.get(feishu.token) : undefined) ?? {};
 			plan.push({
 				file, rel, hash, action, feishu, src, category, title, prevTitle,
+				...(sessionArchive ? { sessionArchive: true } : {}),
 				prevSpace: rec.space,   // 上次同步落到的知识库（用于检测「换了类别」）
 				prevNode: rec.node,     // 上次同步的 wiki 节点（跨知识库移动需要）
 			});
@@ -1291,7 +1360,24 @@ function main() {
 	}
 
 	const idx = loadIndex(args.vault);
-	const plan = collectPlan(args.vault, args.src, { categoryDepth: args.categoryDepth, index: idx });
+	const archiveTokens = new Set();
+	const archiveNodes = new Set();
+	const protectedMindmaps = new Set();
+	const protectArchive = ({ token, node, space }) => {
+		if (!token && !node) { return; }
+		if (token) { archiveTokens.add(token); }
+		if (node) { archiveNodes.add(node); }
+		if (space) { protectedMindmaps.add(space); }
+		else { for (const id of Object.keys(idx.mindmaps)) { protectedMindmaps.add(id); } }
+	};
+	if (args.automatic) {
+		for (const [rel, rec] of Object.entries(idx.files)) {
+			if (managedArchive(rel, null, rec) || archiveRawPath(args.vault, path.join(args.vault, rel))) { protectArchive(rec ?? {}); }
+		}
+		args.protectedMindmaps = protectedMindmaps;
+	}
+	const plan = collectPlan(args.vault, args.src, { categoryDepth: args.categoryDepth, index: idx, automatic: args.automatic, onSkippedArchive: protectArchive })
+		.filter(p => !archiveTokens.has(p.feishu?.token) && !archiveNodes.has(p.feishu?.node || p.prevNode));
 
 	// ── 刷新远端基线（--refresh-remote）：把 remoteHash 更新为当前远端实算值 ──
 	// 用途：① lark-cli 升级改变 fetch 导出格式后重建基线（否则下次同步会**大面积误报**「远端被手工修改」）；
@@ -1482,6 +1568,7 @@ function main() {
 				idx.files[p.rel] = {
 					token: p.feishu?.token, hash: p.feishu?.hash ?? p.hash,
 					space: p.targetSpace ?? '', node: moveNode, url: p.feishu?.url ?? '',
+					...(p.sessionArchive ? { sessionArchive: true } : {}),
 				};
 			}
 			done++;
@@ -1495,7 +1582,8 @@ function main() {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kbsync-'));
 		try {
 			const raw = fs.readFileSync(p.file, 'utf8');
-			const { body } = splitFrontmatter(raw);
+			const { frontmatter, body } = splitFrontmatter(raw.replace(/^\uFEFF/, ''));
+			if (args.automatic && managedArchive(p.rel, frontmatter, idx.files[p.rel])) { continue; }
 
 			// 远端手改检测（规格 §2.2）：比对「远端态指纹」——同步完成后记录的 remoteHash
 			// 与当前 fetch 到的远端指纹。⚠ 不能拿本地原文 hash 比（飞书 markdown 是转换后形态，
@@ -1540,10 +1628,13 @@ function main() {
 
 			// 正文预处理：不注入 `# ${title}`（文档标题已由 --title 设置，注入会造成重复 H1）
 			// 图片链路：本地图片引用 → 占位标记（同步后逐张处理）
-			const prepared = extractImages(prepareMarkdownForSync(body.trim()), path.dirname(p.file));
+			const noteDir = path.dirname(p.file);
+			const isPrivatePath = args.automatic ? file => archiveRawPath(args.vault, file) : undefined;
+			const publicBody = args.automatic ? stripPrivateArchiveLinks(body, ref => privateArchiveReference(args.vault, noteDir, ref)) : body;
+			const prepared = extractImages(prepareMarkdownForSync(publicBody.trim()), noteDir, isPrivatePath);
 			// ★ 2026-09-24：HTML 附件链路（飞书把 text/html 附件渲染成可预览的 file block ⇒
 			//   「html 作为附件传入即可正常渲染」）—— 在图片抽取之后跑，两者引号不重叠。
-			const preparedFiles = extractAttachments(prepared.markdown, path.dirname(p.file));
+			const preparedFiles = extractAttachments(prepared.markdown, noteDir, isPrivatePath);
 			// 2026-09-23：mermaid / drawio 在飞书里只会显示为**代码块源码**（飞书不渲染、且图片不支持 SVG）
 			// ⇒ 如实告警，避免用户以为「图已经同步过去了」。
 			const diagrams = detectUnrenderableDiagrams(body);
@@ -1610,12 +1701,12 @@ function main() {
 			// 图片插入必须在「记录 remoteHash」之前 —— 否则远端内容已被插图改变，
 			// 记录的指纹与实际不符，下次同步会误报「远端被手工修改」。
 			if (prepared.images.length) {
-				const inserted = insertImages(token, prepared.images, path.dirname(p.file), args.interval);
+				const inserted = insertImages(token, prepared.images, noteDir, args.interval, isPrivatePath);
 				console.log(`      ${inserted}/${prepared.images.length} 张图片插入完成`);
 			}
 			// HTML 附件插入（同为 block_replace 链路；必须在「记录 remoteHash」之前）
 			if (preparedFiles.attachments.length) {
-				const insertedFiles = insertAttachments(token, preparedFiles.attachments, path.dirname(p.file), args.interval);
+				const insertedFiles = insertAttachments(token, preparedFiles.attachments, noteDir, args.interval, isPrivatePath);
 				console.log(`      ${insertedFiles}/${preparedFiles.attachments.length} 个 HTML 附件插入完成`);
 			}
 
@@ -1648,7 +1739,8 @@ function main() {
 				syncedAt: new Date().toISOString(),
 			};
 			fs.writeFileSync(p.file, upsertFeishuBlock(raw, block), 'utf8');
-			idx.files[p.rel] = { token, hash: p.hash, space: p.targetSpace ?? '', node: nodeToken, url: block.url };
+			idx.files[p.rel] = { token, hash: p.hash, space: p.targetSpace ?? '', node: nodeToken, url: block.url,
+				...(p.sessionArchive ? { sessionArchive: true } : {}) };
 			console.log(`[${p.action}] ✓ ${p.rel} → ${token}`);
 			logLines.push(`${new Date().toISOString()} ${p.action} ${p.rel} ${token}`);
 			done++;
@@ -1676,12 +1768,27 @@ function main() {
 	}
 
 	// prune 保险丝：任何仍被现存文档引用的 token 绝不删除
-	const liveTokens = new Set(plan.map(p => p.feishu?.token).filter(Boolean));
+	const liveTokens = new Set([...archiveTokens, ...plan.map(p => p.feishu?.token).filter(Boolean)]);
 
 	// ── prune（可选，默认关；用户 2026-09-21 确认「默认保留远端，可显式开启清理」） ──
 	if (args.prune) {
 		const localRels = new Set(plan.map(p => p.rel));
-		const orphans = Object.keys(idx.files).filter(rel => !localRels.has(rel));
+		const canonicalVault = args.automatic ? canonicalPath(args.vault) : null;
+		const scannedRoots = args.automatic ? args.src.map(src => path.join(args.vault, src)).filter(root => {
+			const target = canonicalPath(root);
+			if (!canonicalVault || !target || !insidePath(canonicalVault, target) || archiveRawPath(args.vault, root, target)) { return false; }
+			try { return fs.statSync(target).isDirectory(); } catch { return false; }
+		}) : [];
+		const orphans = Object.keys(idx.files).filter(rel => {
+			if (localRels.has(rel)) { return false; }
+			if (!args.automatic) { return true; }
+			const rec = idx.files[rel];
+			const file = path.join(args.vault, rel);
+			if (managedArchive(rel, null, rec) || liveTokens.has(rec?.token) || archiveNodes.has(rec?.node) || archiveRawPath(args.vault, file)) { return false; }
+			// A skipped or out-of-scope file is not a deletion. An unreadable path is not proof of absence.
+			if (!scannedRoots.some(root => insidePath(root, file))) { return false; }
+			try { fs.lstatSync(file); return false; } catch (error) { return error.code === 'ENOENT'; }
+		});
 		if (orphans.length) {
 			console.log(`\n[prune] 本地已删除 ${orphans.length} 篇${args.dryRun ? '（预览，不执行）' : ''}：`);
 			for (const rel of orphans) {
@@ -1694,6 +1801,7 @@ function main() {
 				if (args.dryRun) { console.log(`  · ${rel} → 将移除远端节点`); continue; }
 				const nodeToken = rec?.node || (rec?.token ? resolveNodeToken(rec.token) : '');
 				if (!nodeToken) { console.warn(`  · ⚠ ${rel}: 无 node_token，跳过（远端保留）`); continue; }
+				if (archiveNodes.has(nodeToken)) { continue; }
 				// ⚠ 必须带 `--obj-type`（缺了 CLI 直接拒绝，见 mindmap 删除处的实测说明）；
 				//   被同步的笔记统一是 docx。
 				const r = lark(['wiki', '+node-delete', '--node-token', nodeToken, '--obj-type', 'docx', '--yes']);

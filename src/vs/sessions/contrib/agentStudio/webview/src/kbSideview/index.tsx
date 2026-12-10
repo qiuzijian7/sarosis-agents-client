@@ -991,6 +991,168 @@ export async function requestKbSettings(init: RequestInit = {}, timeoutMs = 60_0
 	} finally { clearTimeout(timer); }
 }
 
+interface ArchiveDraft { enabled: boolean; vaultId: string | null; category: string | null }
+interface ArchiveSettings extends ArchiveDraft { revision: number; changedAt: number }
+interface ArchiveTarget { vaultId: string; name?: string; categories: string[] }
+interface ArchiveResponse { ok?: boolean; code?: string; settings?: ArchiveSettings; targets?: ArchiveTarget[] }
+
+function validArchiveSettings(settings?: ArchiveSettings): settings is ArchiveSettings {
+	return Boolean(settings && typeof settings.enabled === 'boolean'
+		&& Number.isSafeInteger(settings.revision) && settings.revision >= 0
+		&& Number.isSafeInteger(settings.changedAt) && settings.changedAt >= 0
+		&& ((typeof settings.vaultId === 'string' && settings.vaultId && typeof settings.category === 'string' && settings.category)
+			|| (!settings.enabled && settings.vaultId === null && settings.category === null)));
+}
+
+function validArchiveTargets(targets?: ArchiveTarget[]): targets is ArchiveTarget[] {
+	return Array.isArray(targets) && targets.every(item => item && typeof item.vaultId === 'string' && item.vaultId
+		&& (item.name === undefined || typeof item.name === 'string')
+		&& Array.isArray(item.categories) && item.categories.every(category => typeof category === 'string' && category));
+}
+
+// This standalone webview uses inline copy; keep the fallback carrier in sync.
+const archiveText = {
+	title: "会话产物自动入库",
+	description: "仅归档启用后明确交付的文件和标记为最终交付的文本。只保存在本地，不同步飞书，也不补录历史。",
+	toggle: "启用自动入库",
+	vault: "目标知识库",
+	category: "目标分类",
+	chooseVault: "选择已有知识库",
+	chooseCategory: "选择已有分类",
+	unavailable: (name: string) => "{0}（不可用）".replace('{0}', () => name),
+	noTargets: "没有可选分类。请先在知识库创建分类，再重新读取设置。",
+	invalidTarget: "所选目标已不可用。请选择仍存在的目标，或关闭自动入库。",
+	enabled: "已启用",
+	disabled: "未启用",
+	unknown: "尚未读取设置",
+	loading: "正在读取…",
+	saving: "正在保存…",
+	save: "保存",
+	reload: "重新读取设置",
+	saved: "已保存。",
+	offline: "当前离线，无法保存。",
+	loadFailed: "无法读取自动入库设置。请检查知识库 Host 或登录状态后重试。",
+	saveFailed: "无法确认保存结果。请重新读取设置后再试。",
+	conflict: "设置已在其他页面更新。请重新读取设置后再试。",
+	targetChanged: "知识库或分类已变更。请重新读取设置后选择有效目标。",
+};
+
+function KbSessionArchiveSettings() {
+	const [settings, setSettings] = useState<ArchiveSettings | null>(null);
+	const [draft, setDraft] = useState<ArchiveDraft | null>(null);
+	const [targets, setTargets] = useState<ArchiveTarget[]>([]);
+	const [phase, setPhase] = useState<'loading' | 'saving' | null>('loading');
+	const [error, setError] = useState('');
+	const [saved, setSaved] = useState(false);
+	const [online, setOnline] = useState(() => navigator.onLine);
+	const request = useRef<AbortController | null>(null);
+
+	const exchange = useCallback(async (payload?: ArchiveDraft & { expectedRevision: number }) => {
+		if (request.current) { return; }
+		if (!navigator.onLine) { setPhase(null); return; }
+		const controller = new AbortController();
+		request.current = controller;
+		setPhase(payload ? 'saving' : 'loading');
+		setSaved(false);
+		try {
+			const response = await fetch('/x/kb/api/session-archive-settings', {
+				credentials: 'same-origin',
+				signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+				...(payload ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+			});
+			const body: ArchiveResponse | null = await response.json();
+			if (controller.signal.aborted) { return; }
+			if (payload && body?.ok === false && body.code === 'stale_revision') { setError(archiveText.conflict); return; }
+			if (payload && body?.ok === false && body.code === 'invalid_target') { setError(archiveText.targetChanged); return; }
+			if (!response.ok || body?.ok !== true || !validArchiveSettings(body.settings) || (!payload && !validArchiveTargets(body.targets))) {
+				setError(payload ? archiveText.saveFailed : archiveText.loadFailed);
+				return;
+			}
+			setSettings(body.settings);
+			const { enabled, vaultId, category } = body.settings;
+			setDraft({ enabled, vaultId, category });
+			if (!payload && body.targets) { setTargets(body.targets); }
+			setError('');
+			setSaved(Boolean(payload));
+		} catch {
+			if (!controller.signal.aborted) { setError(payload ? archiveText.saveFailed : archiveText.loadFailed); }
+		} finally {
+			if (request.current === controller) { request.current = null; setPhase(null); }
+		}
+	}, []);
+
+	useEffect(() => {
+		const updateOnline = () => setOnline(navigator.onLine);
+		window.addEventListener('online', updateOnline);
+		window.addEventListener('offline', updateOnline);
+		void exchange();
+		return () => {
+			window.removeEventListener('online', updateOnline);
+			window.removeEventListener('offline', updateOnline);
+			request.current?.abort();
+			request.current = null;
+		};
+	}, [exchange]);
+
+	const target = targets.find(item => item.vaultId === draft?.vaultId);
+	const categories = target?.categories ?? [];
+	const categoryValid = Boolean(draft?.category && categories.includes(draft.category));
+	const sameTarget = draft?.vaultId === settings?.vaultId && draft?.category === settings?.category;
+	const editable = Boolean(settings && draft && online && !phase && !error);
+	const canSave = Boolean(editable && settings && draft && (categoryValid || (!draft.enabled && sameTarget)) && (draft.enabled !== settings.enabled || !sameTarget));
+	const staleTarget = Boolean((draft?.vaultId && !target) || (draft?.category && !categoryValid));
+	const hasTargets = targets.some(item => item.categories.length > 0);
+	const patch = (changes: Partial<ArchiveDraft>) => {
+		setDraft(current => current ? { ...current, ...changes } : current);
+		setSaved(false);
+	};
+	const save = async () => {
+		if (canSave && settings && draft) { await exchange({ ...draft, expectedRevision: settings.revision }); }
+	};
+
+	const selectStyle = { minWidth: 0, width: '100%', padding: '4px 7px', color: c.inputFg, background: c.inputBg, border: `1px solid ${c.line}`, borderRadius: 4 };
+	const buttonStyle = { padding: '3px 9px', color: 'inherit', background: 'transparent', border: `1px solid ${c.line}`, borderRadius: 4 };
+	const status = settings ? (settings.enabled ? archiveText.enabled : archiveText.disabled) : archiveText.unknown;
+	return (
+		<section data-kb-session-archive-settings="1" style={{ borderTop: `1px solid ${c.line}`, marginBottom: 12, paddingTop: 10, fontSize: 12 }}>
+			<h2 style={{ fontSize: 12.5, margin: '0 0 6px' }}>{archiveText.title}</h2>
+			<p style={{ color: c.fgFaint, margin: '0 0 8px' }}>{archiveText.description}</p>
+			<label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+				<input type="checkbox" checked={draft?.enabled ?? false} disabled={!editable} onChange={e => patch({ enabled: e.target.checked })} />
+				{archiveText.toggle}
+			</label>
+			<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '8px 0' }}>
+				<label style={{ flex: '1 1 160px', minWidth: 0 }}>
+					{archiveText.vault}
+					<select data-kb-archive-vault="1" value={draft?.vaultId ?? ''} disabled={!editable || !hasTargets} style={selectStyle}
+						onChange={e => patch({ vaultId: e.target.value || null, category: null })}>
+						<option value="" disabled>{archiveText.chooseVault}</option>
+						{draft?.vaultId && !target ? <option value={draft.vaultId} disabled>{archiveText.unavailable(draft.vaultId)}</option> : null}
+						{targets.map(item => <option key={item.vaultId} value={item.vaultId} disabled={!item.categories.length}>{item.name || item.vaultId}</option>)}
+					</select>
+				</label>
+				<label style={{ flex: '1 1 160px', minWidth: 0 }}>
+					{archiveText.category}
+					<select data-kb-archive-category="1" value={draft?.category ?? ''} disabled={!editable || !categories.length} style={selectStyle}
+						onChange={e => patch({ category: e.target.value || null })}>
+						<option value="" disabled>{archiveText.chooseCategory}</option>
+						{draft?.category && !categoryValid ? <option value={draft.category} disabled>{archiveText.unavailable(draft.category)}</option> : null}
+						{categories.map(category => <option key={category} value={category}>{category}</option>)}
+					</select>
+				</label>
+			</div>
+			{!online || error ? <p role="alert">{!online ? archiveText.offline : error}</p> : null}
+			{settings && (staleTarget || !hasTargets) ? <p>{staleTarget ? archiveText.invalidTarget : archiveText.noTargets}</p> : null}
+			<div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+				<button data-kb-archive-save="1" type="button" disabled={!canSave} onClick={() => void save()} style={buttonStyle}>{phase === 'saving' ? archiveText.saving : archiveText.save}</button>
+				<button data-kb-archive-reload="1" type="button" disabled={Boolean(phase) || !online} onClick={() => void exchange()} style={buttonStyle}>{phase === 'loading' ? archiveText.loading : archiveText.reload}</button>
+				<span data-kb-archive-status="1" role="status">{status}</span>
+				{saved ? <span role="status">{archiveText.saved}</span> : null}
+			</div>
+		</section>
+	);
+}
+
 function KbFeishuSettings() {
 	const [open, setOpen] = useState(true);
 	const [settings, setSettings] = useState<any>(null);
@@ -4167,6 +4329,7 @@ export const KbSideview = ({ data, actions, debug }: { data: KbSideviewData; act
 					 *   完整设置（飞书 / 目录映射 / CLI）通过下面的「完整设置」按钮开在右栏。
 					 */}
 
+						<KbSessionArchiveSettings />
 						{/* 完整设置（飞书）：bundle 自己的 React，同树渲染 */}
 						<KbFeishuSettings />
 

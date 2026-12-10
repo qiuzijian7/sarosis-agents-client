@@ -239,7 +239,9 @@ check('⑯ Host 侧：手动端点 / 状态端点 / 定时器 / 配置分节都�
 		'clipPoll: { ...CLIP_DEFAULTS }', 'readClipSettings', 'clipDeps']) {
 		assert.ok(INDEX.includes(needle), 'index.js 缺 ' + needle);
 	}
-	assert.ok(/performFeishuSync\(config, \{ dry = false, srcDir = '', extraMappings = \[\] \}/.test(INDEX));
+	assert.ok(/performFeishuSync\(config, \{ dry = false, srcDir = '', extraMappings = \[\], automatic = false \}/.test(INDEX));
+	assert.ok(INDEX.includes('performFeishuSync(config, { dry, srcDir, extraMappings, automatic: true })'));
+	assert.ok(INDEX.includes('performFeishuSync(config, { dry: false, automatic: true })'));
 	assert.ok(/if \(srcDir\) \{ syncOpts\.src = \[srcDir\]; \}/.test(INDEX), '同步没限定目标目录');
 });
 check('⑰ 默认安全：POST 须显式 apply，定时器默认关闭', () => {

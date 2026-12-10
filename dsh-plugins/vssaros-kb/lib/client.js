@@ -543,6 +543,151 @@ class KbPanelBoundary extends react.Component {
 	}
 }
 
+function validArchiveSettings(settings) {
+	return Boolean(settings && typeof settings.enabled === 'boolean'
+		&& Number.isSafeInteger(settings.revision) && settings.revision >= 0
+		&& Number.isSafeInteger(settings.changedAt) && settings.changedAt >= 0
+		&& ((typeof settings.vaultId === 'string' && settings.vaultId && typeof settings.category === 'string' && settings.category)
+			|| (!settings.enabled && settings.vaultId === null && settings.category === null)));
+}
+
+function validArchiveTargets(targets) {
+	return Array.isArray(targets) && targets.every(item => item && typeof item.vaultId === 'string' && item.vaultId
+		&& (item.name === undefined || typeof item.name === 'string')
+		&& Array.isArray(item.categories) && item.categories.every(category => typeof category === 'string' && category));
+}
+
+// Match the settings copy in the standalone kbSideview.
+const archiveText = {
+	title: "会话产物自动入库",
+	description: "仅归档启用后明确交付的文件和标记为最终交付的文本。只保存在本地，不同步飞书，也不补录历史。",
+	toggle: "启用自动入库",
+	vault: "目标知识库",
+	category: "目标分类",
+	chooseVault: "选择已有知识库",
+	chooseCategory: "选择已有分类",
+	unavailable: name => "{0}（不可用）".replace('{0}', () => name),
+	noTargets: "没有可选分类。请先在知识库创建分类，再重新读取设置。",
+	invalidTarget: "所选目标已不可用。请选择仍存在的目标，或关闭自动入库。",
+	enabled: "已启用",
+	disabled: "未启用",
+	unknown: "尚未读取设置",
+	loading: "正在读取…",
+	saving: "正在保存…",
+	save: "保存",
+	reload: "重新读取设置",
+	saved: "已保存。",
+	offline: "当前离线，无法保存。",
+	loadFailed: "无法读取自动入库设置。请检查知识库 Host 或登录状态后重试。",
+	saveFailed: "无法确认保存结果。请重新读取设置后再试。",
+	conflict: "设置已在其他页面更新。请重新读取设置后再试。",
+	targetChanged: "知识库或分类已变更。请重新读取设置后选择有效目标。",
+};
+
+function KbSessionArchiveSettings({ sec, heading, row, btn }) {
+	const [settings, setSettings] = useState(null);
+	const [draft, setDraft] = useState(null);
+	const [targets, setTargets] = useState([]);
+	const [phase, setPhase] = useState('loading');
+	const [error, setError] = useState('');
+	const [saved, setSaved] = useState(false);
+	const [online, setOnline] = useState(() => navigator.onLine);
+	const request = useRef(null);
+
+	const exchange = useCallback(async payload => {
+		if (request.current) { return; }
+		if (!navigator.onLine) { setPhase(null); return; }
+		const controller = new AbortController();
+		request.current = controller;
+		setPhase(payload ? 'saving' : 'loading');
+		setSaved(false);
+		try {
+			const response = await fetch('/x/kb/api/session-archive-settings', {
+				credentials: 'same-origin',
+				signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+				...(payload ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+			});
+			const body = await response.json();
+			if (controller.signal.aborted) { return; }
+			if (payload && body?.ok === false && body.code === 'stale_revision') { setError(archiveText.conflict); return; }
+			if (payload && body?.ok === false && body.code === 'invalid_target') { setError(archiveText.targetChanged); return; }
+			if (!response.ok || body?.ok !== true || !validArchiveSettings(body.settings) || (!payload && !validArchiveTargets(body.targets))) {
+				setError(payload ? archiveText.saveFailed : archiveText.loadFailed);
+				return;
+			}
+			setSettings(body.settings);
+			const { enabled, vaultId, category } = body.settings;
+			setDraft({ enabled, vaultId, category });
+			if (!payload && body.targets) { setTargets(body.targets); }
+			setError('');
+			setSaved(Boolean(payload));
+		} catch {
+			if (!controller.signal.aborted) { setError(payload ? archiveText.saveFailed : archiveText.loadFailed); }
+		} finally {
+			if (request.current === controller) { request.current = null; setPhase(null); }
+		}
+	}, []);
+
+	useEffect(() => {
+		const updateOnline = () => setOnline(navigator.onLine);
+		window.addEventListener('online', updateOnline);
+		window.addEventListener('offline', updateOnline);
+		void exchange();
+		return () => {
+			window.removeEventListener('online', updateOnline);
+			window.removeEventListener('offline', updateOnline);
+			request.current?.abort();
+			request.current = null;
+		};
+	}, [exchange]);
+
+	const target = targets.find(item => item.vaultId === draft?.vaultId);
+	const categories = target?.categories ?? [];
+	const categoryValid = Boolean(draft?.category && categories.includes(draft.category));
+	const sameTarget = draft?.vaultId === settings?.vaultId && draft?.category === settings?.category;
+	const editable = Boolean(settings && draft && online && !phase && !error);
+	const canSave = Boolean(editable && settings && draft && (categoryValid || (!draft.enabled && sameTarget)) && (draft.enabled !== settings.enabled || !sameTarget));
+	const staleTarget = Boolean((draft?.vaultId && !target) || (draft?.category && !categoryValid));
+	const hasTargets = targets.some(item => item.categories.length > 0);
+	const patch = (changes) => {
+		setDraft(current => current ? { ...current, ...changes } : current);
+		setSaved(false);
+	};
+	const save = async () => {
+		if (canSave && settings && draft) { await exchange({ ...draft, expectedRevision: settings.revision }); }
+	};
+
+	const selectStyle = { minWidth: 0, width: '100%', padding: '4px 7px', color: 'inherit', background: 'var(--dsw-alias-bg-layer-1, var(--vscode-input-background, transparent))', border: '1px solid var(--dsw-alias-border-l2, var(--vscode-input-border, currentColor))', borderRadius: 4 };
+	const status = settings ? (settings.enabled ? archiveText.enabled : archiveText.disabled) : archiveText.unknown;
+	const labelStyle = { flex: '1 1 160px', minWidth: 0 };
+	return h('section', { 'data-kb-session-archive-settings': '1', style: sec },
+		h('h2', { style: heading }, archiveText.title),
+		h('p', { style: { opacity: .75, margin: '0 0 8px' } }, archiveText.description),
+		h('label', { style: row },
+			h('input', { type: 'checkbox', checked: draft?.enabled ?? false, disabled: !editable, onChange: e => patch({ enabled: e.target.checked }) }),
+			archiveText.toggle),
+		h('div', { style: { ...row, flexWrap: 'wrap' } },
+			h('label', { style: labelStyle }, archiveText.vault,
+				h('select', { 'data-kb-archive-vault': '1', value: draft?.vaultId ?? '', disabled: !editable || !hasTargets, style: selectStyle,
+					onChange: e => patch({ vaultId: e.target.value || null, category: null }) },
+					h('option', { value: '', disabled: true }, archiveText.chooseVault),
+					draft?.vaultId && !target ? h('option', { value: draft.vaultId, disabled: true }, archiveText.unavailable(draft.vaultId)) : null,
+					targets.map(item => h('option', { key: item.vaultId, value: item.vaultId, disabled: !item.categories.length }, item.name || item.vaultId)))),
+			h('label', { style: labelStyle }, archiveText.category,
+				h('select', { 'data-kb-archive-category': '1', value: draft?.category ?? '', disabled: !editable || !categories.length, style: selectStyle,
+					onChange: e => patch({ category: e.target.value || null }) },
+					h('option', { value: '', disabled: true }, archiveText.chooseCategory),
+					draft?.category && !categoryValid ? h('option', { value: draft.category, disabled: true }, archiveText.unavailable(draft.category)) : null,
+					categories.map(category => h('option', { key: category, value: category }, category))))),
+		!online || error ? h('p', { role: 'alert' }, !online ? archiveText.offline : error) : null,
+		settings && (staleTarget || !hasTargets) ? h('p', null, staleTarget ? archiveText.invalidTarget : archiveText.noTargets) : null,
+		h('div', { style: { ...row, flexWrap: 'wrap' } },
+			h('button', { 'data-kb-archive-save': '1', type: 'button', disabled: !canSave, onClick: () => void save(), style: btn }, phase === 'saving' ? archiveText.saving : archiveText.save),
+			h('button', { 'data-kb-archive-reload': '1', type: 'button', disabled: Boolean(phase) || !online, onClick: () => void exchange(), style: btn }, phase === 'loading' ? archiveText.loading : archiveText.reload),
+			h('span', { 'data-kb-archive-status': '1', role: 'status' }, status),
+			saved ? h('span', { role: 'status' }, archiveText.saved) : null));
+}
+
 function KbSettingsPage({ onClose, onSwitchVault, onAddVault, vaultRef, auto }) {
 			/**
 			 * ★★ 2026-10-24（真机：工作台「知识库」渲染时出错 · `c is not defined`）：
@@ -1066,6 +1211,8 @@ function KbSettingsPage({ onClose, onSwitchVault, onAddVault, vaultRef, auto }) 
 					h('span', { style: { fontSize: 12.5, fontWeight: 600 } }, '知识库设置'),
 					h('span', { style: { marginLeft: 'auto', fontSize: 10.5, opacity: .55 } }, '窗口模式 · ' + (settings ? '已加载' : '读取中'))),
 				h('div', { style: { flex: '1 1 auto', minHeight: 0, overflow: 'auto' } },
+
+					h(KbSessionArchiveSettings, { sec, heading: h2, row, btn }),
 
 					// 📁 知识库目录
 					h('div', { style: sec },
@@ -2104,7 +2251,34 @@ function KbSafeWorkbenchPanel(props) {
 	return h(KbPanelBoundary, null, h(KbWorkbenchPanel, props));
 }
 
+const archiveResultCopy = {
+	zh: { archived: '已入库', skipped: '未归档', failed: '入库失败', pending: '索引待更新', quota: '超过归档限额', scope: '文件不符合归档范围', target: '请检查目标知识库及分类', unavailable: '本地归档暂不可用' },
+	en: { archived: 'Archived', skipped: 'Not archived', failed: 'Archive failed', pending: 'Index pending', quota: 'Archive limit exceeded', scope: 'File not eligible for archiving', target: 'Check the target knowledge base and category', unavailable: 'Local archiving is unavailable' },
+};
+
+function ArchiveTurnResult(props) {
+	const view = typeof props.useProjection === 'function' ? props.useProjection('vssaros-session-archive') : undefined;
+	const items = view?.[props.turn?.turn];
+	if (!Array.isArray(items) || !items.length) { return null; }
+	const copy = /^zh/i.test(document.documentElement.lang) ? archiveResultCopy.zh : archiveResultCopy.en;
+	return h('div', { 'data-kb-session-archive-result': '1', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, items.map((item, i) => {
+		if (item.status === 'archived') {
+			const route = '/x/kb/doc?' + new URLSearchParams({ archiveVault: item.vaultId, archiveNote: item.note });
+			return h('a', { key: i, href: route, target: '_blank', rel: 'noopener noreferrer', title: item.note },
+				`${copy.archived} · ${item.note.split('/').at(-1).replace(/--[0-9a-f]{64}(?:-\d+)?\.md$/, '')}${item.indexPending ? ' · ' + copy.pending : ''}`);
+		}
+		const reason = ['file-limit', 'item-limit', 'queue-limit'].includes(item.reason) ? copy.quota
+			: ['outside-workspace', 'unsupported-format', 'not-a-file', 'invalid-path'].includes(item.reason) ? copy.scope
+				: ['missing-target', 'unsafe-target'].includes(item.reason) ? copy.target : copy.unavailable;
+		return h('span', { key: i }, `${copy[item.status] ?? copy.failed} · ${reason}`);
+	}));
+}
+
 function install(ctx) {
+			if (ctx.slots?.inject) {
+				const slot = 'conversation.chat.turnTail';
+				ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, id: 'vssaros-kb-archive-turn', order: 109 }, ArchiveTurnResult)));
+			}
 			ctx.effect(() => {
 				if (document.getElementById(STYLE_ID)) { return undefined; }
 				const el = document.createElement('style');

@@ -28,6 +28,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 
 import { homedir, tmpdir } from 'node:os';
 
@@ -96,6 +97,9 @@ import { kernelStaleCheck, rebuildKernelCache } from './core/kbKernelBuild.js';
 
 // P2 素材转文本（§16.12）：PDF → 同名 .md（python ＋ 随包脚本 ✓），挂在 kb_build 的枚举之前 ✓
 import { resolvePythonPath, stageDocSourcesToText } from './core/kbDocExtract.js';
+import { createArchiveState } from './core/kbSessionArchiveSettings.js';
+import { ARCHIVE_RECORD, archiveProjection, installSessionArchiveHost } from './core/kbSessionArchiveHost.js';
+import { archiveTargetFingerprint, readArchiveOriginal, verifyArchiveDerivedTargets } from './core/kbSessionArchiveWriter.js';
 
 // P4 思维导图（§16.14）：确定性半逐字照真源（黄金表 p3-83 ✓）；LLM 那半走 subagent（提示词逐字 ✓）
 import {
@@ -6059,17 +6063,18 @@ function writeActorIds(agent) {
  * ⚠ `config.maintainNavigation === false` 可整体关掉（本仓纪律：新行为要**可回退** ✓）。
  * @returns `{ written, unchanged, scanned }` / `{ error }` / `undefined`（关掉了）
  */
-async function refreshDerived(vaultRoot, config, targets = []) {
+async function refreshDerived(vaultRoot, config, targets = [], { derivedOnly = false } = {}) {
 	if (config?.maintainNavigation === false) {
 		return undefined;
 	}
 	try {
 		const notesDir = join(vaultRoot, '知识库列表');
+		if (derivedOnly) { await verifyArchiveDerivedTargets(vaultRoot); }
 		// ★ 顺序照真源：先刷导航、再跑门控（`maintainKbNavigation` 之后才 `applyDeabstractionGating` ✓）
 		// 真源顺序：来源注入（子代理写 frontmatter 时自带 ✓）→ **补链** → 导航 → 门控 ✓
-		const enrichment = await enrichNotes(notesDir, targets);
-		const navigation = await maintainNavigation(notesDir);
-		const gating = await applyGating(notesDir, vaultRoot);
+		const enrichment = derivedOnly ? undefined : await enrichNotes(notesDir, targets);
+		const navigation = await maintainNavigation(notesDir, { allowLegacyFallback: !derivedOnly });
+		const gating = derivedOnly ? undefined : await applyGating(notesDir, vaultRoot);
 		// ★ 末尾重建 FTS 内核缓存（`.kb/kernel.json` ✓ —— 2026-10-13 §16.8 纠偏：真源运行时就写它 ✓）：
 		//   改了笔记 ⇒ 检索/页面要能立刻看到新数据 ⇒ 重建缓存是"写"的收尾 ✓。
 		//   ⚠ **各自 try** ✗：缓存是**可再生**的（丢了重建即可 ✓）⇒ 它失败**不该**让写入失败 ✓
@@ -6501,7 +6506,7 @@ async function vaultSigOf(dir) {
  * 为什么抽出来：之前这段逻辑只存在于 HTTP 路由里，定时器要复用就得复制 40 行
  * （映射文件、冲突策略、间隔、prune、日志落盘），复制必然漂移。
  */
-async function performFeishuSync(config, { dry = false, srcDir = '', extraMappings = [] } = {}) {
+async function performFeishuSync(config, { dry = false, srcDir = '', extraMappings = [], automatic = false } = {}) {
 	const feishuCfg = await readFeishuSettings(config);
 	if (!feishuCfg.enabled) {
 		return { ok: false, code: null, error: '飞书同步未启用：请到「设置 → 📤 飞书同步」打开开关后重试。' };
@@ -6547,6 +6552,7 @@ async function performFeishuSync(config, { dry = false, srcDir = '', extraMappin
 	//   ⚠ `src: [NOTES_DIR]` 字面量必须保留（check-kb-feishu-args.mjs:50-53 钉住，且字符串会被按字符拆 ✗）。
 	if (srcDir) { syncOpts.src = [srcDir]; }
 	const args = buildFeishuSyncArgs(syncOpts);
+	if (automatic) { args.push('--automatic'); }
 	const interval = Number(feishuCfg.intervalMs) || 0;
 	if (interval > 0) { args.push('--interval', String(Math.floor(interval))); }
 	if (feishuCfg.deleteRemote === true) { args.push('--prune'); }
@@ -6582,7 +6588,7 @@ function startFeishuScheduler(config) {
 			if (SYNC_STATE.running) { return; }
 			SYNC_STATE.running = true;
 			try {
-				const r = await performFeishuSync(config, { dry: false });
+				const r = await performFeishuSync(config, { dry: false, automatic: true });
 				SYNC_STATE.lastCode = r.code ?? null;
 				SYNC_STATE.lastError = r.ok ? '' : String(r.error || '');
 			} catch (e) {
@@ -6648,7 +6654,7 @@ async function clipDeps(config, ctx) {
 			return String(r?.finalText ?? '').trim() || null;
 		} catch { return null; }
 	};
-	const sync = ({ srcDir, extraMappings, dry }) => performFeishuSync(config, { dry, srcDir, extraMappings });
+	const sync = ({ srcDir, extraMappings, dry }) => performFeishuSync(config, { dry, srcDir, extraMappings, automatic: true });
 	return { lark, summarize, sync };
 }
 
@@ -6690,6 +6696,71 @@ function startClipPollScheduler(config, ctx) {
  *   ⚠ 拿不到（比如纯探针环境）时保持 null ⇒ 远端功能降级为"无凭据"，其它照常 ✓。
  */
 let KB_CREDENTIALS = null;
+
+async function resolveArchiveVault(config, vaultId) {
+	const { vaults } = await listAllVaults(kbRootOf(config), config, { withDocs: false });
+	return vaults.find(vault => vault.id === vaultId)?.dir;
+}
+
+function setupSessionArchive(config) {
+	const dir = dataRootOf(config);
+	return createArchiveState({ dir, requireFingerprint: true, getTargets: async () => {
+		const { vaults } = await listAllVaults(kbRootOf(config), config, { withDocs: false });
+		return Promise.all(vaults.map(async vault => {
+			const categories = (await noteCatalog(vault.dir)).map(category => category.path);
+			const fingerprints = Object.create(null);
+			for (const category of categories) {
+				const value = await archiveTargetFingerprint(vault.dir, category);
+				if (value) { fingerprints[category] = value; }
+			}
+			return { vaultId: vault.id, name: vault.name, categories, fingerprints };
+		}));
+	} });
+}
+
+async function sessionArchiveAppender() {
+	const entry = process.env.DSH_INSTALL_DIR ? join(process.env.DSH_INSTALL_DIR, 'package.json') : process.argv[1];
+	if (!entry || !isAbsolute(entry)) { return undefined; }
+	const req = createRequire(entry);
+	for (const name of ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']) {
+		try {
+			const { appendPluginRecord } = await import(pathToFileURL(req.resolve(name)).href);
+			if (typeof appendPluginRecord === 'function') { return appendPluginRecord; }
+		} catch { /* Older runtime may expose the record API from the next package. */ }
+	}
+	return undefined;
+}
+
+async function handleArchiveSettings(req, res, peer, archive) {
+	const send = (code, value) => {
+		res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+		res.end(JSON.stringify(value));
+	};
+	if (peer?.principal?.kind !== 'owner') { send(peer ? 403 : 401, { ok: false, code: 'forbidden' }); return; }
+	if (!archive) { send(503, { ok: false, code: 'archive_unavailable' }); return; }
+	try {
+		if (req.method === 'GET') {
+			const [settings, targets] = await Promise.all([archive.getSettings(), archive.getTargets()]);
+			send(200, { ok: true, settings, targets });
+			return;
+		}
+		if (req.method !== 'POST') { send(405, { ok: false, code: 'method' }); return; }
+		if (!/^application\/json(?:;|$)/i.test(req.headers?.['content-type'] ?? '') || req.headers?.['sec-fetch-site'] === 'cross-site') { send(415, { ok: false, code: 'invalid_settings' }); return; }
+		let raw = '';
+		for await (const chunk of req) {
+			raw += chunk;
+			if (raw.length > 4096) { send(413, { ok: false, code: 'invalid_settings' }); return; }
+		}
+		let input;
+		try { input = JSON.parse(raw); } catch { send(400, { ok: false, code: 'invalid_settings' }); return; }
+		if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['enabled', 'vaultId', 'category', 'expectedRevision'].includes(key))) {
+			send(400, { ok: false, code: 'invalid_settings' });
+			return;
+		}
+		const result = await archive.setSettings(input);
+		send(result.ok ? 200 : result.code === 'stale_revision' ? 409 : 400, result);
+	} catch { send(503, { ok: false, code: 'archive_unavailable' }); }
+}
 
 export function apply(ctx, config = {}) {
 	// 启动耗时探针（2026-11-02）：apply 进入时刻 —— 与相邻插件的这一行相减就是"谁把时间花掉了"。
@@ -6826,7 +6897,12 @@ export function apply(ctx, config = {}) {
 
 	// 页面路由（**可选**依赖）：`webServer` / `connection` 只在 web 模板里存在（见静态 `inject` 的注释）。
 	// 不在 web 模板 ⇒ 只是**没有页面** ✓，工具照常可用 ✓。
-	ctx.inject(['webServer', 'connection'], page => page.effect(() => registerPageRouteOnce(page, {
+	ctx.inject(['webServer', 'connection'], page => page.effect(() => {
+		let archive;
+		let archiveHost;
+		let archiveProjectionDispose;
+		let active = true;
+		const endRoute = registerPageRouteOnce(page, {
 		kind: 'prefix',
 		path: ROUTE_PREFIX,
 		auth: 'required',
@@ -6837,6 +6913,26 @@ export function apply(ctx, config = {}) {
 			if (rejected) {
 				res.writeHead(rejected, { 'content-type': 'text/plain; charset=utf-8' });
 				res.end(String(rejected));
+				return;
+			}
+			let requestUrl;
+			try { requestUrl = new URL(req.url ?? '/', 'http://localhost'); } catch { /* existing invalid URL fallback */ }
+			if (requestUrl?.pathname === `${ROUTE_PREFIX}/api/session-archive-settings`) {
+				await handleArchiveSettings(req, res, peer, archive);
+				return;
+			}
+			if (requestUrl?.pathname === `${ROUTE_PREFIX}/api/session-archive-original`) {
+				const deny = status => { res.writeHead(status, { 'cache-control': 'no-store' }); res.end(); };
+				if (peer?.principal?.kind !== 'owner') { deny(peer ? 403 : 401); return; }
+				if (req.method !== 'GET') { deny(405); return; }
+				try {
+					const vault = await resolveArchiveVault(config, requestUrl.searchParams.get('vault'));
+					const name = requestUrl.searchParams.get('name');
+					const bytes = vault ? await readArchiveOriginal(vault, requestUrl.searchParams.get('key'), name) : null;
+					if (!bytes) { deny(404); return; }
+					res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename=${name}`, 'content-length': bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+					res.end(bytes);
+				} catch { deny(404); }
 				return;
 			}
 
@@ -9614,7 +9710,9 @@ export function apply(ctx, config = {}) {
 								.filter(v => abs.toLowerCase().startsWith(v.toLowerCase() + '/'))
 								.sort((a, b) => b.length - a.length)[0] || '';
 							// ① 先查磁盘缓存（mtime + 字节数都对得上才算命中）
-							const cacheFile = vaultDir ? htmlCacheFileOf(vaultDir, result.path) : '';
+							// A private archive preview never persists rendered content to the general-purpose HTML cache.
+							const archiveNote = /^---[\r\n]+sessionArchiveKey: [a-f0-9]{64}[\r\n]+sessionArchiveVisibility: local-only(?:[\r\n]|$)/.test(result.content);
+							const cacheFile = vaultDir && !archiveNote ? htmlCacheFileOf(vaultDir, result.path) : '';
 							if (cacheFile) {
 								try {
 									const j = JSON.parse(await readFile(cacheFile, 'utf8'));
@@ -9702,8 +9800,16 @@ export function apply(ctx, config = {}) {
 				// ⚠ 这段在 `url` 的作用域之外（它在更早的 if 块里）⇒ 自己算一份
 				const docUrl = (() => { try { return new URL(String(req.url ?? '/'), 'http://localhost'); } catch { return null; } })();
 				if (docUrl && docUrl.pathname === `${ROUTE_PREFIX}/doc`) {
-					const uri = docUrl.searchParams.get('uri') ?? '';
-					const result = await readDoc(kbRootOf(config), uri, LAST_VAULT_DIRS);
+					let uri = docUrl.searchParams.get('uri') ?? '';
+					const note = docUrl.searchParams.get('archiveNote');
+					const archiveVaultId = docUrl.searchParams.get('archiveVault');
+					let archiveVault;
+					if (note || archiveVaultId) {
+						archiveVault = peer?.principal?.kind === 'owner' && archiveVaultId ? await resolveArchiveVault(config, archiveVaultId) : undefined;
+						const target = archiveVault && note && !isAbsolute(note) && resolveOrganizePath(archiveVault, note);
+						uri = target?.inside && note.endsWith('.md') ? pathToFileURL(target.abs).href : '';
+					}
+					const result = await readDoc(kbRootOf(config), uri, [...LAST_VAULT_DIRS, ...(archiveVault ? [archiveVault] : [])]);
 					let body = '';
 					let math = false;
 					let title = '';
@@ -9718,6 +9824,15 @@ export function apply(ctx, config = {}) {
 							const vaultDir = roots.filter(v => abs.toLowerCase().startsWith(v.toLowerCase() + '/')).sort((a, b) => b.length - a.length)[0] || '';
 							const r = renderMarkdownHtml(result.content, { resolveWiki: await wikiResolverFor(vaultDir), renderMermaid: renderMermaidSvg });
 							body = r.html;
+							if (archiveVault && archiveVaultId && note) {
+								const key = /^sessionArchiveKey: ([a-f0-9]{64})$/m.exec(r.frontmatter)?.[1];
+								if (key && note.split('/').at(-1)?.includes(`--${key}`)) {
+									body = body.replace(/href="(?:\.\.\/)+(?:[^"/]*\/)*\.session-archive\/([a-f0-9]{64})\/(original\.(?:md|txt|pdf|docx|epub|html|pptx|xlsx))"/g, (attr, id, name) => {
+										if (id !== key) { return attr; }
+										return `href="${escapeHtml(`${ROUTE_PREFIX}/api/session-archive-original?${new URLSearchParams({ vault: archiveVaultId, key, name })}`)}"`;
+									});
+								}
+							}
 							math = r.math;
 						} catch (e) {
 							// 渲染失败就**如实退化成纯文本**（至少不会空白），并在页面上说明
@@ -9799,7 +9914,37 @@ export function apply(ctx, config = {}) {
 				}
 			}
 		},
-	})));
+		});
+		if (endRoute) {
+			void sessionArchiveAppender().then(append => {
+				if (!active) { return; }
+				const sessions = page.get('sessions');
+				const projections = page.get('sessionProjections');
+				if (!sessions || !projections || !append) { return; }
+				archiveProjectionDispose = projections.register(archiveProjection());
+				const state = setupSessionArchive(config);
+				archiveHost = installSessionArchiveHost(page, {
+					archiveState: state,
+					resolveVault: id => resolveArchiveVault(config, id),
+					refreshDerived: root => refreshDerived(root, config, [], { derivedOnly: true }),
+					python: resolvePythonPath(config),
+					report: async (session, { turn, items }) => {
+						if (!session) { return false; }
+						append(session, ARCHIVE_RECORD, { turn, items });
+						return sessions.flush(session);
+					},
+					log: code => console.warn(`[vssaros-kb] session archive: ${code}`),
+				});
+				archive = state;
+			}).catch(() => console.warn('[vssaros-kb] session archive unavailable'));
+		}
+		return () => {
+			active = false;
+			void archiveHost?.dispose();
+			archiveProjectionDispose?.();
+			endRoute?.();
+		};
+	}));
 }
 
 /**
