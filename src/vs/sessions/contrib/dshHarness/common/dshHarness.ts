@@ -49,6 +49,9 @@ export const DSH_PLUGIN_RESOURCES_PLUGIN_NAME = '@vssaros/dsh-plugin-resources';
  */
 export const DSH_WORKBENCHES_PLUGIN_NAME = '@vssaros/dsh-workbenches';
 
+/** Folio 右栏编辑器伴生插件（无 `vssaros.module`）；启动安装清单显式登记目录。 */
+export const DSH_FOLIO_PLUGIN_NAME = '@vssaros/dsh-folio';
+
 /** chat-surface 插件包名（源码位于仓库根 `dsh-plugins/vssaros-chat-surface/`）。 */
 export const DSH_CHAT_SURFACE_PLUGIN_NAME = '@vssaros/dsh-chat-surface';
 

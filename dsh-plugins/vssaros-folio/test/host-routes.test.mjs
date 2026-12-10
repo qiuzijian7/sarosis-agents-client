@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { apply, candidateRoots, inspectFolioProject, resolveFolioProject } from '../lib/index.js';
+let root, handler, disposeEffect, requests = 0;
+before(async () => {
+	root = await fs.mkdtemp(path.join(os.tmpdir(), 'vssaros-folio-test-'));
+	const put = async (relative, text) => { const p = path.join(root, ...relative.split('/')); await fs.mkdir(path.dirname(p), { recursive: true }); await fs.writeFile(p, text); };
+	await fs.mkdir(path.join(root, 'UI', 'screens'), { recursive: true });
+	await put('Plugins/Folio/Tools/studio/engine/dist/folio_engine.js', 'var createFolioEngine = async () => ({});');
+	await put('Plugins/Folio/Tools/studio/engine/dist/folio_engine.wasm', 'wasm-bytes');
+	await put('Plugins/Folio/rcss/folio.rcss', 'body {}');
+	await put('Plugins/Folio/rcss/lib/lib.rml', '<rml/>');
+	await fs.mkdir(path.join(root, 'Plugins/Folio/fonts'), { recursive: true });
+	await put('UI/screens/existing.rml', '<rml><head></head><body></body></rml>');
+	await put('UI/mock/demo.json', '{"Health":100}');
+	const registered = [];
+	apply({ inject: (keys, callback) => { assert.deepEqual(keys, ['webServer', 'connection']); callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { registered.push(route); return () => {}; } }, effect: fn => { disposeEffect = fn(); } }); } }, { folioProjectRoot: root });
+	assert.equal(registered.length, 1); assert.equal(registered[0].path, '/x/folio'); handler = registered[0].handler;
+});
+after(async () => { disposeEffect?.(); await fs.rm(root, { recursive: true, force: true }); });
+async function call(endpoint, options = {}) {
+	const { method = 'GET', body, query = {} } = options;
+	const url = new URL('/x/folio' + endpoint, 'http://127.0.0.1'); url.searchParams.set('cwd', root);
+	for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
+	const req = { method, url: url.pathname + url.search }; req[Symbol.asyncIterator] = body !== undefined ? async function* () { yield Buffer.from(body); } : async function* () {};
+	const out = { code: 0, headers: {}, text: '' };
+	const res = { writeHead: (code, headers) => { out.code = code; out.headers = headers; }, end: chunk => { out.text = String(chunk ?? ''); } };
+	requests++; await handler(req, res, { principal: { kind: 'owner' } }); return { ...out, json: () => JSON.parse(out.text) };
+}
+test('项目发现要求完整的 Folio 引擎与 UI 目录', async () => {
+	assert.equal((await inspectFolioProject(root)).ok, true);
+	assert.equal((await inspectFolioProject(path.join(root, 'missing'))).ok, false);
+	assert.deepEqual(candidateRoots(root), [root, 'F:' + path.sep + 'AIDemo_qiuzijian' + path.sep + 'AIDemo']);
+	assert.equal((await resolveFolioProject(root, root)).root, root);
+	const state = (await call('/api/project')).json(); assert.equal(state.ok, true); assert.deepEqual(state.documents, ['UI/screens/existing.rml']);
+});
+test('引擎和资源只从确认的项目根读取', async () => {
+	const engine = (await call('/api/engine')).json(); assert.match(engine.script, /createFolioEngine/); assert.ok(engine.wasm.length > 0);
+	const assets = (await call('/api/assets')).json(); assert.ok(assets.assets.some(a => a.wasm === '/project/UI/screens/existing.rml'));
+	assert.ok(assets.assets.every(a => a.wasm.startsWith('/project/') || a.wasm.startsWith('/folio/')));
+	assert.equal((await call('/api/document', { query: { path: '../secret.rml' } })).code, 400);
+});
+test('新建不覆盖同名，源码保存按 mtime 拒绝外部改动', async () => {
+	const created = (await call('/api/document', { method: 'POST', body: JSON.stringify({ name: 'demo' }) })).json();
+	assert.equal(created.path, 'UI/screens/demo.rml');
+	assert.equal((await call('/api/document', { method: 'POST', body: JSON.stringify({ name: 'demo' }) })).code, 409);
+	const opened = (await call('/api/document', { query: { path: created.path } })).json();
+	assert.equal(opened.text, created.text);
+	assert.equal((await call('/api/document', { method: 'PUT', query: { path: created.path, expectedMtimeMs: opened.mtimeMs - 100 }, body: '<rml>changed</rml>' })).code, 409);
+	const saved = (await call('/api/document', { method: 'PUT', query: { path: created.path, expectedMtimeMs: opened.mtimeMs }, body: '<rml>changed</rml>' })).json();
+	assert.equal(saved.ok, true);
+	assert.equal(await fs.readFile(path.join(root, ...created.path.split('/')), 'utf8'), '<rml>changed</rml>');
+	assert.equal((await call('/api/document', { method: 'PUT', query: { path: created.path, expectedMtimeMs: opened.mtimeMs }, body: 'stale' })).code, 409);
+	assert.ok(requests > 0);
+});

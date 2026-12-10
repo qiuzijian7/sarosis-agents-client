@@ -1623,6 +1623,30 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 		assert.ok(migrated >= 1, '至少 1 个插件已迁成 React 工作台（P1 样板 scheduler）');
 	});
 
+
+	/** Folio 右栏编辑器：伴生包必须四处登记，且随包目录真实存在。 */
+	test('★ Folio 右栏编辑器已接进伴生安装段', function () {
+		const root = repoRoot();
+		if (!root) {
+			this.skip();
+		}
+		const dir = path.join(root!, 'src', 'vs', 'sessions', 'contrib', 'dshHarness');
+		const common = fs.readFileSync(path.join(dir, 'common', 'dshHarness.ts'), 'utf8');
+		const channel = fs.readFileSync(path.join(dir, 'electron-main', 'dshHarnessChannel.ts'), 'utf8');
+		const supervisor = fs.readFileSync(path.join(dir, 'electron-main', 'dshHostSupervisor.ts'), 'utf8');
+		assert.match(common, /export const DSH_FOLIO_PLUGIN_NAME = '@vssaros\/dsh-folio';/);
+		assert.match(channel, /join\(this\._bundledPluginsRoot, 'vssaros-folio'\)/);
+		assert.match(channel, /folioPluginDir:/);
+		assert.match(supervisor, /readonly folioPluginDir\?: string;/);
+		assert.match(supervisor, /\[DSH_FOLIO_PLUGIN_NAME, this\._opts\.folioPluginDir/);
+		const plugin = readPluginPackages(root!).find(entry => entry.dirName === 'vssaros-folio');
+		assert.ok(plugin, 'Folio 插件目录必须存在');
+		assert.strictEqual(plugin.json['name'], '@vssaros/dsh-folio');
+		assert.strictEqual(asRecord(plugin.json['vssaros'])['module'], undefined, 'Folio 是伴生插件，不得声明 vssaros.module');
+		assert.strictEqual(clientEntryOf(plugin.json), './lib/client.js');
+		assert.match(plugin.patchText, /name:\s*'@vssaros\/dsh-folio'/);
+	});
+
 	// ★ 2026-10-22 真机：宿主插件没有 `vssaros.module` ⇒ 模块自发现不装它；漏接安装段 = 线上"装了工作台却没有宿主"。
 	test('★ 工作台宿主插件已接进伴生安装段（且排在模块插件之前）', function () {
 		const root = repoRoot();

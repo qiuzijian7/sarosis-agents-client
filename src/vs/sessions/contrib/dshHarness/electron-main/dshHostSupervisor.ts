@@ -43,7 +43,7 @@ import { auditBundledPluginVersions, isVersionNewer, renderBundledVersionAudit }
 import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgradableSpecOf } from '../common/dshPluginUpgrade.js';
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
-import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOUNDATION_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
+import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOLIO_PLUGIN_NAME, DSH_FOUNDATION_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
 import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateBrowserDefault, migrateImagesGenDefault, migrateOfficialComputerUse, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
 import { dshStartupId, DshStartupTrace } from '../common/dshStartupTrace.js';
@@ -397,6 +397,8 @@ export interface IDshHostSupervisorOptions {
 	 * ⚠ 32 个真实运行时依赖：产品构建期由种子烘进去（装机后零网络），dev 全新 profile
 	 *   需要一次网络。⚠ 上游已移除工作区路径围栏、且会接管宿主起始页 —— 见 `VENDOR.md`。
 	 */
+	/** 随包 Folio 右栏编辑器目录（`dsh-plugins/vssaros-folio/`）。 */
+	readonly folioPluginDir?: string;
 	readonly betterSidebarPluginDir?: string;
 	/**
 	 * 随包 **vendored 第三方 `dsh-deep-ptc-mode`** 目录
@@ -1593,6 +1595,7 @@ export class DshHostSupervisor extends Disposable {
 			// 同一条"存在才装、装不上不影响启动"的路。产品构建期已把 32 个运行时依赖烘进种子；
 			// dev 全新 profile 里 pnpm 解析它们需要一次网络（见 VENDOR.md）。
 			[DSH_BETTER_SIDEBAR_PLUGIN_NAME, this._opts.betterSidebarPluginDir, 'better sidebar plugin'],
+			[DSH_FOLIO_PLUGIN_NAME, this._opts.folioPluginDir, 'folio sidebar plugin'],
 			// **随包内置的第三方 `dsh-deep-ptc-mode`**（2026-11-21 用户要求"默认安装"）：
 			// 同一条"存在才装、装不上不影响启动"的路（本地暂存目录 ⇒ 零网络）。它不是模块插件，
 			// 装不上只是模式菜单里少一项「深度 PTC 模式」；装上也不改变默认 preset（仍是 native）。

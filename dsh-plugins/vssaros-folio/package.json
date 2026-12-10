@@ -1,0 +1,48 @@
+{
+  "name": "@vssaros/dsh-folio",
+  "version": "0.1.0",
+  "description": "VsSaros built-in Folio sidebar editor: create, edit, preview and adjust RML/RCSS without launching Unreal Engine.",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "lib/folio-files.js",
+    "lib/rml-layout.js",
+    "lib/frame.html.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+  },
+  "engines": {
+    "node": ">=22.18.10",
+    "dsh": "^0.2.3-alpha.4"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "vssaros": {
+    "manifestVersion": 1,
+    "view": {
+      "kind": "none"
+    }
+  },
+  "license": "MIT"
+}

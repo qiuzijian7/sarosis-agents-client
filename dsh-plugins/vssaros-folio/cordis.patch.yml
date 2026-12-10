@@ -1,0 +1,5 @@
+# @vssaros/dsh-folio bundle patch: insert the companion row.
+- insert:
+    - id: vssaros-folio
+      name: '@vssaros/dsh-folio'
+      config: {}

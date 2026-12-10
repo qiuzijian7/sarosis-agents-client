@@ -344,6 +344,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		// work item 内核（2026-10-31）+ 无人值守循环（2026-10-30）：与上面几个同一条"存在才装"路径
 		// （都没有 `vssaros.module` ⇒ 不进模块自发现，必须显式登记伴生）。
 		// 顺序由 supervisor 的伴生清单决定（workitem 先于 loop）；这里只负责把目录找出来。
+		const bundledFolio = join(this._bundledPluginsRoot, 'vssaros-folio');
 		const bundledWorkItem = join(this._bundledPluginsRoot, 'vssaros-workitem');
 		const bundledLoop = join(this._bundledPluginsRoot, 'vssaros-loop');
 		// 共享运行时服务插件（重构 1.3）：所有模块插件的底座（dataRoot/dshHome/pageShell/lock 的唯一真源），
@@ -391,6 +392,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			egoBrowserPluginDir: bundledDir('dsh-ego-browser', bundledEgoBrowser),
 			visionRouterPluginDir: bundledDir('dsh-vision-router', bundledVisionRouter),
 			betterSidebarPluginDir: bundledDir('dsh-better-sidebar', bundledBetterSidebar),
+			folioPluginDir: bundledDir('vssaros-folio', bundledFolio),
 			deepPtcModePluginDir: bundledDir('dsh-deep-ptc-mode', bundledDeepPtcMode),
 			workItemPluginDir: bundledDir('vssaros-workitem', bundledWorkItem),
 			loopPluginDir: bundledDir('vssaros-loop', bundledLoop),
