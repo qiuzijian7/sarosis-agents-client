@@ -16,3 +16,13 @@
 - 五项 `node --check` 与九项定向 `node --test` 通过，覆盖路径围栏、WASM 路径、模板、RML 写回、项目发现、引擎资源、新建不覆盖、mtime 冲突保护。
 - 本机另一测试任务在 18:32 启动了 UnrealEditor（命令行带 `T010-G4-Visible.log`），不是 Folio 插件启动；因此当前进程状态不能作为「未启动 UE」的正面证据。
 - 自动操作已用于观察 Dev 窗口、CDP 页面与键盘路径；未重启共享 Dev 应用，也未关闭其它任务的 UnrealEditor。
+
+## Dev 真机验收结果（2026-12-10 20:10）
+
+- 通过 `__DSH_BOOT__` 确认 `@vssaros/dsh-folio` 客户端 entry 已进入 application batch；`dsh-plugin-deploy --changed` 负责刷新 Dev/prod profile 的客户端 rev。
+- 右栏「Folio」页签已在 VsSaros Dev 中打开，含文档选择、新建、保存、缩放、RML 源码、inspector 与预览 iframe；截图见 `docs/folio-dev-acceptance.png`。
+- Dev 页面认证上下文下 `/x/folio/api/project` 返回 AIDemo 项目与 3 个 RML；`/api/engine` 返回项目自带 Folio WASM 脚本；`/api/assets` 返回 117 个资源；新建、读取、编辑保存、重开、同名 409 均实测通过。
+- iframe 中 `createFolioEngine` 为函数、canvas 为 1280×720、无错误状态；nonce 与父子消息桥一致。真实 WASM 渲染器来自 AIDemo 的 `Plugins/Folio/Tools/studio/engine/dist`。
+- 右栏源码编辑把 `Start` 改为 `Start Layout`，保存按钮点亮后点击保存，状态栏显示「已保存到 UI/screens/folio-dev-acceptance.rml」，磁盘文件已核对含 `Start Layout`。
+- 重新启动后的 Dev 中，唯一 UnrealEditor 进程仍是 19:13 外部任务启动的实例；Folio API、右栏、WASM 渲染、编辑保存全过程没有启动新的 UE 进程。
+- 五项 `node --check` 与九项定向 `node --test` 在最终代码上重跑通过；截图与进程证据均已留档。
