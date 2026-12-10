@@ -33,18 +33,25 @@ window.__ModuleLoader__.load({
 			let style;
 			let frame = 0;
 			const moved = /* @__PURE__ */ new Set();
+			const elevated = new Set();
+			function release(menu) {
+				if (elevated.delete(menu)) {
+					if (menu.isConnected) menu.hidePopover();
+					menu.removeAttribute("popover");
+				}
+				restore(menu);
+				moved.delete(menu);
+			}
 			function reconcile() {
 				frame = 0;
 				const menus = document.body.querySelectorAll(`:scope > ${MENU}`);
 				for (const menu of moved) {
 					if (menu.parentElement === document.body && menu.matches(MENU)) continue;
-					restore(menu);
-					moved.delete(menu);
+					release(menu);
 				}
 				if (!menus.length) return;
 				if ([...document.querySelectorAll("[role=\"dialog\"][aria-modal=\"true\"]")].find((el) => el.getClientRects().length && !el.closest("[hidden], [inert], [aria-hidden=\"true\"]") && getComputedStyle(el).visibility === "visible")) {
-					for (const menu of moved) restore(menu);
-					moved.clear();
+					for (const menu of moved) release(menu);
 					return;
 				}
 				const width = document.documentElement.clientWidth;
@@ -59,17 +66,22 @@ window.__ModuleLoader__.load({
 				for (const menu of menus) {
 					const box = anchors.get(menu.style.getPropertyValue("position-anchor"));
 					const rect = menu.getBoundingClientRect();
-					if (!box || !rect.width || !rect.height || menu.closest("[hidden], [inert], [aria-hidden=\"true\"]") || getComputedStyle(menu).visibility !== "visible" || width <= 24 || height <= 24) {
-						if (moved.delete(menu)) restore(menu);
+					if (!box || menu.closest("[hidden], [inert], [aria-hidden=\"true\"]") || getComputedStyle(menu).visibility !== "visible" || width <= 24 || height <= 24) {
+						if (moved.has(menu)) release(menu);
 						continue;
 					}
 					const clamp = (value, max) => Math.min(Math.max(EDGE, value), Math.max(EDGE, max));
-					const left = clamp(box.left, width - rect.width - EDGE);
-					const above = box.top - GAP - rect.height;
-					const below = box.bottom + GAP;
-					const top = clamp(above >= EDGE || height - below < box.top ? above : below, height - rect.height - EDGE);
-					const inView = rect.left >= -1 && rect.top >= -1 && rect.right <= width + 1 && rect.bottom <= height + 1;
-					const nearButton = Math.abs(rect.left - left) <= TOLERANCE && Math.min(Math.abs(rect.bottom - box.top), Math.abs(rect.top - box.bottom), Math.abs(rect.top - top)) <= TOLERANCE;
+					const place = (size) => {
+						const above = box.top - GAP - size.height;
+						const below = box.bottom + GAP;
+						return {
+							left: clamp(box.left, width - size.width - EDGE),
+							top: clamp(above >= EDGE || height - below < box.top ? above : below, height - size.height - EDGE)
+						};
+					};
+					const target = place(rect);
+					const inView = rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.top >= -1 && rect.right <= width + 1 && rect.bottom <= height + 1;
+					const nearButton = Math.abs(rect.left - target.left) <= TOLERANCE && Math.min(Math.abs(rect.bottom - box.top), Math.abs(rect.top - box.bottom), Math.abs(rect.top - target.top)) <= TOLERANCE;
 					if (!moved.has(menu) && inView && nearButton && hitsMenu(menu, rect, width, height)) continue;
 					if (!style) {
 						style = document.createElement("style");
@@ -80,13 +92,24 @@ window.__ModuleLoader__.load({
 						].join("");
 						document.head.append(style);
 					}
-					menu.style.setProperty("--wb-permission-left", `${left}px`);
-					menu.style.setProperty("--wb-permission-top", `${top}px`);
+					const position = ({ left, top }) => {
+						menu.style.setProperty("--wb-permission-left", `${left}px`);
+						menu.style.setProperty("--wb-permission-top", `${top}px`);
+					};
+					position(target);
 					menu.setAttribute(PATCH, "");
-					if (hitsMenu(menu, menu.getBoundingClientRect(), width, height)) moved.add(menu);
-					else {
-						restore(menu);
-						moved.delete(menu);
+					moved.add(menu);
+					// Anchor positioning can yield no usable box. Measure after detaching it.
+					position(place(menu.getBoundingClientRect()));
+					if (hitsMenu(menu, menu.getBoundingClientRect(), width, height) || elevated.has(menu) || menu.hasAttribute("popover") || typeof menu.showPopover !== "function" || typeof menu.hidePopover !== "function") continue;
+					// Keep the original menu node and handlers, but lift it above ordinary stacking contexts.
+					menu.setAttribute("popover", "manual");
+					try {
+						menu.showPopover();
+						elevated.add(menu);
+						position(place(menu.getBoundingClientRect()));
+					} catch {
+						menu.removeAttribute("popover");
 					}
 				}
 			}
@@ -101,8 +124,7 @@ window.__ModuleLoader__.load({
 				document.removeEventListener("scroll", schedule, true);
 				if (frame) window.cancelAnimationFrame(frame);
 				frame = 0;
-				for (const menu of moved) restore(menu);
-				moved.clear();
+				for (const menu of moved) release(menu);
 			}
 			function syncDesktop() {
 				reset();

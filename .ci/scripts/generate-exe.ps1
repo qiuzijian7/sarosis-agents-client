@@ -60,8 +60,8 @@ function Remove-InstallerArtifact([string]$RelativePath) {
 Remove-InstallerArtifact '.build/pack-reports/installers.json'
 foreach ($asset in $allSetupAssets) { Remove-InstallerArtifact $asset.rel }
 Write-Host "=== Packaging policy regression tests (120s per-test timeout) ==="
-node --test --test-timeout=30000 build/saros/patch-dsh-full-access-approval.test.mjs
-if ($LASTEXITCODE -ne 0) { Write-Error "Full-access approval regression tests failed"; exit 1 }
+node --test --test-timeout=30000 build/saros/patch-dsh-full-access-approval.test.mjs dsh-plugins/test/master-permission-menu.test.mjs
+if ($LASTEXITCODE -ne 0) { Write-Error "Permission menu or full-access approval regression tests failed"; exit 1 }
 node --test --test-timeout=30000 build/saros/patch-dsh-skill-menu.test.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Skill menu regression tests failed"; exit 1 }
 node dsh-plugins/vssaros-images-gen/scripts/build-media.mjs --check

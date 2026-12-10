@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F53,Q6 -->
+<!-- deep-ptc:project-cards v1 next=R20,F55,Q7 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -44,7 +44,7 @@
 
 
 ## Implemented features / 已实现功能
-<!-- card id=features kind=features rev=53 updated=2026-12-09T11:35:03.430Z -->
+<!-- card id=features kind=features rev=55 updated=2026-12-10T01:47:27.153Z -->
 
 - **F1** 左侧栏「工作区」会话置顶：点锚点/右键置顶后，会话跨工作区聚合显示在列表顶部独立「置顶」分组，原工作区分组不再重复；取消置顶回到原分组。入口 lib/client.workspaces.js 的 partitionPinnedRows（渲染层）+ [data-vssaros-pinned-zone]；状态仍走 uiWorkspace.pinSession/unpinSession。验证：node --check、纯逻辑断言、jsdom DOM（置顶区出现/无重复）、check-chat-surface-chunks.mjs（exit 0）。
 - **F2** 置顶显示不改数据层：buildSidebar / orderGroupSessions / canDrop 仍按「置顶恒在组首」产出模型（check-chat-surface-chunks.mjs ⑤-h 钉住），拖拽顺序表与页签角标口径不变；搜索态不抽离置顶区。
@@ -98,6 +98,8 @@
 - **F50** F50 商城「已安装」插件分类按产品口径显示 dsh 随包自带插件与已安装第三方插件：installed 以 options.bundles（listBundles）中 installed:true 为补集真源，带 builtin/removable 标记透传到形状层；随包内置/不可移除 bundle 的卸载按钮禁用、详情按钮显示「随包内置插件」。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client（新增 pluginBundles 守卫）、installer 41/0、mcp-install 25/0、dispatch 101/0、row-switch 4/0、ui-state 13/0；dev 插件分类 49 行（41 内置 + 8 第三方/台账），含 @vssaros/dsh-foundation 与 dsh-better-sidebar。未提交/未发布。
 - **F51** F51 商城「已安装」本机未发布技能详情补删除按钮：client.ui.js 的 actions 对 isLocal 加「删除…」，确认抽屉切为「删除到回收站」并在确认时调用 onDeleteLocal；client.js 的 onDeleteLocal 走既有 run(trash)，把本机目录移到 .trash-<时间戳> 并清台账（可恢复），商城卸载路径不变。源码、profile、种子、激活安装目录四处同步。验证：check-marketplace-client（新增删除接线守卫）、installer 41/0、mcp-install 25/0、dispatch 101/0、row-switch 5/0、ui-state 13/0；dev 点开 dream-gui-create 本地技能详情出现「删除…」与「删除到回收站」确认抽屉，未实际删除用户数据。未提交/未发布。
 - **F52** 修复 Windows EXE Build #390 技能菜单门禁：首次安装技能的测试夹具先取消计时器、关闭并等待目录监听结束，再异步限次删除临时树；永久错误仍令门禁失败。原顺序确定性反例和修复后探针验证通过，同版 Node/Windows 真实监听连续三十轮零失败。保留 F45 的首次导入刷新和现有斜杠菜单行为；不改生产代码和门禁阈值，未推送或重跑蓝盾整包。
+- **F53** 桌面权限菜单：Master 0.6.15 仅在桌面官方权限菜单定位异常时重算坐标和尺寸，仍被覆盖时将原节点升到浏览器弹层顶层；正常桌面、Web、模态对话框及权限审批规则不变。旧实现两个回归失败，新版二十二项目标回归、插件清单一百三十四项与前后类型检查通过。同版 Electron 39.8.8 隔离夹具确认遮挡和零尺寸均恢复点击，网页和模态不提升。候选包干跑通过，尚未替换当前桌面插件或验收原会话。
+- **F54** 知识库插件 0.5.95 新增默认关闭的会话产物自动入库：仅成功正式交付文件及【交付定稿】最终回复，固定本地库和分类，保留原件、回执及重启去重；不回填或自动同步飞书，手动导入不变。隔离宿主与回归 44 项、双界面 8 项、插件清单 134 项、类型及分层检查通过，候选已打包；隔离桌面缺 winregistry.node 未完成验收，未部署。
 
 
 ## Completed tasks / 已完成任务
@@ -164,10 +166,11 @@
 
 
 ## User requirements / 用户要求
-<!-- card id=requirements kind=requirements rev=8 updated=2026-12-08T13:21:29.451Z -->
+<!-- card id=requirements kind=requirements rev=9 updated=2026-12-09T14:56:46.874Z -->
 
 - **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。
 - **Q2** [done] Master 项目首次成功开张后须通过 followup 自动开始总管首轮，无需用户先发消息；已有总管和目录占用的拒绝分支不唤醒会话。
 - **Q3** [done] 凡聊天显示「完全权限」（含 Windows 兼容降级），自动批准所有 DSH 会话工具授权（含 LightAI 生图）；不代答普通提问，不预授登录、独立应用访问或系统权限。
 - **Q4** [done] 深度 PTC 聊天末尾的「本次任务」默认显示为一行缩略卡，用户点击整行才展开完整内容，再点收起。
 - **Q5** [done] 深度 PTC 的「当前上下文中的 Skill」卡片默认整行缩略，点击整行展开和收起；保留加载数、待移除提示及原有技能操作。
+- **Q6** 将会话产出的报告、总结和文档自动沉淀到知识库，作为 VsSaros 产品功能实现，不以会话提示规则替代。
