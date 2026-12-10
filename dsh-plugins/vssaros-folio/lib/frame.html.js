@@ -10,7 +10,8 @@ html,body{margin:0;padding:0;background:#1b1b1b;color:#d8d8d8;font:12px system-u
 #status{position:absolute;left:8px;top:8px;padding:4px 8px;background:#252526e8;border-radius:4px;max-width:90%;display:none;white-space:pre-wrap}
 </style></head><body><div id=\"surface\"><div id=\"outline\"></div><div id=\"handle\"></div></div><div id=\"status\"></div><script>
 (function(){
-const nonce=(window['__VSSAROS_FOLIO_NONCE__']||'');
+window.__VSSAROS_FOLIO_NONCE__ = window.__VSSAROS_FOLIO_NONCE__ || '';
+		const nonce = window.__VSSAROS_FOLIO_NONCE__;
 let module=null,engine=null,tree=null,selection=null,documentPath='',draft='',frameStarted=false;
 let width=1280,height=720,scale=1,drag=null;
 const surface=document.getElementById('surface'),outline=document.getElementById('outline'),handle=document.getElementById('handle'),status=document.getElementById('status');
