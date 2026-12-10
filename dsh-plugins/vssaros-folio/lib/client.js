@@ -370,9 +370,9 @@ window.__ModuleLoader__.load({
 			const readonly = ['display', 'position', 'font-size', 'color'];
 			const commit = (key, value) => {
 				const current = stateRef.current;
-				if (!current.tree || !current.selection?.id) { return; }
+				if (!current.selection?.id || !current.tree) { return; }
 				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
+				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
 				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
 				post('draft', { text: result.text });
 			};
