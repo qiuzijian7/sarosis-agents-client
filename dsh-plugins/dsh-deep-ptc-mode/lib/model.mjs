@@ -175,6 +175,11 @@ export function personaFrom(template = snapshot) {
   return { prefix: config.prefix, suffix: config.suffix };
 }
 
+const conclusionDelivery = [
+  '## On-request conclusion documents',
+  'Only when the user explicitly asks for a conclusion document (for example, 生成结论文档 or produce an HTML conclusion report), load deep-ptc-conclusion-delivery and follow its HTML and conversation-card workflow. HTML is the default for that deliverable; respect an explicitly requested non-HTML format instead. Ordinary replies, progress updates, informal recaps, and goal completion alone do not trigger it. If requested at the end, defer delivery until the requested work is ready. If the skill or required tools are unavailable, state what could not be delivered; do not claim success.',
+].join('\n\n');
+
 /** Visit every row depth-first, including rows nested in group configurations. */
 export function walkRows(rows, visit) {
   if (!Array.isArray(rows)) return;
@@ -434,6 +439,8 @@ export function deriveDeepPtc(upstream, options = {}, platform = process.platfor
     plugins.push({ id: uniqueRowId(plugins, 'task-brief'), name: 'dsh-deep-ptc-mode/brief-tool' });
   }
 
+  // Advertise the workflow only when its skill is mounted (both safe-mode paths return earlier).
+  findRow(plugins, PERSONA_ROW).config.suffix += '\n\n' + conclusionDelivery;
   plugins.push({ id: uniqueRowId(plugins, 'deep-ptc-skills'), name: 'dsh-deep-ptc-mode/bundled-skills' });
 
   if (options.pluginLab === true) {

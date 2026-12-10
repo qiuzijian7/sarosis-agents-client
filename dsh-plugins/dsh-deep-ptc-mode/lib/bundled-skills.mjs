@@ -12,6 +12,7 @@ const catalog = [
   ['frontend-design', 'Build frontend pages with reliable interaction states: layout, responsive design, forms and stale requests; includes a runnable async query page.'],
   ['primary-source-research', 'Check claims, numbers, versions and citations against primary sources; includes an HTML passage locator.'],
   ['office-delivery', 'Deliver editable Office outputs with cross-file reconciliation; includes a CSV to Excel and Word monthly report generator.'],
+  ['conclusion-delivery', 'When explicitly asked for a conclusion document, deliver an offline HTML report with a Mermaid design diagram and a compact conversation card.'],
   ['scientific-figures', 'Turn experimental data into scientific figures, statistics tables and ui_card results, handling units, error bars and missing values.'],
   ['windows-wsl', 'Work across Windows and WSL: path mapping and Chinese paths, interop, PowerShell 5.1 pitfalls, encodings and line endings, localhost between the two sides, file locks.'],
   ['dsh-plugin-dev', 'Develop DSH plugins: prompt section vs context cache cost, the PTC SDK schema subset, session projections, slot rendering timing, history replacement, testing a build.'],
