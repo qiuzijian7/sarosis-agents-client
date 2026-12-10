@@ -15,11 +15,26 @@
 
 import { popup } from '../../base/parts/contextmenu/electron-browser/contextmenu.js';
 import { ElectronIPCMainProcessService } from '../../platform/ipc/electron-browser/mainProcessService.js';
+import { localize } from '../../nls.js';
 import { webFrame } from '../../base/parts/sandbox/electron-browser/globals.js';
-import { DSH_DESKTOP_CAPTION_H, DSH_HARNESS_CHANNEL, DshHarnessChannelCommand, DshHarnessChannelEvent, IDshHostStatus, IDshViewBounds } from '../contrib/dshHarness/common/dshHarness.js';
+import { DSH_DESKTOP_CAPTION_H, DSH_DESKTOP_SPLIT_LIMIT, DSH_HARNESS_CHANNEL, DshHarnessChannelCommand, DshHarnessChannelEvent, IDshHostStatus, IDshViewBounds } from '../contrib/dshHarness/common/dshHarness.js';
 import { desktopMenuLabel, desktopMenuNames, dshDesktopMenuTemplate, type DshDesktopMenuAction, type DshDesktopMenuCommand, type DshDesktopMenuName } from '../contrib/dshHarness/common/dshDesktopMenu.js';
 import { ensureDesktopHostRunning } from '../contrib/dshHarness/common/dshDesktopSessionStart.js';
 import { BOOT_STAGES, BOOT_STUCK_HINT_MS, BootTimeline, formatDuration, type BootStageId, type IBootStageView } from '../contrib/dshHarness/common/dshBootTimeline.js';
+import type { DshPageEvent } from '../contrib/dshHarness/common/dshPageBridgeProtocol.js';
+import { buildArrangedTree, canSplitRect, computeMainColumnWidth, computePaneGeometry, dockSplitLeaf, equalizeSplitNodeAt, equalizeSplitSizes, holeViewRect, insertSplitLeafBeside, moveSplitLeaf, pickSplitTarget, ratioForMainWidth, removeSplitLeaf, resizeSplitDivider, splitLeaves, swapSplitLeaves, type DshDropTarget, type DshDropZone, type DshSplitNode, type IDshSplitRect } from '../contrib/dshHarness/common/dshSplitLayout.js';
+import { DESKTOP_PANE_HEAD_H, DshDesktopSplitChrome, type IDshChromePane } from '../contrib/dshHarness/electron-browser/dshDesktopSplitChrome.js';
+
+const SPLIT_GAP = 8;
+const MIN_CHAT_WIDTH = 200;
+const MIN_CHAT_HEIGHT = 160;
+const CLOSE_GRACE_MS = 15_000;
+
+interface ISplitSnapshot {
+	readonly tree: DshSplitNode | undefined;
+	readonly ratio: number;
+	readonly maxId: string | undefined;
+}
 
 /** `navigator.windowControlsOverlay` 的投影（与 dsh-better-sidebar 的 viewport-inset 同口径）。 */
 interface WindowControlsOverlayLike {
@@ -82,11 +97,6 @@ let bootTimer: number | undefined;
 
 /** 伴生插件直装能刷出十几条进度，只留最近几条，否则面板会顶出屏幕。 */
 const BOOT_VISIBLE_STEPS = 5;
-/**
- * ★ 2026-11-29：界面与换皮锚点就绪后立即展现（0ms），不再人为额外停留 1.2s
- *   （真机日志确认每次 `selector ready/timeout → first shown` 都固定白等 1.25s；阶段耗时已由 `logBootSummary` 落盘）。
- */
-const BOOT_SUMMARY_HOLD_MS = 0;
 
 function el(tag: string, className: string): HTMLElement {
 	const node = document.createElement(tag);
@@ -324,7 +334,8 @@ async function main(): Promise<void> {
 	}
 
 	const root = document.getElementById('root');
-	if (!root) {
+	const caption = document.getElementById('caption');
+	if (!root || !caption) {
 		const message = '启动失败：缺少视图容器';
 		boot.failCurrent(message);
 		showBooting(message);
@@ -360,36 +371,255 @@ async function main(): Promise<void> {
 	});
 
 	let lastLayoutKey = '';
+	let tree: DshSplitNode | undefined;
+	let ratio = 0.5;
+	let maxId: string | undefined;
+	let hole: { id: string; zone: DshDropTarget } | undefined;
+	let resizeBase: ISplitSnapshot | undefined;
+	let adding = false;
+	let disposed = false;
+	let viewVisible = false;
+	let activeViewId = viewId;
+	let sequence = 0;
+	const titles = new Map<string, string>();
+	const shown = new Set<string>();
+	const closing = new Map<string, number>();
+	const history: ISplitSnapshot[] = [];
+	const log = (error: unknown) => console.warn('[dshDesktopOnly] split:', error);
+	const snapshot = (): ISplitSnapshot => ({ tree, ratio, maxId });
+	const remember = (previous = snapshot()) => {
+		history.push(previous);
+		if (history.length > 30) { history.shift(); }
+	};
+	const leaves = () => tree ? splitLeaves(tree) : [];
+	const getAreas = (hasPanes: boolean) => {
+		const { x, y, width, height } = root.getBoundingClientRect();
+		const mainWidth = computeMainColumnWidth(width, ratio, hasPanes);
+		return {
+			main: { x, y, width: mainWidth, height },
+			content: { x: x + mainWidth + SPLIT_GAP, y, width: Math.max(1, Math.round(width) - mainWidth - SPLIT_GAP), height },
+		};
+	};
+	const place = (id: string, rect: IDshSplitRect, zoom: number) => {
+		const bounds: IDshViewBounds = { ...rect, windowId, zoomFactor: zoom };
+		void channel.call<void>(DshHarnessChannelCommand.LayoutView, { viewId: id, bounds }).catch(log);
+	};
+	const setVisible = (id: string, visible: boolean) => {
+		if (shown.has(id) === visible) { return; }
+		if (visible) { shown.add(id); } else { shown.delete(id); }
+		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible }).catch(log);
+	};
 	const layout = () => {
-		const rect = root.getBoundingClientRect();
-		if (rect.width < 1 || rect.height < 1) {
-			return;
-		}
+		const { main, content } = getAreas(!!tree);
+		if (main.width < 1 || main.height < 1) { return; }
 		const zoom = zoomFactor();
-		const key = [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height), zoom].join(',');
+		const key = JSON.stringify([main, content, zoom, tree, maxId, hole]);
 		if (key === lastLayoutKey) {
 			return;
 		}
 		lastLayoutKey = key;
-		const bounds: IDshViewBounds = { windowId, x: rect.left, y: rect.top, width: rect.width, height: rect.height, zoomFactor: zoom };
-		void channel.call<void>(DshHarnessChannelCommand.LayoutView, { viewId, bounds });
+		place(viewId, main, zoom);
+		const displayTree = maxId ? { type: 'leaf' as const, viewId: maxId } : tree;
+		const geometry = displayTree && computePaneGeometry(displayTree, content, SPLIT_GAP, DESKTOP_PANE_HEAD_H);
+		const panes: IDshChromePane[] = [];
+		for (const id of leaves()) {
+			const geo = geometry ? geometry.panes.get(id) : undefined;
+			if (!geo) {
+				setVisible(id, false);
+				continue;
+			}
+			const rect = hole?.id === id ? holeViewRect(geo, hole.zone) : geo.view;
+			if (rect) { place(id, rect, zoom); }
+			setVisible(id, !!rect);
+			panes.push({ id, title: titles.get(id) ?? localize('dsh.desktop.chatPane', "聊天"), meta: '', geo });
+		}
+		chrome.update({ origin: main, zoom, main,
+			mainDivider: tree ? { x: main.x + main.width, y: main.y, width: SPLIT_GAP, height: main.height } : undefined,
+			panes, dividers: geometry ? geometry.dividers : [], maxId, count: leaves().length, maxCount: DSH_DESKTOP_SPLIT_LIMIT, narrowTip: undefined });
 	};
+	const noRoom = () => chrome.toast(localize('dsh.desktop.noSplitRoom', "空间不足，无法拆分窗格。"), false);
+	const fits = (candidate: DshSplitNode) => {
+		const { content } = getAreas(true);
+		return [...computePaneGeometry(candidate, content, SPLIT_GAP, DESKTOP_PANE_HEAD_H).panes.values()]
+			.every(({ box }) => box.width >= MIN_CHAT_WIDTH && box.height >= MIN_CHAT_HEIGHT);
+	};
+	const focusView = () => {
+		if (!viewVisible) { return; }
+		const id = shown.has(activeViewId) ? activeViewId : viewId;
+		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible: true, focus: true }).catch(log);
+	};
+	const addChatPane = async (target?: string, zone?: DshDropZone) => {
+		if (adding || !viewVisible || disposed) { return; }
+		if (leaves().length >= DSH_DESKTOP_SPLIT_LIMIT) {
+			chrome.toast(localize('dsh.desktop.splitLimit', "最多可打开 {0} 个附加聊天窗格。", DSH_DESKTOP_SPLIT_LIMIT), false);
+			return;
+		}
+		const makeTree = (id: string) => {
+			if (!tree) { return target ? undefined : { type: 'leaf' as const, viewId: id }; }
+			const { content } = getAreas(true);
+			const rects = new Map([...computePaneGeometry(tree, content, SPLIT_GAP, DESKTOP_PANE_HEAD_H).panes].map(([id, { box }]) => [id, box]));
+			const choice = target && zone ? { viewId: target, zone } : pickSplitTarget(rects, MIN_CHAT_WIDTH + SPLIT_GAP, MIN_CHAT_HEIGHT + SPLIT_GAP);
+			const rect = choice && rects.get(choice.viewId);
+			return choice && rect && canSplitRect(rect, choice.zone, MIN_CHAT_WIDTH, MIN_CHAT_HEIGHT)
+				? insertSplitLeafBeside(tree, choice.viewId, id, choice.zone) : undefined;
+		};
+		const candidate = makeTree('new-pane');
+		if (!candidate || !fits(candidate)) { noRoom(); return; }
+		adding = true;
+		try {
+			const id = await channel.call<string | undefined>(DshHarnessChannelCommand.SplitDesktopChat, { windowId, mainViewId: viewId });
+			if (!id) { throw new Error('SplitDesktopChat did not create a view'); }
+			const next = makeTree(id);
+			if (disposed || !next || !fits(next)) {
+				await channel.call<void>(DshHarnessChannelCommand.DisposeView, { viewId: id });
+				if (!disposed) { noRoom(); }
+				return;
+			}
+			remember();
+			tree = next;
+			maxId = undefined;
+			titles.set(id, localize('dsh.desktop.numberedChatPane', "聊天 {0}", ++sequence));
+			layout();
+			activeViewId = id;
+			focusView();
+		} catch (error) {
+			log(error);
+			chrome.toast(localize('dsh.desktop.splitFailed', "无法打开新的聊天窗格。"), false);
+		} finally {
+			adding = false;
+		}
+	};
+	const retire = (id: string) => {
+		setVisible(id, false);
+		if (activeViewId === id) { activeViewId = viewId; }
+		closing.set(id, window.setTimeout(() => {
+			closing.delete(id);
+			titles.delete(id);
+			void channel.call<void>(DshHarnessChannelCommand.DisposeView, { viewId: id }).catch(log);
+		}, CLOSE_GRACE_MS));
+	};
+	const undo = () => {
+		const previous = history.pop();
+		if (!previous) { return; }
+		const currentIds = leaves();
+		const nextIds = previous.tree ? splitLeaves(previous.tree).filter(id => titles.has(id)) : [];
+		for (const id of currentIds) {
+			if (!nextIds.includes(id)) { retire(id); }
+		}
+		for (const id of nextIds) {
+			window.clearTimeout(closing.get(id));
+			closing.delete(id);
+		}
+		tree = previous.tree;
+		for (const id of tree ? splitLeaves(tree) : []) {
+			if (!nextIds.includes(id)) { tree = removeSplitLeaf(tree!, id); }
+		}
+		ratio = previous.ratio;
+		maxId = previous.maxId && nextIds.includes(previous.maxId) ? previous.maxId : undefined;
+		layout();
+	};
+	const close = (ids: string[]) => {
+		if (!tree || !ids.length) { return; }
+		remember();
+		for (const id of ids) {
+			if (!tree || !leaves().includes(id)) { continue; }
+			tree = removeSplitLeaf(tree, id);
+			if (maxId === id) { maxId = undefined; }
+			retire(id);
+		}
+		layout();
+		focusView();
+		chrome.toast(localize('dsh.desktop.paneClosed', "已关闭窗格，会话仍保留。"), true);
+	};
+	const changeTree = (next: DshSplitNode | undefined) => {
+		if (!next) { return; }
+		if (!fits(next)) { noRoom(); return; }
+		remember();
+		tree = next;
+		layout();
+	};
+	const toggleMax = (id: string) => {
+		remember();
+		maxId = maxId === id ? undefined : id;
+		layout();
+	};
+	const chrome = new DshDesktopSplitChrome(window, root, {
+		move: (source, target, zone) => {
+			if (tree) { changeTree(zone === 'center' ? swapSplitLeaves(tree, source, target) : moveSplitLeaf(tree, source, target, zone)); }
+		},
+		close: id => close([id]),
+		split: (id, zone) => { void addChatPane(id, zone); },
+		toggleMax,
+		resizeDivider: (divider, pointer, commit) => {
+			if (!tree) { return; }
+			resizeBase ??= snapshot();
+			const next = resizeSplitDivider(tree, divider.path, divider.index, pointer, divider.node, (divider.dir === 'h' ? MIN_CHAT_WIDTH : MIN_CHAT_HEIGHT) + SPLIT_GAP);
+			if (next && fits(next)) { tree = next; layout(); }
+			if (commit) { if (resizeBase.tree !== tree) { remember(resizeBase); } resizeBase = undefined; }
+		},
+		equalizeDivider: divider => { if (tree) { changeTree(equalizeSplitNodeAt(tree, divider.path)); } },
+		resizeMain: (width, commit) => {
+			resizeBase ??= snapshot();
+			const previous = ratio;
+			ratio = ratioForMainWidth(root.getBoundingClientRect().width, width);
+			if (tree && !fits(tree)) { ratio = previous; }
+			layout();
+			if (commit) { if (resizeBase.ratio !== ratio) { remember(resizeBase); } resizeBase = undefined; }
+		},
+		resetMain: () => { remember(); ratio = 0.5; layout(); },
+		cancelResize: () => {
+			if (resizeBase) { tree = resizeBase.tree; ratio = resizeBase.ratio; resizeBase = undefined; layout(); }
+		},
+		hole: next => { hole = next; layout(); },
+		menuItems: id => {
+			const multiple = leaves().length > 1;
+			const dock = (zone: DshDropZone) => { if (tree) { changeTree(dockSplitLeaf(tree, id, zone)); } };
+			return [
+				{ label: localize('dsh.desktop.splitRight', "向右拆分"), click: () => { void addChatPane(id, 'right'); } },
+				{ label: localize('dsh.desktop.splitDown', "向下拆分"), click: () => { void addChatPane(id, 'bottom'); } },
+				{ label: maxId === id ? localize('dsh.desktop.restorePane', "还原窗格") : localize('dsh.desktop.maximizePane', "最大化窗格"), click: () => toggleMax(id) },
+				{ type: 'separator' },
+				{ label: localize('dsh.desktop.dockLeft', "停靠左侧"), enabled: multiple, click: () => dock('left') },
+				{ label: localize('dsh.desktop.dockRight', "停靠右侧"), enabled: multiple, click: () => dock('right') },
+				{ label: localize('dsh.desktop.dockTop', "停靠上方"), enabled: multiple, click: () => dock('top') },
+				{ label: localize('dsh.desktop.dockBottom', "停靠下方"), enabled: multiple, click: () => dock('bottom') },
+				{ label: localize('dsh.desktop.equalize', "平均分配"), enabled: multiple, click: () => { if (tree) { changeTree(equalizeSplitSizes(tree)); } } },
+				{ label: localize('dsh.desktop.arrange', "自动排列"), enabled: multiple, click: () => {
+					const { content } = getAreas(true);
+					changeTree(buildArrangedTree(leaves(), content.width / Math.max(1, content.height)));
+				} },
+				{ type: 'separator' },
+				{ label: localize('dsh.desktop.closeOtherPanes', "关闭其他窗格"), enabled: multiple, click: () => close(leaves().filter(other => other !== id)) },
+				{ label: localize('dsh.desktop.closePane', "关闭窗格"), click: () => close([id]) },
+			];
+		},
+		undo,
+		log,
+	}, caption);
+	// 页头已通过通道广播用户的分屏意图；仅消费自己的视图事件。
+	const pageEventDisposable = channel.listen<DshPageEvent>(DshHarnessChannelEvent.OnDidPageEvent)(event => {
+		if (event.viewId !== viewId && !leaves().includes(event.viewId)) { return; }
+		if (event.kind === 'focus') {
+			activeViewId = event.viewId;
+		} else if (event.kind === 'command' && event.command.method === 'splitChatPane') {
+			void addChatPane();
+		}
+	});
 
 	layout();
 	const observer = new ResizeObserver(layout);
 	observer.observe(root);
 	window.addEventListener('resize', layout);
-	window.setInterval(layout, 500);
-
-	// 换皮锚点出现前不许因为窗口获得焦点而提前 `setViewVisible(true)`（会闪官方默认样式）。
-	let viewVisible = false;
-	const focusView = () => {
-		if (!viewVisible) {
-			return;
-		}
-		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId, visible: true, focus: true }).catch(() => undefined);
-	};
+	const layoutTimer = window.setInterval(layout, 500);
 	window.addEventListener('focus', focusView);
+	window.addEventListener('beforeunload', () => {
+		disposed = true;
+		pageEventDisposable.dispose();
+		observer.disconnect();
+		window.clearInterval(layoutTimer);
+		for (const timer of closing.values()) { window.clearTimeout(timer); }
+		chrome.dispose();
+	}, { once: true });
 
 	document.getElementById('open-ide')?.addEventListener('click', () => {
 		void channel.call<boolean>(DshHarnessChannelCommand.OpenIdeWindow).catch(error => {
@@ -428,11 +658,6 @@ async function main(): Promise<void> {
 	boot.finish('启动完成');
 	renderBoot();
 	logBootSummary();
-	// 原生 WebContentsView 一旦显示就会盖住 DOM 覆盖层 ⇒ 汇总必须先留在屏幕上；
-	// 秒开的启动不留这一帧，别为了看耗时反而拖慢启动。
-	if (boot.view().totalMs >= 2_000) {
-		await new Promise<void>(resolve => window.setTimeout(resolve, BOOT_SUMMARY_HOLD_MS));
-	}
 	viewVisible = true;
 	focusView();
 	document.getElementById('booting')?.remove();

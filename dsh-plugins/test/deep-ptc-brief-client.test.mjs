@@ -39,8 +39,10 @@ function mount(t, slotId = 'deep-ptc-task-brief') {
 	let dictionaries;
 	let tail;
 	const commands = [];
+	const opened = [];
 	let enabled = true;
 	const ctx = {
+		get: key => key === 'sidebarRight' ? { openResourceIn: (...args) => opened.push(args) } : undefined,
 		locale: {
 			bind: () => (key, args) => dictionaries.en[key]?.replace(/[{]([a-z]+)[}]/gi, (_, name) => args?.[name]) ?? key,
 			register(_name, value) { dictionaries = value; },
@@ -68,17 +70,29 @@ function mount(t, slotId = 'deep-ptc-task-brief') {
 	client.apply(ctx);
 	assert.equal(typeof tail, 'function');
 	return {
-		container, commands,
-		render({ brief = state, skills = skillState, preset = 'deep-ptc', turn = 4, latest = turn, show = true, sessionId = 's1' } = {}) {
+		container, commands, opened,
+		render({ brief = state, skills = skillState, cards, preset = 'deep-ptc', turn = 4, latest = turn, show = true, sessionId = 's1' } = {}) {
 			enabled = show;
 			return act(() => root.render(tail({
 				turn: { turn },
-				useProjection: key => ({ agentPreset: preset, deepPtcBrief: brief, deepPtcSkills: skills })[key],
+				useProjection: key => ({ agentPreset: preset, deepPtcBrief: brief, deepPtcSkills: skills, deepPtcCards: cards })[key],
 				useChat: select => select({ timeline: { turnOrder: [latest] } }),
 			}, sessionId)));
 		},
 	};
 }
+
+test('conclusion cards open the exact delivered HTML in the original session, even in history', async t => {
+	const ui = mount(t, 'deep-ptc-cards');
+	const path = 'C:\\output\\结论 #1.html';
+	await ui.render({ sessionId: 'member.1', preset: 'vssaros-master-exec', cards: { turn: 5, versions: [{ id: 'summary', rev: 1, turn: 4, phase: 'open', title: '结论摘要', subtitle: '核对完成', conclusionPath: path }] } });
+	const open = [...ui.container.querySelectorAll('button')].find(button => button.textContent === 'Open conclusion document');
+	assert.ok(open);
+	assert.match(ui.container.textContent, /核对完成/);
+	await act(() => open.click());
+	assert.deepEqual(ui.opened, [['member.1', 'dsh-resource://file/session/member.1/C:/output/%E7%BB%93%E8%AE%BA%20%231.html']]);
+	assert.deepEqual(ui.commands, []);
+});
 
 test('the turn-tail brief starts collapsed and the whole summary opens and closes its original details', async t => {
 	const { container, commands, render } = mount(t);

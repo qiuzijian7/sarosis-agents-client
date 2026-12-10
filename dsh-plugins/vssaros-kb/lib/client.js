@@ -2275,10 +2275,15 @@ function ArchiveTurnResult(props) {
 }
 
 function install(ctx) {
-			if (ctx.slots?.inject) {
+			// ★ 2026-12-10：Cordis 的 ctx 属性访问受 inject 守卫约束 —— 直接读 `ctx.slots`
+			//   （哪怕只是 `ctx.slots?.inject`）在没声明 `slots` 的作用域会抛
+			//   `cannot get property "slots" without inject` ⇒ 整个客户端条目激活失败、
+			//   页面同步卡片报「本页面的插件未能完成同步」。用 ctx.inject 按需挂载，
+			//   与 `desktopWorkbenches` 的写法一致，且不会给整个插件加硬依赖。
+			ctx.inject(['slots'], (c) => {
 				const slot = 'conversation.chat.turnTail';
-				ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, id: 'vssaros-kb-archive-turn', order: 109 }, ArchiveTurnResult)));
-			}
+				c.effect(() => c.slots.inject(slot, () => c.slots.register({ name: slot, id: 'vssaros-kb-archive-turn', order: 109 }, ArchiveTurnResult)));
+			});
 			ctx.effect(() => {
 				if (document.getElementById(STYLE_ID)) { return undefined; }
 				const el = document.createElement('style');

@@ -63,6 +63,8 @@ export interface IDshSplitChromeActions {
 	equalizeDivider(divider: IDshDividerBar): void;
 	resizeMain(mainWidth: number, commit: boolean): void;
 	resetMain(): void;
+	/** 取消原生指针调整时恢复拖动前的布局。 */
+	cancelResize?(): void;
 	/** 拖动中的"挖洞"：目标格让出落点那一半（undefined = 恢复）。 */
 	hole(hole: { id: string; zone: DshDropTarget } | undefined): void;
 	menuItems(id: string): IContextMenuItem[];
@@ -93,11 +95,13 @@ export class DshDesktopSplitChrome {
 	private _dragging = false;
 	private _toastTimer: ReturnType<typeof setTimeout> | undefined;
 	private _statusSticky = false;
+	private _cancelTracking: (() => void) | undefined;
 
 	constructor(
 		private readonly _win: Window,
 		private readonly _container: HTMLElement,
 		private readonly _actions: IDshSplitChromeActions,
+		private readonly _standaloneCaption?: HTMLElement,
 	) {
 		this._mainDividerEl = this._el('div', 'data-vssaros-main-divider',
 			'position:absolute;display:none;z-index:6;cursor:col-resize;pointer-events:auto;background:transparent;');
@@ -146,8 +150,13 @@ export class DshDesktopSplitChrome {
 			els.title.textContent = p.title;
 			els.meta.textContent = h.width >= 300 ? p.meta : '';
 			const maxed = model.maxId === p.id;
-			els.maxBtn.className = 'codicon ' + (maxed ? 'codicon-screen-normal' : 'codicon-screen-full');
+			if (this._standaloneCaption) {
+				els.maxBtn.textContent = maxed ? '❐' : '□';
+			} else {
+				els.maxBtn.className = 'codicon ' + (maxed ? 'codicon-screen-normal' : 'codicon-screen-full');
+			}
 			els.maxBtn.title = maxed ? '还原（双击标题栏）' : '最大化（双击标题栏）';
+			els.maxBtn.setAttribute('aria-label', els.maxBtn.title);
 			els.maxBtn.style.display = h.width >= 260 ? 'inline-flex' : 'none';
 		}
 		model.dividers.forEach((d, i) => {
@@ -209,6 +218,7 @@ export class DshDesktopSplitChrome {
 	}
 
 	dispose(): void {
+		this._cancelTracking?.();
 		if (this._toastTimer) { clearTimeout(this._toastTimer); }
 		for (const els of this._heads.values()) { els.root.remove(); }
 		this._heads.clear();
@@ -237,13 +247,12 @@ export class DshDesktopSplitChrome {
 	}
 
 	private _installTitleExtras(): void {
-		let bar: HTMLElement | null = null;
-		try { bar = this._container.querySelector('.vssaros-desk-titlebar'); } catch { bar = null; }
+		const bar = this._standaloneCaption ?? this._container.querySelector<HTMLElement>('.vssaros-desk-titlebar');
 		if (!bar) { return; }
 		this._statusEl = this._el('span', 'data-vssaros-split-status',
 			'flex:1;min-width:0;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;font-size:12px;', bar);
 		this._narrowEl = this._el('span', 'data-vssaros-split-narrow', 'display:none;flex:none;font-size:11px;color:#e3a33b;', bar);
-		this._countEl = this._el('span', 'data-vssaros-split-count', 'flex:none;font-size:11px;opacity:.7;margin-right:150px;', bar);
+		this._countEl = this._el('span', 'data-vssaros-split-count', `flex:none;font-size:11px;opacity:.7;margin-right:${this._standaloneCaption ? 0 : 150}px;`, bar);
 	}
 
 	private _ensureHead(id: string): IHeadEls | undefined {
@@ -259,7 +268,13 @@ export class DshDesktopSplitChrome {
 		root.setAttribute('data-vssaros-pane-head', id);
 		root.title = '拖动标题栏移动这一格 · 双击最大化 · 右键更多';
 		const grip = this._el('span', undefined, 'flex:none;opacity:.55;font-size:14px;', root);
-		if (grip) { grip.className = 'codicon codicon-gripper'; }
+		if (grip) {
+			if (this._standaloneCaption) {
+				grip.textContent = '⠿';
+			} else {
+				grip.className = 'codicon codicon-gripper';
+			}
+		}
 		const title = this._el('span', undefined, 'flex:0 1 auto;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;', root)!;
 		const meta = this._el('span', undefined, 'flex:none;opacity:.5;font:11px ui-monospace,Consolas,monospace;', root)!;
 		this._el('span', undefined, 'flex:1;', root);
@@ -269,7 +284,12 @@ export class DshDesktopSplitChrome {
 				+ 'border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;pointer-events:auto;opacity:.75;', root)!;
 			b.setAttribute('data-vssaros-pane-act', act);
 			b.className = 'codicon ' + icon;
+			if (this._standaloneCaption) {
+				b.className = '';
+				b.textContent = act === 'split-right' ? '⇥' : act === 'split-down' ? '⇩' : act === 'max' ? '□' : '×';
+			}
 			b.title = tip;
+			b.setAttribute('aria-label', tip);
 			b.addEventListener('mouseenter', () => { b.style.background = act === 'close' ? 'rgba(239,93,106,.18)' : 'var(--vscode-toolbar-hoverBackground, rgba(128,128,128,.2))'; b.style.opacity = '1'; });
 			b.addEventListener('mouseleave', () => { b.style.background = 'transparent'; b.style.opacity = '.75'; });
 			b.addEventListener('mousedown', e => e.stopPropagation());
@@ -280,10 +300,10 @@ export class DshDesktopSplitChrome {
 		btn('split-down', 'codicon-split-vertical', '向下拆分', () => this._actions.split(id, 'bottom'));
 		const maxBtn = btn('max', 'codicon-screen-full', '最大化（双击标题栏）', () => this._actions.toggleMax(id));
 		btn('close', 'codicon-close', '关闭这一格（会话不会删除，可撤销）', () => this._actions.close(id));
-		root.addEventListener('mousedown', e => {
-			if (e.button !== 0) { return; }
+		this._onDragDown(root, e => {
+			if (e.button !== 0 || (e.target as HTMLElement | null)?.closest?.('button')) { return; }
 			e.preventDefault();
-			this._startDrag(id, e.clientX, e.clientY);
+			this._startDrag(id, root, e);
 		});
 		root.addEventListener('dblclick', e => {
 			if ((e.target as HTMLElement | null)?.closest?.('button')) { return; }
@@ -314,12 +334,12 @@ export class DshDesktopSplitChrome {
 		el.title = '拖动调整大小 · 双击均分';
 		el.addEventListener('mouseenter', () => { el.style.background = 'var(--vscode-sash-hoverBorder, #5b8cff)'; });
 		el.addEventListener('mouseleave', () => { if (!this._dragging) { el.style.background = 'transparent'; } });
-		el.addEventListener('mousedown', e => {
+		this._onDragDown(el, e => {
 			if (e.button !== 0) { return; }
 			const d = this._model?.dividers[Number(el.dataset.idx)];
 			if (!d) { return; }
 			e.preventDefault();
-			this._trackPointer(
+			this._trackPointer(el, e,
 				ev => this._actions.resizeDivider(d, d.dir === 'h' ? ev.clientX : ev.clientY, false),
 				ev => { el.style.background = 'transparent'; this._actions.resizeDivider(d, d.dir === 'h' ? ev.clientX : ev.clientY, true); },
 			);
@@ -335,11 +355,11 @@ export class DshDesktopSplitChrome {
 	private _wireMainDivider(el: HTMLElement): void {
 		el.addEventListener('mouseenter', () => { el.style.background = 'var(--vscode-sash-hoverBorder, #5b8cff)'; });
 		el.addEventListener('mouseleave', () => { if (!this._dragging) { el.style.background = 'transparent'; } });
-		el.addEventListener('mousedown', e => {
+		this._onDragDown(el, e => {
 			if (e.button !== 0 || !this._model) { return; }
 			e.preventDefault();
 			const left = this._model.main.x;
-			this._trackPointer(
+			this._trackPointer(el, e,
 				ev => this._actions.resizeMain(ev.clientX - left, false),
 				ev => { el.style.background = 'transparent'; this._actions.resizeMain(ev.clientX - left, true); },
 			);
@@ -347,46 +367,85 @@ export class DshDesktopSplitChrome {
 		el.addEventListener('dblclick', () => this._actions.resetMain());
 	}
 
-	/** 按下后跟踪指针直到松开（监听挂在 aux 窗口上 ⇒ 指针移到原生视图上方也收得到）。 */
-	private _trackPointer(onMove: (e: MouseEvent) => void, onUp: (e: MouseEvent) => void): void {
-		this._dragging = true;
-		const move = (e: MouseEvent) => onMove(e);
-		const up = (e: MouseEvent) => {
-			this._win.removeEventListener('mousemove', move, true);
-			this._win.removeEventListener('mouseup', up, true);
-			this._dragging = false;
-			onUp(e);
-		};
-		this._win.addEventListener('mousemove', move, true);
-		this._win.addEventListener('mouseup', up, true);
+	private _onDragDown(element: HTMLElement, listener: (event: MouseEvent) => void): void {
+		if (this._standaloneCaption) {
+			element.style.touchAction = 'none';
+			element.addEventListener('pointerdown', e => { if (e.isPrimary) { listener(e); } });
+		} else {
+			element.addEventListener('mousedown', listener);
+		}
 	}
 
-	private _startDrag(sourceId: string, sx: number, sy: number): void {
+	private _trackPointer(element: HTMLElement, down: MouseEvent, onMove: (e: MouseEvent) => void, onUp: (e: MouseEvent) => void): void {
+		this._trackGesture(element, down, onMove, (event) => {
+			this._dragging = false;
+			element.style.background = 'transparent';
+			if (event) {
+				onUp(event);
+			} else {
+				this._actions.cancelResize?.();
+			}
+		});
+		this._dragging = true;
+	}
+
+	/** 轻量壳抓住 pointer；旧 aux 入口仍接受原有鼠标事件。 */
+	private _trackGesture(element: HTMLElement, down: MouseEvent, onMove: (e: MouseEvent) => void, onEnd: (e: MouseEvent | undefined, reason: string) => void): void {
+		this._cancelTracking?.();
+		const pointerId = 'pointerId' in down ? (down as PointerEvent).pointerId : undefined;
+		const moveType = pointerId === undefined ? 'mousemove' : 'pointermove';
+		const upType = pointerId === undefined ? 'mouseup' : 'pointerup';
+		const clean = new AbortController();
+		const options = { capture: true, signal: clean.signal };
+		const samePointer = (event: MouseEvent) => pointerId === undefined || (event as PointerEvent).pointerId === pointerId;
+		const finish = (event: MouseEvent | undefined, reason: string) => {
+			clean.abort();
+			this._cancelTracking = undefined;
+			if (pointerId !== undefined && element.hasPointerCapture(pointerId)) {
+				element.releasePointerCapture(pointerId);
+			}
+			onEnd(event, reason);
+		};
+		this._cancelTracking = () => finish(undefined, 'cancel');
+		this._win.addEventListener(moveType, e => { if (samePointer(e)) { onMove(e); } }, options);
+		this._win.addEventListener(upType, e => { if (samePointer(e)) { finish(e, upType); } }, options);
+		this._win.addEventListener('keydown', e => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				finish(undefined, 'Esc');
+			}
+		}, options);
+		if (pointerId !== undefined) {
+			this._win.addEventListener('blur', () => finish(undefined, 'blur'), options);
+			this._win.addEventListener('pointercancel', e => { if (samePointer(e)) { finish(undefined, 'pointercancel'); } }, options);
+			element.addEventListener('lostpointercapture', e => { if (samePointer(e)) { finish(undefined, 'lostpointercapture'); } }, options);
+			try { element.setPointerCapture(pointerId); } catch { /* 窗口监听仍可处理壳内的指针。 */ }
+		}
+	}
+
+	private _startDrag(sourceId: string, element: HTMLElement, down: MouseEvent): void {
 		let active = false;
 		let hit: DropHit | undefined;
 		let lastKey = '';
-		let done = false;
 		const title = this._heads.get(sourceId)?.title.textContent ?? '';
-		const finish = (commit: boolean, why: string) => {
-			if (done) { return; }
-			done = true;
-			this._win.removeEventListener('mousemove', move, true);
-			this._win.removeEventListener('mouseup', up, true);
-			this._win.removeEventListener('keydown', key, true);
+		const finish = (event: MouseEvent | undefined, why: string) => {
+			if (event && active) {
+				hit = this._hitTest(sourceId, event.clientX, event.clientY);
+			}
 			this._dragging = false;
 			this._hideHint();
 			this._statusSticky = false;
 			this.clearStatus();
 			if (!active) { return; }
 			this._actions.hole(undefined);
-			if (!commit) { this._actions.log(`[dshHarness] pane drag: 取消（${why}）`); return; }
+			if (!event) { this._actions.log(`[dshHarness] pane drag: 取消（${why}）`); return; }
 			if (!hit) { this._actions.log('[dshHarness] pane drag: 松在空白处 ⇒ 回到原位'); return; }
 			if (hit.reject) { this._actions.log('[dshHarness] pane drag: 拒绝 —— ' + hit.label); this.toast(hit.label, false); return; }
 			this._actions.move(sourceId, hit.id, hit.zone);
 		};
 		const move = (e: MouseEvent) => {
 			if (!active) {
-				if (Math.hypot(e.clientX - sx, e.clientY - sy) < DRAG_THRESHOLD) { return; }
+				if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < DRAG_THRESHOLD) { return; }
 				active = true;
 				this._dragging = true;
 			}
@@ -404,11 +463,7 @@ export class DshDesktopSplitChrome {
 				this._hideHint();
 			}
 		};
-		const up = () => finish(true, 'mouseup');
-		const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); finish(false, 'Esc'); } };
-		this._win.addEventListener('mousemove', move, true);
-		this._win.addEventListener('mouseup', up, true);
-		this._win.addEventListener('keydown', key, true);
+		this._trackGesture(element, down, move, finish);
 	}
 
 	private _hitTest(sourceId: string, x: number, y: number): DropHit | undefined {

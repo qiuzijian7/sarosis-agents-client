@@ -71,12 +71,10 @@ export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
 	// ★ 2026-11-28（按 bundle 归并的 Host 启动 CPU 采样，44 个里只有少数有可测成本）：
 	//   · `dsh-ego-browser` **不再默认关闭**：它的 1.8s 全是启动期子进程（FFmpeg 探测 + 录屏 worker），
 	//     已按官方 `dsh-sandbox-local`「首次使用才探测」的方式延后（`common/dshEgoBrowserLazy.ts`）。
-	//   · `dsh-deep-ptc-mode` 0.34s —— 模块顶层 `where.exe` 探测 shell，结果是 config schema 的**默认值**
-	//     （官方 schemastery 不支持惰性默认）⇒ 无法懒加载而不改语义；它是需要手动选的可选模式，
-	//     按官方 `OPTIONAL_BUNDLES` 口径默认关闭；需要时 `VSSAROS_ENABLE_OPTIONAL_PLUGINS=dsh-deep-ptc-mode`。
+	//   · dsh-deep-ptc-mode 提供 VsSaros 的默认 deep-ptc 会话预设。它必须参与首启装配，
+	//     否则新配置虽能启动 Host，却无法创建默认会话。
 	//   ⚠ 刻意**不关**：`dsh-vision-router`（1.03s，纯文本模型贴图靠它）、`@vssaros/dsh-superagent`
 	//     （Bot 需常驻收消息）、`@vssaros/dsh-memory`（聊天记忆）；其余 bundle 采样成本 ≈0，关了只少功能。
-	'dsh-deep-ptc-mode',
 	'@vssaros/dsh-imagegen',
 	'@vssaros/dsh-kanban',
 	'@vssaros/dsh-dashboard',

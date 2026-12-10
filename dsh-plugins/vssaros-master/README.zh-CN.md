@@ -14,9 +14,19 @@ Node 22.19+，pnpm 10.28.2。运行 `pnpm install --frozen-lockfile`、`pnpm typ
 
 状态目录为 `$DSH_HOME/vssaros-master/`（由 `cordis.patch.yml` 的 `dshHomePath('vssaros-master')` 解析，与 `~/.vssaros` 数据根不是同一个目录），项目文档为 `<项目根>/.vssaros-master/`；默认不创建旧全局总管，总管和成员使用 workspace-write。界面读取真实任务数据，不自动创建演示任务。
 
+## 使用项目已授权的 Bot
+
+在项目总管中点名已配置 Bot。总管通过 `master_bots` 找到 ID，给 `master_dispatch` 传 `botId` 并省略 `to`。已有同 Bot 的空闲受管会话才会复用，忙碌则新建；用户已有的 Bot 聊天不入编。同一任务续派仍由原会话完成。
+
+让总管自动选人时，新任务传 `botRequirements`，不传 `botId` 或 `to`。例如 `{"skills":["folio-ui"],"tools":["read"]}`；也可填 `capabilities`，所有声明 ID 都须精确匹配。工具会筛项目授权、所需工具和写入认领，优先复用空闲会话，其次选忙碌会话数较少的 Bot，再按稳定 ID 排序。回执有 `botId`、`to` 和 `botSelection`。没有匹配或无法通过复查时不静默改派。
+
+受管 Bot 只做项目文件分析和获授权、已认领的写入，使用 `master_report` 回报；不运行 Shell、不访问外部工具、不扩展多根写权限。需要上述工具或下述附件交付功能时仍使用普通成员。授权或身份验证失败时不会静默切换成员。
+
 ## 执行会话按需交付结论
 
 用户或总管明确要求时，登记成员在执行任务收尾生成 HTML：背景、解决方案、离线 Mermaid 流程图和参考文献。附件和缩略卡片只在执行会话展示；总管仍通过原有回报接收产物路径和验证结果。普通回合和中间闸门不生成。
+
+有可靠地址的引用可点击；缩略卡片中的「打开结论文档」打开本执行会话发布的同一份 HTML。
 
 ## 只读程序试点（默认关闭）
 

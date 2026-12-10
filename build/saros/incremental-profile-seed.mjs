@@ -29,10 +29,7 @@ import {
 	statSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
-import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
-
-/** 与 prepack-dsh-runtime.mjs 的 UNSCOPED_VENDORED 保持一致（新增同类包要两边同步）。 */
-const UNSCOPED_VENDORED = new Set([...UNSCOPED_SEED_PLUGINS, 'dsh-deep-ptc-mode']);
+import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
 
 /** 与 prepack 的 discoverRepoPluginDirs 同口径，foundation 排第一（marker 的键序必须稳定）。 */
 function discoverRepoPluginDirs(baseDir) {
@@ -43,8 +40,7 @@ function discoverRepoPluginDirs(baseDir) {
 		const packagePath = join(dir, 'package.json');
 		if (!existsSync(packagePath)) { continue; }
 		const name = JSON.parse(readFileSync(packagePath, 'utf8'))?.name;
-		if (name === '@vssaros/dsh-computer') { continue; }
-		if (typeof name === 'string' && (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_VENDORED.has(name))) {
+		if (isRepoSeedPlugin(name)) {
 			out.push(dir);
 		}
 	}
@@ -62,7 +58,6 @@ function officialPluginSources(runtimeDir) {
 		// 与 prepack-dsh-runtime.mjs 的 OFFICIAL_BUNDLES 同源：首启必装项漏了就会 wants > 0。
 		'dsh-experimental-session-search',
 		'dsh-experimental-voice-input-bundle',
-		'dsh-experimental-schedule-bundle',
 		'dsh-experimental-forge-bundle',
 		'dsh-experimental-forge',
 		'dsh-experimental-forge-github',
@@ -134,9 +129,11 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 		const officialDirs = officialPluginSources(runtimeDir);
 		const repoDirByName = new Map();
 		const wantPlugins = {};
+		const fingerprints = {};
 		for (const dir of [...repoDirs, ...officialDirs]) {
 			const pkg = readJson(join(dir, 'package.json'));
 			wantPlugins[pkg.name] = pkg.version;
+			fingerprints[pkg.name] = pluginEntryFingerprint(dir);
 			if (repoDirs.includes(dir)) { repoDirByName.set(pkg.name, dir); }
 		}
 
@@ -158,10 +155,23 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 		await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 		const imagesGenSource = repoDirByName.get(IMAGES_GEN_SEED_PACKAGE);
 		if (imagesGenSource && (marker.plugins[IMAGES_GEN_SEED_PACKAGE] !== wantPlugins[IMAGES_GEN_SEED_PACKAGE]
-			|| marker.fingerprints?.[IMAGES_GEN_SEED_PACKAGE] !== pluginEntryFingerprint(imagesGenSource))) {
+			|| marker.fingerprints?.[IMAGES_GEN_SEED_PACKAGE] !== fingerprints[IMAGES_GEN_SEED_PACKAGE])) {
 			return { ok: false, reason: '创作插件有变动，须重建不启用该插件的种子' };
 		}
 		const changed = newNames.filter(name => repoDirByName.has(name) && marker.plugins[name] !== wantPlugins[name]);
+		const changedNames = new Set(changed);
+		for (const [name, source] of repoDirByName) {
+			const fingerprint = fingerprints[name];
+			const installed = join(profileDir, 'node_modules', ...name.split('/'));
+			if (fingerprint === 'unreadable') {
+				return { ok: false, reason: `unreadable seed source entry: ${name}` };
+			}
+			if (!changedNames.has(name) && (!existsSync(join(installed, 'package.json'))
+				|| readJson(join(installed, 'package.json')).version !== wantPlugins[name]
+				|| !matchesSeedPluginEntry(source, installed, fingerprint))) {
+				return { ok: false, reason: `same-version seed entry drift: ${name}; rebuild the seed` };
+			}
+		}
 		if (changed.length === 0) {
 			return { ok: true, changed: [] };
 		}
@@ -235,9 +245,14 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 			throw new Error('增量后种子里出现悬空链接（gulp / ISCC 会 ENOENT）');
 		}
 		for (const [name, version] of Object.entries(wantPlugins)) {
-			const installed = join(profileDir, 'node_modules', ...name.split('/'), 'package.json');
-			if (!existsSync(installed) || readJson(installed).version !== version) {
+			const installed = join(profileDir, 'node_modules', ...name.split('/'));
+			const manifest = join(installed, 'package.json');
+			if (!existsSync(manifest) || readJson(manifest).version !== version) {
 				throw new Error(`增量后种子清单不完整：${name}@${version}`);
+			}
+			const source = repoDirByName.get(name);
+			if (source && !matchesSeedPluginEntry(source, installed, fingerprints[name])) {
+				throw new Error(`增量后种子入口内容不一致：${name}`);
 			}
 		}
 		await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
@@ -245,7 +260,7 @@ export async function tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion,
 			generatorRevision: SEED_GENERATOR_REVISION,
 			dsh: dshVersion,
 			plugins: wantPlugins,
-			...(imagesGenSource ? { fingerprints: { [IMAGES_GEN_SEED_PACKAGE]: marker.fingerprints[IMAGES_GEN_SEED_PACKAGE] } } : {}),
+			fingerprints,
 			createdAt: new Date().toISOString(),
 		}, undefined, 2));
 		return { ok: true, changed };

@@ -235,6 +235,7 @@ window.__ModuleLoader__.load({ id: 'dsh-deep-ptc-mode', factory: require => {
     'skillDesc:deep-ptc-tool-evaluation': '评测模型能否选对工具、填对参数并完成任务：固定用例、可机器核对的结果、新旧版本对照。',
     skillShowAll: '显示全部 {count} 个', skillShowLess: '收起',
     cardLabel: '对话卡片', cardStopDefault: '停止', cardDismiss: '关闭',
+    cardOpenConclusion: '打开结论文档',
     virtualTitle: '虚拟 DSH 环境', virtualStart: '启动虚拟 DSH', virtualOpen: '在侧栏打开', virtualStop: '停止',
     virtualHint: '一个全新的 DSH：宿主版本、插件、Skill 和设置与当前一致，不含会话、工作区和记忆。在右侧栏里操作，停止后自动清理。',
     virtualState_stopped: '未运行', virtualState_preparing: '正在复制环境…', virtualState_installing: '正在安装插件…', 'virtualState_adding package': '正在安装测试包…',
@@ -431,6 +432,7 @@ window.__ModuleLoader__.load({ id: 'dsh-deep-ptc-mode', factory: require => {
     'skillDesc:deep-ptc-tool-evaluation': 'Evaluate whether a model picks the right tool, fills its arguments and finishes the task: fixed cases, checkable results, version comparison.',
     skillShowAll: 'Show all {count}', skillShowLess: 'Show less',
     cardLabel: 'Conversation cards', cardStopDefault: 'Stop', cardDismiss: 'Dismiss',
+    cardOpenConclusion: 'Open conclusion document',
     virtualTitle: 'Virtual DSH', virtualStart: 'Start virtual DSH', virtualOpen: 'Open in sidebar', virtualStop: 'Stop',
     virtualHint: 'A fresh DSH with the same host version, plugins, skills and settings as this one, without sessions, workspaces or memory. Use it in the right sidebar; it is cleaned up when stopped.',
     virtualState_stopped: 'Not running', virtualState_preparing: 'Copying the environment…', virtualState_installing: 'Installing plugins…', 'virtualState_adding package': 'Installing the test package…',
@@ -1958,13 +1960,14 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       return h('button', { type: 'button', className: 'dpt-cc-stub', 'aria-expanded': false, onClick: () => setOpen(true) }, tf(t, 'cardClosedStub', { title: card.title }));
     }
 
-    function CardView({ card, size = card.size, archived, run, reply, pending, t }) {
+    function CardView({ card, size = card.size, archived, run, reply, pending, sessionId, t }) {
       const blocks = Array.isArray(card.blocks) ? card.blocks
         : Array.isArray(card.lines) && card.lines.length > 0 ? [{ type: 'rows', items: card.lines }] : [];
       const actions = Array.isArray(card.actions) ? card.actions : [];
       const [values, setValues] = React.useState(() => initialValues(card));
       const [message, setMessage] = React.useState();
       const live = archived === undefined;
+      const canOpen = typeof sessionId === 'string' && sessionId !== '' && typeof card.conclusionPath === 'string';
       const errors = Array.isArray(card.result?.errors) ? card.result.errors : [];
       const setValue = (name, value) => { setValues(current => ({ ...current, [name]: value })); setMessage(undefined); };
       async function press(action) {
@@ -1976,6 +1979,10 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
           const sent = await reply(replyText(card, action, values));
           if (sent === false) setMessage(t('cardReplyFailed'));
         }
+      }
+      async function openConclusion() {
+        setMessage(undefined);
+        try { await openOutputFile(sessionId, card.conclusionPath); } catch { setMessage(t('outputOpenFailed')); }
       }
       // Settled or archived: say what happened, quietly, in the corner.
       const badge = card.phase === 'stopping' ? { phase: 'stopping', text: t('cardStopping') }
@@ -1990,8 +1997,10 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
         errors.length > 0 ? h('ul', { className: 'dpt-cc-errors' }, ...errors.map((error, index) => h('li', { key: index }, error))) : null,
         card.result?.jobId ? h('p', { className: 'dpt-cc-note', role: 'status' }, `${t('jobs')} · ${card.result.jobId}`) : null,
         message ? h('p', { className: 'dpt-cc-errors', role: 'alert' }, message) : null,
-        card.note || (live && actions.length > 0) ? h('footer', { className: 'dpt-cc-foot' },
+        card.note || canOpen || (live && actions.length > 0) ? h('footer', { className: 'dpt-cc-foot' },
           card.note ? h('p', { className: 'dpt-cc-note' }, card.note) : null,
+          canOpen ? h('div', { className: 'dpt-cc-actions' }, h('button', { type: 'button', className: 'dpt-cc-btn', 'data-primary': '',
+            onClick: () => { void openConclusion(); } }, t('cardOpenConclusion'))) : null,
           live && actions.length > 0 ? h('div', { className: 'dpt-cc-actions' }, ...actions.map(action => {
             const missing = missingFor(action, values);
             return h('button', { key: action.id, type: 'button', className: 'dpt-cc-btn',
@@ -2129,7 +2138,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
     }
 
     // Each turn draws the card versions posted in it; only the newest version in the latest turn is live.
-    function CardTail({ turn, useProjection, run, reply, form, t }) {
+    function CardTail({ turn, useProjection, run, reply, form, sessionId, t }) {
       const state = useProjection('deepPtcCards');
       const enabled = useFormValue(form, 'conversationCards') !== false;
       const [busy, setBusy] = React.useState();
@@ -2149,14 +2158,14 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
         ...mine.map(version => {
           const archived = archivedReason(state, version, latest);
           if (version.phase === 'dismissed') return h(ClosedStub, { key: versionKey(version), card: version, t });
-          const props = { key: versionKey(version), card: version, size: sizes.get(version), archived, pending: busy === versionKey(version), t, run: guarded(version), reply: send };
+          const props = { key: versionKey(version), card: version, size: sizes.get(version), archived, pending: busy === versionKey(version), sessionId, t, run: guarded(version), reply: send };
           return h(version.kind === 'question' ? QuestionCard : CardView, props);
         }));
     }
     // Cards of a running turn, docked above the composer (conversation.input.dock). The host draws a
     // turn's tail only after the turn ends, so without this a question asked mid-turn stays out of sight
     // while the model keeps working. Once the turn ends the dock empties and the tail shows the cards.
-    function LiveCards({ useProjection, run, reply, form, t }) {
+    function LiveCards({ useProjection, run, reply, form, sessionId, t }) {
       const state = typeof useProjection === 'function' ? useProjection('deepPtcCards') : undefined;
       const enabled = useFormValue(form, 'conversationCards') !== false;
       if (!enabled || !state || state.turn === 0 || state.ended === state.turn) return null;
@@ -2167,7 +2176,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       const waiting = mine.some(version => version.kind === 'question' && version.phase === 'open');
       return h('section', { className: 'dpt-cards-live', 'aria-label': t('cardLiveLabel') },
         waiting ? h('p', { className: 'dpt-cards-live-note', role: 'status' }, t('cardLiveNote')) : null,
-        h(CardTail, { turn: state.turn, useProjection, run, reply, form, t }));
+        h(CardTail, { turn: state.turn, useProjection, run, reply, form, sessionId, t }));
     }
     return { CardTail, LiveCards, commandError, layoutSizes };
   }
@@ -3944,6 +3953,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
         child.slots.inject('conversation.input.dock', () => child.slots.register({
           name: 'conversation.input.dock', id: 'deep-ptc-live-cards', order: 20, locale: 'deep-ptc',
           inject: sessionId => ({
+            sessionId,
             run: (id, action, extra) => runCardCommand(child, sessionId, { id, action, ...extra }),
             reply: text => sendReply(child, sessionId, text),
           }),
@@ -3951,6 +3961,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
         child.slots.inject('conversation.chat.turnTail', () => child.slots.register({
           name: 'conversation.chat.turnTail', id: 'deep-ptc-cards', order: 21, locale: 'deep-ptc',
           inject: sessionId => ({
+            sessionId,
             run: (id, action, extra) => runCardCommand(child, sessionId, { id, action, ...extra }),
             // A reply button sends the choice as the user's next message: it starts a turn when the agent
             // is idle and steers the current task while it runs.

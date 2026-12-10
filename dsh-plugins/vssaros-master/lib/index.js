@@ -9,6 +9,7 @@ import { createExecReachabilityGuard } from "./exec-reachability.js";
 import { createExecJobBindings } from "./exec-job-binding.js";
 import { createReadonlyCodeTool } from "./readonly-code.js";
 import { conclusionSvg, hasProtectedConclusionAttachment } from "./exec-conclusion.js";
+import { managedBotToolKind, managedBotToolRefusal } from "./bot-worker-policy.js";
 // src/workspace-roots.ts
 /**
 * 持久化的多根工作区配置（$DSH_HOME/projects/*.code-workspace）。
@@ -275,6 +276,7 @@ var DshPorts = class {
 	}
 	async deliver(input) {
 		if (this.faultFile && fs.existsSync(this.faultFile)) throw new Error(`fault injection: ${this.faultFile} 存在`);
+		await this.beforeManagedBotDelivery?.(input.to, input.messageId);
 		const agent = await this.resolve(input.to);
 		const ids = await this.history(agent);
 		if (this.ctx.agents.get(input.to) !== agent) throw new Error("投递目标在等待期间被销毁");
@@ -304,6 +306,23 @@ var DshPorts = class {
 		else agent.followup(message);
 		await this.ctx.sessionPersistence.flush();
 		return "delivered";
+	}
+	botService() {
+		let svc;
+		try { svc = this.ctx.get?.("vssarosAgents"); } catch {}
+		if (typeof svc?.authorizeMasterBot !== "function" || typeof svc?.createMasterBotSession !== "function" || typeof svc?.listMasterBots !== "function") throw new ToolInputError("当前宿主没有受管 Bot 服务");
+		return svc;
+	}
+	async listMasterBots(input) {
+		let svc;
+		try { svc = this.botService(); } catch { return []; }
+		return svc.listMasterBots(input);
+	}
+	async authorizeMasterBot(input) { return this.botService().authorizeMasterBot(input); }
+	async createMasterBotSession(input) { return this.botService().createMasterBotSession(input); }
+	hasPendingTurn(id) { return Boolean(this.ctx.agents.get(id)?.inbox?.nextTurn?.length); }
+	botSandbox(session) {
+		return this.ctx.get?.("sandboxPolicy")?.resolve({ session });
 	}
 	async ensureSession(input) {
 		let r = await this.ctx.sessionController.resolveAgent(input.id);
@@ -2018,7 +2037,8 @@ function rolePrompt(role, sessionId, handbook, masterId = "master", project) {
 - 轻任务：编号 L<月日>-<序号>，不写任务书，派活说明本身要自足（执行会话看不到你和用户的对话）。
 - 重任务：编号 T<三位数>；先 task_spec_write 写任务书（开始、预计耗时、产物目录、续跑方式、目标、要读的、交付物、验收标准、红线），再 master_dispatch 并给当前闸门。执行会话每到闸门回报「就绪」后停下等你验收，不许越过闸门。
 - master_spawn 建执行会话（ID 见工具说明，永久不变，派活即唤醒）；master_sessions 看花名册和在途任务。
-- 成员只能用 master_spawn 建：用户在界面里手工建的会话、自己选了「vssaros-master 执行会话」预设的会话都不会进花名册，你也接管不了；要成员就 master_spawn。
+- 项目内用 master_bots 查看已授权 Bot 及声明的技能/能力 ID。适合受管 Bot 的新任务，用 master_dispatch 的 botRequirements 声明所需 ID 和全部工具，不填 to 或 botId，由工具选人；用户点名时才显式填 botId。互不依赖的任务先全部派出再等回报；续派留在原会话，不接管用户的 Bot 聊天。
+- 普通成员继续用 master_spawn 建，再指定 to。受管 Bot 首版做项目文件分析和受认领的小改动；需要命令、外部工具或生成交付卡的任务仍应派普通成员。
 
 ## 怎么验收
 - 不采信汇报，看产物：跑测试并反向验证、自己数数字、看文件。结论用 master_review：通过 / 打回（打回要逐条写具体问题）；整个任务完成用 final=true，并检查执行会话的手册有没有写进这次的新经验。
@@ -2037,6 +2057,9 @@ function rolePrompt(role, sessionId, handbook, masterId = "master", project) {
 ${handbook ?? "（无）"}——唤醒、被压缩后先读它。
 ${project ? `\n${projectMaster(project.root)}\n` : ""}${project?.paused ? `\n${pausedSection(project.paused)}\n` : ""}
 ${COMMON}`;
+	if (project?.botId) return `# 你是受管 Bot 执行会话（${sessionId}），归总管 ${masterId} 管
+只处理总管分派的项目任务。使用已有 Bot 的人设及可见技能，实际执行以项目文件工具和沙箱限制为准。只读权限不写文件；有写权限也只能改当前任务认领的路径。不要运行命令、启动子代理、对外发送或变更权限。
+每次完成、受阻、失败或到闸门，调用 master_report，写清证据和未验证项。到闸门报告「就绪」并停下，不提前执行后续工作。需要用户决定时在回报里写 ask。`;
 	return `# 你是执行会话（${sessionId}），归总管 ${masterId} 管
 只做派给你的任务。
 
@@ -2055,8 +2078,9 @@ ${COMMON}`;
 ## 按需交付结论文档
 - 只有用户直接明确要求，或总管在本任务派活中明确要求生成结论文档，才在该任务收尾时交付。普通问答、进展、等待、失败、取消和中间闸门不触发；不要越过闸门。明确指定其他格式时尊重该格式。
 - HTML 用 UTF-8，包含背景（解释清楚问题）、解决方案与实测/未验证边界、Mermaid 流程图、参考文献（只引用实际核对的来源）。在当前工作区内有权写入的任务产物目录生成文件，遵守认领；不要写凭据、实例日志或完整对话。
+- 参考文献用可点击的 <a href="…">：网页用核实的 HTTP(S) 地址和 target="_blank" rel="noopener noreferrer"；工作区文件用相对 HTML 所在目录、按路径段做百分号编码的地址，加 data-dsh-reference（有实测行号可加 #L12）。链接与标签须转义。检查目标确实存在，不用 file:、可执行协议或工作区外路径；无可靠地址时列纯文本来源。
 - 调用现有 render_diagram，传 Mermaid flowchart 源码和 includeSvg=true，不传 saveTo。工具结果会附上不超过 7000 字符的完整 SVG；若没有完整 SVG，缩小流程图后再试，不从截断文本拼图。把完整 SVG 内嵌进 HTML，并用可展开区保留转义后的 Mermaid 源码。不要加载外部资源或嵌入可执行内容；流程图不用链接、点击指令或 HTML 节点标签。
-- 核对四节正文、完整 SVG 和引用后，先用 present 发布 HTML 成品，再用 ui_card 发一句关键结论和附件文件名。仅在本执行会话展示；卡片不用执行命令或回复按钮。渲染、写入、附件或卡片失败时说明缺项，不假报成功、不绕过审批。
+- 核对四节正文、完整 SVG 和引用后，先用 present 发布 HTML 成品，再用 ui_card 写标题和一段关键结论，并用 conclusionPath 填入 present 回执中的 HTML 完整绝对路径，让卡片能打开同一份附件。仅在本执行会话展示；卡片不用执行命令或回复按钮。失败时如实说明缺项；已交付的附件仍可单独打开。
 - 轻任务在原本要回报「完成」之前交付。重任务只在明确是终闸门时准备好候选文档，并在「就绪」回报里列出路径供验收；收到终闸门通过后再发布附件和卡片，不重复回报「完成」，也不提前把候选标成定稿。
 - 结论文档不替代 master_report；派活任务在原回报的 body 里记录产物绝对路径、实测结果及未验证项。原状态、作业和闸门规则不变；不要向总管会话转发附件或卡片。
 
@@ -4680,6 +4704,14 @@ function apply(ctx, config = {}) {
 	const pc = config.patrol ?? {};
 	const units = /* @__PURE__ */ new Map();
 	const unitList = () => [...units.values()];
+	// Also find closed Bot members: a stale decorator must not regain ordinary Bot tool access.
+	const botMemberOf = (id) => {
+		if (!id) return;
+		for (const unit of units.values()) {
+			const botId = unit.core.botOf(id);
+			if (botId) return { unit, botId, row: unit.store.getSession(id) };
+		}
+	};
 	/** 会话属于哪个单元（按各单元的花名册）。不在任何花名册里 ⇒ undefined。 */
 	const unitOf = (sessionId) => {
 		if (!sessionId) return void 0;
@@ -4754,7 +4786,7 @@ function apply(ctx, config = {}) {
 		}
 	});
 	/** 花名册里在编的会话 ID（重绑根集只碰这些，不碰无关会话）。 */
-	const rosterIds = () => unitList().flatMap((u) => u.store.listSessions().map((s) => s.id));
+	const rosterIds = () => unitList().flatMap((u) => u.store.listSessions().filter(s => !u.core.botOf(s.id)).map((s) => s.id));
 	ctx.effect(() => ports.watchWorkspaceRoots(rosterIds));
 	const waiting = new WaitingTracker(systemClock);
 	const masterNow = new MasterNowTracker();
@@ -4780,6 +4812,7 @@ function apply(ctx, config = {}) {
 				memberPrefix: memberPrefixOf(project),
 				projectRoot: project.root,
 				memberPreset: config.projectMemberPreset ?? "workspace-write",
+				prepareBotMember: (member) => prepareBotMember(member.id, member.title, member.requirements),
 				masterPreset: masterPresetOf(config)
 			} : {},
 			patrol: async () => ({
@@ -4860,6 +4893,8 @@ function apply(ctx, config = {}) {
 		warn("打开项目 %s 失败：%s", p.id, String(e));
 	}
 	const decorated = /* @__PURE__ */ new Map();
+	// Only the task delivered for this turn can confer write scope.
+	const botTurnTask = new WeakMap();
 	let disposed = false;
 	const toolDef = (u, spec, caller) => ({
 		name: spec.name,
@@ -4877,6 +4912,7 @@ function apply(ctx, config = {}) {
 		},
 		execute: async (args) => {
 			try {
+				if (disposed || !u.core.roleOf(caller)) throw new ToolInputError("会话已不在总管花名册中");
 				const out = await spec.run(args, caller);
 				if (spec.name.startsWith("master_")) u.core.renderBoard();
 				try {
@@ -4896,11 +4932,12 @@ function apply(ctx, config = {}) {
 		const u = unitOf(agent.id);
 		const role = u?.core.roleOf(agent.id);
 		if (!u || !role) return;
+		const managedBot = role === "exec" && u.core.botOf(agent.id);
 		const disposers = [];
 		decorated.set(agent, disposers);
 		try {
 			for (const spec of u.core.toolsFor(agent.id)) disposers.push(agent.ctx.tools.register(toolDef(u, spec, agent.id)));
-			if (config.readonlyCode === true && role === "exec" && u.project) {
+			if (config.readonlyCode === true && role === "exec" && u.project && !managedBot) {
 				disposers.push(agent.ctx.tools.register(createReadonlyCodeTool({
 					agent,
 					rootOf: () => u.store.getSession(agent.id)?.cwd,
@@ -4926,10 +4963,11 @@ function apply(ctx, config = {}) {
 							rolePrompt(role, agent.id, u.mem.docs.abs(u.core.handbookFile(agent.id, row?.handbook)), u.core.masterId, u.project ? {
 								root: u.project.root,
 								worktree: u.store.getMeta(`worktree:${agent.id}`),
-								paused: role === "master" ? pausedView(u) : void 0
+								paused: role === "master" ? pausedView(u) : void 0,
+								botId: managedBot || undefined
 							} : void 0),
-							u.mem.residentSummary(),
-							u.core.aliasTable()
+							!managedBot && u.mem.residentSummary(),
+							!managedBot && u.core.aliasTable()
 						].filter(Boolean).join("\n\n");
 						lastErr = "";
 						return lastGood;
@@ -4946,6 +4984,7 @@ function apply(ctx, config = {}) {
 			}));
 		} catch (e) {
 			warn("systemPrompt.section 失败：%s", String(e));
+			if (managedBot) { undecorate(agent); throw e; }
 		}
 		if (role === "exec") try {
 			disposers.push(agent.ctx.tools.restrict({ deny: EXEC_DENY }));
@@ -4975,11 +5014,40 @@ function apply(ctx, config = {}) {
 		} catch {}
 		decorated.delete(agent);
 	};
+	async function prepareBotMember(id, title, requirements) {
+		const member = botMemberOf(id);
+		if (!member || member.row?.status !== "active" || unitOf(id) !== member.unit) throw new ToolInputError("受管 Bot 已关闭或不在当前项目花名册");
+		const { botId, row } = member;
+		const grant = await ports.authorizeMasterBot({ botId, cwd: row.cwd, sessionId: id, ...(requirements ? { includeDeclarations: true } : {}) });
+		const agent = await ports.resolve(id);
+		if (grant?.botId !== botId || member.unit.core.roleOf(id) !== "exec" || ctx.agents.get(id) !== agent) throw new ToolInputError("无法确认受管 Bot 会话");
+		const policy = ports.botSandbox(agent.session);
+		if (!["read-only", "workspace-write", "danger-full-access"].includes(policy?.mode)) throw new ToolInputError("无法确认受管 Bot 的沙箱，未派活");
+		const projectPreset = member.unit.core.opts.memberPreset;
+		const cap = grant.writable === true && ["workspace-write", "danger-full-access"].includes(projectPreset) && policy.mode !== "read-only" ? "workspace-write" : "read-only";
+		if (policy.mode !== cap) ctx.permissionPresets.set(agent.session, cap);
+		if (ports.botSandbox(agent.session)?.mode !== cap) throw new ToolInputError("未能收紧受管 Bot 的沙箱，未派活");
+		if (requirements && (requirements.tools.some(tool => managedBotToolKind(tool) === "write") && cap !== "workspace-write" ||
+			["skills", "capabilities"].some(key => requirements[key].some(value => !grant[key]?.includes(value))))) throw new ToolInputError("受管 Bot 的当前权限或专长不符合要求，未派活");
+		decorate(agent);
+		if (!decorated.has(agent) || !agent.ctx.tools.get?.("master_report", agent)) throw new ToolInputError("受管 Bot 没有可用的 master_report，未派活");
+		const missing = requirements?.tools.filter(tool => !agent.ctx.tools.get?.(tool, agent));
+		if (missing?.length) throw new ToolInputError(`受管 Bot 缺少所需工具：${missing.join("、")}；未派活`);
+		if (title) await ctx.sessionController.rename({ sessionId: id, title });
+		await ctx.sessionPersistence.flush();
+	}
+	ports.beforeManagedBotDelivery = async (id, messageId) => {
+		const member = botMemberOf(id);
+		if (!member) return;
+		const selection = member.unit.store.getMeta(`bot-selection:${messageId.slice(SOURCE_KIND.length + 1)}`);
+		await prepareBotMember(id, undefined, selection ? JSON.parse(selection) : undefined);
+	};
 	ctx.on("agent/disposed", ({ agent }) => undecorate(agent));
 	ctx.effect(() => () => {
 		for (const agent of [...decorated.keys()]) undecorate(agent);
 	});
 	ctx.on("agent/status", ({ agent, status }) => {
+		if (status === "idle") botTurnTask.delete(agent);
 		if (status === "running" || status === "idle") unitOf(agent.id)?.core.onStatus(agent.id, status);
 	});
 	ctx.on("session/event", (session, event) => {
@@ -5196,6 +5264,22 @@ function apply(ctx, config = {}) {
 	const execJobs = createExecJobBindings();
 	ctx.on("tools/pre-execute", async (exec, next) => {
 		const callerId = exec?.agent?.id;
+		const managed = botMemberOf(callerId);
+		if (managed) {
+			try {
+				const { unit, row, botId } = managed;
+				if (disposed || row?.status !== "active" || unitOf(callerId) !== unit) return { kind: "deny", reason: "受管 Bot 会话已关闭" };
+				const grant = await ports.authorizeMasterBot({ botId, cwd: row.cwd, sessionId: callerId });
+				if (grant?.botId !== botId || unit.core.roleOf(callerId) !== "exec") return { kind: "deny", reason: "无法确认受管 Bot 授权" };
+				const mode = ports.botSandbox(exec.agent.session)?.mode;
+				if (mode !== "workspace-write" && mode !== "read-only") return { kind: "deny", reason: "受管 Bot 沙箱权限不符合要求" };
+				const claimed = unit.core.botWriteClaims(callerId, botTurnTask.get(exec.agent));
+				const reason = managedBotToolRefusal({ name: exec?.name, args: exec?.arguments, cwd: row.cwd,
+					writable: grant.writable === true && mode === "workspace-write" && ["workspace-write", "danger-full-access"].includes(unit.core.opts.memberPreset),
+					claims: claimed, protectedPaths: [...protectedPaths(), ...secretPaths, ...credentialPaths], allowPaths: allowPaths() });
+				if (reason) return { kind: "deny", reason };
+			} catch { return { kind: "deny", reason: "无法复验受管 Bot 身份或项目授权" }; }
+		}
 		const u = unitOf(callerId);
 		const role = callerId && u ? u.core.roleOf(callerId) : void 0;
 		if ((role === "master" || role === "exec") && callerId) masterNow.record(callerId, exec?.name, exec?.arguments, systemClock());
@@ -5408,6 +5492,22 @@ ${list}
 			if (!u && agent && decision?.kind === "enter" && legacyArchived && legacy.core.roleOf(agent.id)) return archivedNotice(agent.id, decision);
 			if (decision?.kind !== "enter" || !agent || !u) return decision;
 			let msgs = decision.messages ?? [];
+			if (u.core.botOf(agent.id)) {
+				const incoming = msgs.filter(m => m?.source?.kind === SOURCE_KIND && m.source.form === "relay" &&
+					(m.id?.startsWith(`${SOURCE_KIND}:dispatch:`) || m.id?.startsWith(`${SOURCE_KIND}:review:`)));
+				if (incoming.length) {
+					const tasks = new Set(incoming.map(m => {
+						const delivery = u.store.getMessage(m.id.slice(SOURCE_KIND.length + 1));
+						return delivery?.to_id === agent.id ? delivery.task : undefined;
+					}));
+					const [task] = tasks;
+					if (tasks.size === 1 && task) botTurnTask.set(agent, task);
+					else botTurnTask.delete(agent);
+				}
+				// Preserve Bot memory; do not append the Master project memory bus.
+				u.attrib.processStep(agent.id, Number(payload?.turn), msgs);
+				return decision;
+			}
 			if (agent.id === u.core.masterId && msgs.some((m) => isSafetyNetDelivery({
 				kind: m?.source?.kind,
 				text: textOf(m)

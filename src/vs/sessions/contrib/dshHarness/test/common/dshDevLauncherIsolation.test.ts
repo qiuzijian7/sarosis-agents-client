@@ -67,9 +67,8 @@ suite('打包版在跑时 F5 也要能起 dev', () => {
 
 		// 必须按可执行路径过滤
 		assert.match(body, /ExecutablePath/, 'running() 必须取 ExecutablePath（按路径区分 dev 与安装版）');
-		assert.match(body, /path\.join\(REPO, '\.build', 'electron'\)/,
-			'必须用本仓库 .build/electron 目录作为判据（只有它才是 dev 实例）');
-		assert.match(body, /startsWith\(devDir\)/, '必须按路径前缀匹配（只数 dev 目录下的）');
+		assert.ok(body.split('\n').some(line => line.includes('$exe -match') && line.includes('.build') && line.includes('electron')),
+			'按 CIM 返回的可执行路径匹配 .build/electron，不得仅按进程名计数');
 	});
 
 	test('2) 探测失败必须当 0（宁可重复起，也不许永远 SKIP）', () => {
@@ -101,5 +100,62 @@ suite('打包版在跑时 F5 也要能起 dev', () => {
 		assert.ok(!/'watch-client-transpile'/.test(body),
 			'watch 计数不许匹配 `watch-client-transpile`（npm 包装层/聚合层命令行里都有它 ⇒ 会把整棵树数成 N 个）');
 		assert.match(body, /like '\*transpile --watch\*'/, '只数真正的 watcher：`node build/next/index.ts transpile --watch`');
+	});
+
+	test('5) 调试端口被占用时只做一次批量查询，且探测失败不触发清理', () => {
+		const code = stripComments(read(LAUNCHER));
+		const probe = code.slice(code.indexOf('const probePinnedPortOwners'), code.indexOf('const ensurePinnedPorts'));
+		const fn = probe.slice(0, probe.indexOf('\n};'));
+		assert.strictEqual((fn.match(/powerShellSafe\(/g) ?? []).length, 1);
+		assert.match(fn, /Get-NetTCPConnection -LocalPort \$\{blockedPorts\.join/);
+		const ensure = code.slice(code.indexOf('const ensurePinnedPorts'), code.indexOf('const resolveRandomDebugPort'));
+		assert.match(ensure, /const owners = probePinnedPortOwners\(blockedPorts\)/);
+		assert.match(ensure, /const ghostOnly = owners !== undefined && !dd && !di;/);
+		assert.match(ensure, /await waitFreePair\(d, i, waitMs\)/);
+	});
+
+	suite('Windows pinned debug port owner probe', () => {
+		function probe(stdout: string, blockedPorts: number[], states: Record<number, string>, status = 0, fallback = '9444 7\nPORT-OWNERS-DONE') {
+			const code = read(LAUNCHER);
+			const start = code.indexOf('const probePinnedPortOwners =');
+			const end = code.indexOf('const portsOverridden =', start);
+			let fallbackCalls = 0;
+			const evaluate = new Function('blockedPorts', 'spawnSync', 'process', 'powerShellSafe', `${code.slice(start, end)}\nreturn probePinnedPortOwners(blockedPorts);`);
+			const result: Map<number, number> | undefined = evaluate(blockedPorts, () => ({ stdout, status }), {
+				kill: (pid: number) => {
+					if (states[pid]) {
+						throw Object.assign(new Error('process probe'), { code: states[pid] });
+					}
+				},
+			}, () => { fallbackCalls++; return fallback; });
+			return { owners: result && [...result.values()], fallbackCalls };
+		}
+
+		const header = '  Proto  Local Address          Foreign Address        State           PID';
+		const dead = '  TCP    127.0.0.1:9444         0.0.0.0:0              LISTENING       81';
+		const live = '  TCP    [::]:6003              [::]:0                  LISTENING       82';
+
+		test('dead owner on the blocked port is confirmed without PowerShell', () => {
+			const actual = probe([header, dead, '  TCP  127.0.0.1:9444  127.0.0.1:1234  TIME_WAIT  0'].join('\r\n'), [9444], { 81: 'ESRCH' });
+			assert.deepStrictEqual(actual, { owners: [], fallbackCalls: 0 });
+		});
+
+		test('keeps live or access-denied owners, including IPv6 and another row for the same port', () => {
+			const alternate = '  TCP  0.0.0.0:9444  0.0.0.0:0  LISTENING  83';
+			const actual = probe([header, dead, live, alternate].join('\n'), [9444, 6003], { 81: 'ESRCH', 83: 'EPERM' });
+			assert.deepStrictEqual(actual, { owners: [83, 82], fallbackCalls: 0 });
+		});
+
+		test('missing or unrecognized rows and failed commands fall back instead of assuming an orphan', () => {
+			for (const [output, status] of [[header, 0], [[header, dead.replace('LISTENING', 'LOCALIZED')].join('\n'), 0], [[header, dead].join('\n'), 1]] as const) {
+				assert.deepStrictEqual(probe(output, [9444], { 81: 'ESRCH' }, status), { owners: [7], fallbackCalls: 1 });
+			}
+		});
+
+		test('failed fallback cannot authorize cleanup; access-denied owner stays protected', () => {
+			assert.deepStrictEqual(probe(header, [9444], {}, 1, ''), { owners: undefined, fallbackCalls: 1 });
+			assert.deepStrictEqual(probe(header, [9444], {}, 1, 'PORT-OWNERS-DONE'), { owners: undefined, fallbackCalls: 1 });
+			assert.deepStrictEqual(probe(header, [9444], { 7: 'EPERM' }, 1), { owners: [7], fallbackCalls: 1 });
+		});
 	});
 });

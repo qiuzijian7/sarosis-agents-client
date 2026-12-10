@@ -46,6 +46,7 @@ import { downloadAndVerify, removeDownloaded } from './dshMarketplaceInstaller.j
 // ★ 2026-11-09 单版本模型：`dshCompat.js` 的版本发现/当前版本解析/安装目标选择整套下线。
 import { DSH_HARNESS_CHANNEL, DshColorScheme, DshHarnessChannelCommand, DshHarnessChannelEvent, DshHarnessSettings, IDshBootstrapArgs, IDshBundledPluginRow, IDshCreateViewArgs, IDshHostStartOptions, IDshHostStatus, IDshIdeClaimReply, IDshIdeReply, IDshIdeRequest, IDshPluginActivationSnapshot, IDshPluginInfo, IDshPluginRowSetResult, IDshPluginSetResult, IDshViewBounds, sameStartOptions, surfaceTakesRoute } from '../common/dshHarness.js';
 import { isDshDesktopMenuCommand } from '../common/dshDesktopMenu.js';
+import { DSH_DESKTOP_SPLIT_LIMIT } from '../common/dshHarness.js';
 import { safeModeDisablePlan, validateSafeModeBackup } from '../common/dshSafeMode.js';
 import { colorSchemeForPreference, parseThemePreference } from '../common/dshThemePreference.js';
 import { IdeRequestClaims } from '../common/dshIdeClaims.js';
@@ -456,6 +457,9 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			}));
 		}
 		this._views.setPageCommandHandler(async command => {
+			// ★ desktop-only（B 方案）没有 workbench ⇒ 页面桥命令到不了渲染侧贡献。
+			//   「新增一个聊天窗口」由壳页通过 SplitDesktopChat 通道自己加一栏（它才知道 #root 矩形）；
+			//   这里只留痕，不改变命令去向。
 			if (command.method === 'openSessionWorkspace') {
 				await this._openSessionWorkspace(command.path, command.kind);
 				return { handled: true };
@@ -2333,6 +2337,29 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				this._views.layout(a.viewId, a.bounds);
 				return;
 			}
+			case DshHarnessChannelCommand.SplitDesktopChat: {
+				const a = arg as { windowId?: unknown; mainViewId?: unknown } | undefined;
+				const win = getActiveDshDesktopWindow();
+				const windowId = win?.webContents.id;
+				const mainViewId = a?.mainViewId;
+				if (!windowId || a?.windowId !== windowId || typeof mainViewId !== 'string' || !mainViewId.startsWith(`dsh-desktop-${windowId}-`)) {
+					return undefined;
+				}
+				const pageColorScheme = await this._dshColorScheme();
+				if (getActiveDshDesktopWindow() !== win || this._views.ownerWindowOfView(mainViewId) !== win) {
+					return undefined;
+				}
+				const prefix = `dsh-desktop-pane-${windowId}-`;
+				const panes = this._views.describe().filter(v => v.ownerWindowId === windowId && v.viewId.startsWith(prefix));
+				// 包含暂存以供撤销的隐藏视图；壳另外限制活跃窗格数。
+				if (panes.length >= DSH_DESKTOP_SPLIT_LIMIT * 2) {
+					return undefined;
+				}
+				const viewId = `${prefix}${generateUuid()}`;
+				this._views.create(viewId, windowId, 'chat', true, undefined, undefined, undefined, undefined, undefined, true, true, pageColorScheme);
+				this._logService.info(`[dshHarness] desktop split: 窗口 ${windowId} 新增一栏 ${viewId}（共 ${panes.length + 1} 栏）`);
+				return viewId;
+			}
 			case DshHarnessChannelCommand.SetViewVisible: {
 				const a = arg as { viewId: string; visible: boolean; focus?: boolean };
 				this._views.setVisible(a.viewId, a.visible);
@@ -2530,12 +2557,12 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				if (!windowId) {
 					return false;
 				}
-				// ⚠ 应用级闸门在前：多个 IDE 窗口同时启动时，只有第一个能开桌面窗口 ✓
-				if (this._desktopAutoOpenClaimed) {
-					this._logService.info(`[dshHarness] startup: 启动自动开窗已被窗口 ${[...this._desktopAutoOpened][0] ?? '?'} 认领 ⇒ 窗口 ${windowId} 不再开第二扇`);
-					return false;
-				}
-				this._desktopAutoOpenClaimed = true;
+			// ⚠ 应用级闸门在前：多个 IDE 窗口同时启动时，只有第一个能开桌面窗口 ✓
+			if (this._desktopAutoOpenClaimed) {
+				this._logService.info(`[dshHarness] startup: 启动自动开窗已被窗口 ${[...this._desktopAutoOpened][0] ?? '?'} 认领 ⇒ 窗口 ${windowId} 不再开第二扇`);
+				return false;
+			}
+			this._desktopAutoOpenClaimed = true;
 				this._desktopAutoOpened.add(windowId);
 				return true;
 			}

@@ -347,13 +347,58 @@ if (/^\d+:\d+$/.test(PORTS_ENV)) {
 	note(`PORTS override by DSH_DEV_PORTS ⇒ debug=${debugPort} inspect=${inspectPort} (launch.json must match)`);
 }
 
-const WHO_OWNS = (port) => {
-	// 返回 { alive:boolean, name:string } —— 用来区分"真有人占"和"幽灵 socket"
-	const out = powerShellSafe(`Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess`);
-	const pid = Number(String(out).trim());
-	if (!pid) { return { alive: false, name: '' }; }
-	const name = String(powerShellSafe(`(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).ProcessName`)).trim();
-	return { alive: !!name, name, pid };
+const probePinnedPortOwners = (blockedPorts) => {
+	const listeners = new Map(blockedPorts.map(port => [port, []]));
+	const findLiveOwners = () => {
+		const owners = new Map();
+		for (const [port, pids] of listeners) {
+			if (!pids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fff_ffff)) { return undefined; }
+			for (const pid of pids) {
+				try {
+					process.kill(pid, 0); // Existence check; no signal is sent.
+				} catch (error) {
+					if (error.code === 'ESRCH') { continue; }
+					// EPERM and other uncertain results must protect the listener, not trigger cleanup.
+				}
+				owners.set(port, pid);
+				break;
+			}
+		}
+		return owners;
+	};
+	// Fast path for Windows: no PowerShell/CIM startup on ordinary listener rows.
+	// No row is not proof of a dead owner (e.g. localized output or a bind race).
+	const result = spawnSync('netstat.exe', ['-ano'], { encoding: 'utf8', windowsHide: true, timeout: 1500 });
+	if (result.status === 0 && !result.error) {
+		for (const line of result.stdout.split(/\r?\n/)) {
+			const row = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i.exec(line);
+			if (row) {
+				listeners.get(Number(row[1]))?.push(Number(row[2]));
+			}
+		}
+		const owners = findLiveOwners();
+		if (owners !== undefined) { return owners; }
+	}
+	for (const pids of listeners.values()) { pids.length = 0; }
+
+	const out = powerShellSafe([
+		'if (-not (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) { exit 1 }',
+		'$socketErrors = @()',
+		`$listeners = @(Get-NetTCPConnection -LocalPort ${blockedPorts.join(',')} -State Listen -ErrorAction SilentlyContinue -ErrorVariable socketErrors)`,
+		"if ($socketErrors | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' }) { exit 1 }",
+		'foreach ($listener in $listeners) {',
+		'  "{0} {1}" -f $listener.LocalPort, $listener.OwningProcess',
+		'}',
+		"'PORT-OWNERS-DONE'",
+	].join('\n'));
+	const lines = out.trim().split(/\r?\n/);
+	if (lines.pop() !== 'PORT-OWNERS-DONE') { return undefined; }
+	for (const line of lines) {
+		const owner = /^(\d+) (\d+)$/.exec(line);
+		if (!owner) { return undefined; }
+		listeners.get(Number(owner[1]))?.push(Number(owner[2]));
+	}
+	return findLiveOwners();
 };
 
 // ── 端口：**绝对恒定，绝不漂移**（2026-12-01 真机复现后重写）──────────────────────
@@ -407,10 +452,15 @@ const waitFreePair = async (d, i, ms) => {
 
 /** 占用默认端口时的统一处置：清理幽灵 → 等待 → 仍占用就 ABORT（绝不换端口）。 */
 const ensurePinnedPorts = async (d, i) => {
-	if ((await portFree(d)) && (await portFree(i))) { return; }
-	const dd = WHO_OWNS(d), di = WHO_OWNS(i);
-	const ghostOnly = !dd.alive && !di.alive;
-	note(`PORTBUSY ${d}=${dd.alive ? dd.name + ' pid ' + dd.pid : 'GHOST'} ${i}=${di.alive ? di.name + ' pid ' + di.pid : 'GHOST'}${ghostOnly ? ' ⇒ 清理孤儿后等同一组端口' : ' ⇒ 等待释放'}`);
+	const ports = [...new Set([d, i])];
+	const free = await Promise.all(ports.map(portFree));
+	const blockedPorts = ports.filter((_port, index) => !free[index]);
+	if (!blockedPorts.length) { return; }
+	const owners = probePinnedPortOwners(blockedPorts);
+	const dd = owners?.get(d), di = owners?.get(i);
+	const ghostOnly = owners !== undefined && !dd && !di;
+	const describe = (port, pid) => !blockedPorts.includes(port) ? 'FREE' : pid ? `pid ${pid}` : owners ? 'NO-LIVE-OWNER' : 'UNKNOWN';
+	note(`PORTBUSY ${d}=${describe(d, dd)} ${i}=${describe(i, di)}${ghostOnly ? ' ⇒ 清理孤儿后等同一组端口' : ' ⇒ 等待释放'}`);
 	if (ghostOnly) { releaseGhostSockets(); }
 	const waitMs = ghostOnly ? 12000 : 20000;
 	if (await waitFreePair(d, i, waitMs)) {

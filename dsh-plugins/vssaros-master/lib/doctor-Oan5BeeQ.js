@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { JOB_ID, jobBinding, jobBindingIsCurrent } from "./exec-job-binding.js";
+import { managedBotToolKind } from "./bot-worker-policy.js";
 // ../vssaros-master-devlog/src/db.ts
 /** 记忆层自己的 SQLite（memory.db）：WAL、0600、只追加触发器、可嵌套事务。 */
 const MIGRATIONS$1 = [`CREATE TABLE devlog(
@@ -1784,6 +1785,27 @@ const schema = (properties, required) => ({
 	required,
 	additionalProperties: false
 });
+const botRequirementFields = ["skills", "capabilities", "tools"];
+function parseBotRequirements(value) {
+	if (value === undefined) return;
+	const raw = obj(value);
+	if (Object.keys(raw).some(key => !botRequirementFields.includes(key))) throw new ToolInputError("botRequirements 仅支持 skills、capabilities、tools");
+	const ids = (key) => {
+		if (raw[key] === undefined) return [];
+		if (!Array.isArray(raw[key]) || raw[key].length > 32 || raw[key].some(id => typeof id !== "string" || !id.trim() || id.trim().length > 128)) throw new ToolInputError(`botRequirements.${key} 必须是最多 32 个非空 ID 的数组`);
+		return [...new Set(raw[key].map(id => id.trim()))].sort();
+	};
+	const requirements = { skills: ids("skills"), capabilities: ids("capabilities"), tools: ids("tools") };
+	if (!requirements.skills.length && !requirements.capabilities.length) throw new ToolInputError("自动选 Bot 至少需要一个 skills 或 capabilities ID");
+	if (!requirements.tools.length) throw new ToolInputError("自动选 Bot 必须声明所有所需工具（可只填 master_report）");
+	const unsupported = requirements.tools.filter(name => !managedBotToolKind(name));
+	if (unsupported.length) throw new ToolInputError(`受管 Bot 不支持工具：${unsupported.join("、")}；未派活，请按需另派普通成员`);
+	return { ...requirements, write: requirements.tools.some(name => managedBotToolKind(name) === "write") };
+}
+function matchesBotRequirements(bot, requirements) {
+	return (!requirements.write || bot.writable === true) && ["skills", "capabilities"].every(key =>
+		requirements[key].every(id => Array.isArray(bot[key]) && bot[key].includes(id)));
+}
 const TASK_ID = /^(T\d{3,}|L\d{4}-\d+)$/;
 /** 闸门编号：G1、G6a、G6-1。 */
 const GATE_ID = /^G\d+(?:[a-z]|-\d+)?$/;
@@ -1824,6 +1846,7 @@ var Core = class {
 		return this.opts.memberPrefix ?? "exec-";
 	}
 	timers = /* @__PURE__ */ new Set();
+	dispatchTail = Promise.resolve();
 	timer;
 	constructor(store, delivery, port, clock, opts) {
 		this.store = store;
@@ -1884,6 +1907,7 @@ var Core = class {
 	toolsFor(sessionId) {
 		const role = this.roleOf(sessionId);
 		if (role === "master") return [...this.masterTools(), ...this.memTools()];
+		if (role === "exec" && this.botOf(sessionId)) return this.execTools().filter(t => t.name === "master_report");
 		if (role === "exec") return [...this.execTools(), ...this.memTools()];
 		return [];
 	}
@@ -1973,13 +1997,26 @@ var Core = class {
 				run: (a, caller) => this.spawn(obj(a), caller)
 			},
 			{
+				name: "master_bots",
+				description: "列出项目已授权 Bot 及声明的技能、能力；按稳定 ID 显式派活，或用能力要求自动选 Bot。",
+				parameters: schema({}, []),
+				run: async () => ({ bots: this.opts.projectRoot && this.port.listMasterBots ? await this.port.listMasterBots({ cwd: this.opts.projectRoot }) : [] })
+			},
+			{
 				name: "master_dispatch",
-				description: "给执行会话派一件任务（轻任务 L<月日>-<序号> 或重任务 T<三位数>）。重任务必须给闸门、预计耗时、产物目录、续跑方式。同样的派活重复调用不会重复投递。",
+				description: "给执行会话派任务。普通新任务用 to；按 botId 指定 Bot；新任务还可用 botRequirements 按声明自动选 Bot。已有任务续派原负责人；重任务仍须先写任务书。",
 				parameters: schema({
 					task: S("任务 ID：T005 或 L1103-1"),
 					kind: S("light 或 heavy", { enum: ["light", "heavy"] }),
 					title: S("一句话标题"),
-					to: S("执行会话 ID 或名字"),
+					to: S("执行会话 ID 或名字；已有任务或指定 botId 时可省略"),
+					botId: S("可选：master_bots 返回的 Bot ID；不接管普通 Bot 聊天"),
+					...this.opts.projectRoot ? { botRequirements: schema({
+						skills: { type: "array", items: { type: "string" }, description: "需全部匹配的已声明技能 ID" },
+						capabilities: { type: "array", items: { type: "string" }, description: "需全部匹配的已声明能力 ID；至少声明技能或能力之一" },
+						tools: { type: "array", items: { type: "string" }, description: "全部所需工具；受管 Bot 限 read、read_image、write、edit、master_report；写入还需声明 claims" }
+					}, ["tools"]) } : {},
+					queue_if_busy: { type: "boolean", description: "仅显式指定忙碌的 Bot 成员并确实要排队时设为 true" },
 					gate: S("重任务当前闸门，如 G1"),
 					text: S("派活说明（要自足，执行会话看不到你和用户的对话）"),
 					expected: S("重任务：预计耗时"),
@@ -1997,7 +2034,6 @@ var Core = class {
 					"task",
 					"kind",
 					"title",
-					"to",
 					"text"
 				]),
 				run: (a, caller) => this.dispatch(obj(a), caller)
@@ -2334,6 +2370,7 @@ var Core = class {
 		const purpose = str(a, "purpose", { max: 80 });
 		if (!path.isAbsolute(cwd) || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new ToolInputError(`cwd 必须是存在的绝对路径目录：${cwd}`);
 		const id = this.memberPrefix + name;
+		if (this.botOf(id)) throw new ToolInputError("不能将受管 Bot 会话重新登记为普通成员");
 		const now = this.clock();
 		const existed = this.store.getSession(id);
 		this.store.upsertSession({
@@ -2372,7 +2409,56 @@ var Core = class {
 			...this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}
 		};
 	}
-	async dispatch(a, caller) {
+	botOf(id) {
+		return this.store.getMeta(`member-bot:${id}`) || undefined;
+	}
+	botWriteClaims(id, taskId) {
+		const task = taskId && this.store.getTask(taskId);
+		return task?.owner === id && ["进行中", "打回"].includes(task.state) ? this.claimOf(taskId)?.paths ?? [] : [];
+	}
+	botMemberBusy(id) {
+		return this.store.listTasks().some(t => t.owner === id && !TERMINAL_TASK_STATES.has(t.state)) ||
+			this.port.status(id) === "running" || this.port.hasPendingTurn?.(id) ||
+			this.store.deliveriesByState("pending").some(d => d.to_id === id && d.mode !== "inject");
+	}
+	async chooseBot(requirements, cwd) {
+		const bots = await this.port.listMasterBots({ cwd });
+		const candidates = new Map(bots.filter(bot => bot?.botId && matchesBotRequirements(bot, requirements)).map(bot => [bot.botId, { botId: bot.botId, idle: false, load: 0 }]));
+		for (const row of this.store.listSessions()) {
+			if (row.role !== "exec" || row.status !== "active" || row.cwd !== cwd) continue;
+			const candidate = candidates.get(this.botOf(row.id));
+			if (!candidate) continue;
+			if (this.botMemberBusy(row.id)) candidate.load++;
+			else candidate.idle = true;
+		}
+		const best = [...candidates.values()].sort((a, b) => Number(b.idle) - Number(a.idle) || a.load - b.load || (a.botId < b.botId ? -1 : a.botId > b.botId ? 1 : 0))[0];
+		if (!best) throw new ToolInputError("没有符合项目授权与所需技能、能力、工具的 Bot；未派活");
+		return best.botId;
+	}
+	async createBotMember({ id, botId, cwd, caller, at, agentPreset, requirements }) {
+		const created = await this.port.createMasterBotSession({ sessionId: id, botId, cwd });
+		if (created?.sessionId !== id || created.botId !== botId || created.agentPreset !== agentPreset) throw new ToolInputError("Bot 会话身份或预设不匹配，未派活");
+		const title = `Bot ${botId} · ${id.slice(-8)}`;
+		this.store.tx(() => {
+			this.store.upsertSession({ id, role: "exec", title, cwd, handbook: null, created_at: at });
+			this.store.setMeta(`member-bot:${id}`, botId);
+		});
+		try {
+			await this.opts.prepareBotMember?.({ id, botId, cwd, title, requirements });
+			this.ensureHandbook(id);
+			this.store.addEvent({ at, session: id, type: "session/spawned", data: { by: caller, cwd, title, botId, agentPreset } });
+		} catch (error) {
+			this.store.closeSession(id, at);
+			throw error;
+		}
+	}
+	dispatch(a, caller) {
+		// 选人、建会话、落任务串行；不等待成员轮次或投递。
+		const work = this.dispatchTail.then(() => this.assignTask(a, caller));
+		this.dispatchTail = work.catch(() => {});
+		return work;
+	}
+	async assignTask(a, caller) {
 		const task = str(a, "task", {
 			required: true,
 			pattern: TASK_ID,
@@ -2388,7 +2474,12 @@ var Core = class {
 			required: true,
 			max: 120
 		});
-		const to = this.activeExec(str(a, "to", { required: true }));
+		const requested = str(a, "to");
+		const requestedBot = str(a, "botId", { max: 128 });
+		if (a.botId !== undefined && !requestedBot) throw new ToolInputError("botId 不能为空");
+		const requirements = parseBotRequirements(a.botRequirements);
+		if (requirements && (requested || requestedBot)) throw new ToolInputError("自动选 Bot 不能同时指定 to 或 botId");
+		if (a.queue_if_busy !== undefined && typeof a.queue_if_busy !== "boolean") throw new ToolInputError("queue_if_busy 必须是布尔值");
 		const text = str(a, "text", { required: true });
 		const gate = normGate(str(a, "gate", { max: 40 })) ?? null;
 		const meta = {};
@@ -2418,27 +2509,73 @@ var Core = class {
 		}
 		const at = bjtIso(this.clock());
 		const cur = this.store.getTask(task);
+		let to = requested ? this.activeExec(requested) : cur ? this.activeExec(cur.owner) : undefined;
 		if (cur && cur.owner !== to) throw new ToolInputError(`${task} 由 ${cur.owner} 负责，不能改派给 ${to}（G2 不支持改派）`);
-		if (cur && cur.state === "完成") throw new ToolInputError(`${task} 已完成`);
+		if (cur && TERMINAL_TASK_STATES.has(cur.state)) throw new ToolInputError(`${task} 已${cur.state}`);
 		const root = this.opts.projectRoot;
+		const recordedBot = to ? this.botOf(to) : undefined;
+		if (to && requestedBot && recordedBot !== requestedBot) throw new ToolInputError(`${to} 不是指定 Bot ${requestedBot} 的受管会话`);
+		const key = `dispatch:${task}:${gate ?? "-"}:${hash(text)}`;
+		if (requirements && (!root || !this.port.listMasterBots)) throw new ToolInputError("当前项目没有可用的 Bot 目录，未派活");
+		if (requirements && cur && !recordedBot) throw new ToolInputError("已有普通成员任务不能自动改派给 Bot");
+		const previousSelection = this.store.getMeta(`bot-selection:${key}`);
+		if (requirements && cur && this.store.getMessage(key)) return { task, to, botId: recordedBot, key, status: "duplicate", ...previousSelection ? { botSelection: JSON.parse(previousSelection) } : {} };
 		let claims;
-		let overlap = [];
-		const claimsReason = str(a, "claims_reason", { max: 200 });
 		if (root && a.claims !== void 0) {
 			try {
 				claims = normClaims(a.claims, root);
 			} catch (e) {
 				throw new ToolInputError(String(e.message));
 			}
+		}
+		const prevClaim = root ? this.claimOf(task) : void 0;
+		if (requirements?.write && !(claims ?? prevClaim?.paths)?.length) throw new ToolInputError("自动选 Bot 的写入任务必须声明认领路径");
+		if (requirements?.write && this.opts.memberPreset && !["workspace-write", "danger-full-access"].includes(this.opts.memberPreset)) throw new ToolInputError("项目执行权限不允许 Bot 写入；未派活");
+		const botId = requestedBot ?? recordedBot ?? (requirements ? await this.chooseBot(requirements, root) : undefined);
+		if (!to && !botId) throw new ToolInputError("缺少参数 to（或指定已配置的 botId）");
+		if (a.queue_if_busy === true && !requested) throw new ToolInputError("queue_if_busy=true 时必须明确指定 to");
+		if (botId && (!root || !this.port.authorizeMasterBot || !this.port.createMasterBotSession)) throw new ToolInputError("当前项目没有可用的 Bot 会话服务，未派活");
+		const authorized = botId ? await this.port.authorizeMasterBot({ botId, cwd: root, ...(to ? { sessionId: to } : {}), ...(requirements ? { includeDeclarations: true } : {}) }) : undefined;
+		if (botId && (authorized?.botId !== botId || !authorized.agentPreset)) throw new ToolInputError("无法确认 Bot 身份或预设，未派活");
+		if (requirements && !matchesBotRequirements(authorized, requirements)) throw new ToolInputError("Bot 的授权或声明已变化；未派活");
+		let spawnBot = false;
+		if (!to) {
+			for (const row of this.store.listSessions()) {
+				if (row.role !== "exec" || row.status !== "active" || row.cwd !== root || this.botOf(row.id) !== botId || this.botMemberBusy(row.id)) continue;
+				try {
+					const live = await this.port.authorizeMasterBot({ botId, cwd: root, sessionId: row.id });
+					if (live?.botId === botId && live.agentPreset === authorized.agentPreset && !this.botMemberBusy(row.id) && this.roleOf(row.id) === "exec") {
+						to = row.id;
+						break;
+					}
+				} catch { /* 已撤权、变更预设或会话不存在时不复用 */ }
+			}
+			if (!to) {
+				to = `${this.memberPrefix}bot-${randomUUID()}`;
+				spawnBot = true;
+			}
+		} else if (botId && this.roleOf(to) !== "exec") {
+			throw new ToolInputError(`${to} 已关闭，未派活`);
+		} else if (botId && !cur && a.queue_if_busy !== true && this.botMemberBusy(to)) {
+			throw new ToolInputError(`${to} 正忙；省略 to 按 botId 分流，或显式传 queue_if_busy=true 排队`);
+		}
+		let overlap = [];
+		const claimsReason = str(a, "claims_reason", { max: 200 });
+		if (claims) {
 			overlap = conflictsWith(claims, to, task, this.activeClaims());
 			if (overlap.length && !claimsReason) throw new ToolInputError(`认领重叠：${overlap.map((o) => `${rel(root, o.path)} 和 ${o.claim.task}（${o.claim.owner}）认领的 ${rel(root, o.other)}`).join("；")}。换一个不重叠的范围，或者等那件任务完成；确实要一起改就在 claims_reason 写理由（两个人改同一批文件，冲突要靠宿主的乐观锁和你来协调）`);
 		}
-		const prevClaim = root ? this.claimOf(task) : void 0;
 		if (prevClaim && !claims) meta["认领"] = prevClaim.paths.map((p) => rel(root, p)).join("、");
 		if (claims?.length) meta["认领"] = claims.map((p) => rel(root, p)).join("、") + "（只改这些；要改别的先回报。别的成员认领的文件插件会拦）";
 		const metaLines = Object.entries(meta).map(([k, v]) => `- ${k}：${v}`).join("\n");
 		const body = `派活：${task}（${kind === "heavy" ? "重任务" : "轻任务"}${gate ? ` · 闸门 ${gate}` : ""}）${title}\n${metaLines ? metaLines + "\n" : ""}\n${text}\n\n` + (kind === "heavy" ? `到闸门用 master_report(state=就绪) 回报并停下等验收。` : `做完用 master_report(state=完成) 回报一次。`);
-		const key = `dispatch:${task}:${gate ?? "-"}:${hash(text)}`;
+		if (botId && this.store.getMessage(key)) return { task, to, botId, key, status: "duplicate", ...previousSelection ? { botSelection: JSON.parse(previousSelection) } : {} };
+		const botSelection = requirements ? {
+			skills: requirements.skills, capabilities: requirements.capabilities, tools: requirements.tools,
+			reason: cur ? "续派原会话，能力声明仍匹配" : spawnBot ? "全部声明匹配，新建执行会话" : "全部声明匹配，复用空闲会话"
+		} : undefined;
+		if (spawnBot) await this.createBotMember({ id: to, botId, cwd: root, caller, at, agentPreset: authorized.agentPreset, requirements });
+		else if (requirements) await this.opts.prepareBotMember?.({ id: to, botId, cwd: root, requirements });
 		const result = this.store.tx(() => {
 			if (!cur) this.store.insertTask({
 				id: task,
@@ -2461,6 +2598,7 @@ var Core = class {
 				label: "派活"
 			});
 			if (r.status === "queued") {
+				if (botSelection) this.store.setMeta(`bot-selection:${key}`, JSON.stringify(botSelection));
 				if (cur) this.store.updateTask(task, {
 					state: "进行中",
 					gate
@@ -2475,6 +2613,8 @@ var Core = class {
 						kind,
 						gate,
 						key,
+						...botId ? { botId } : {},
+						...botSelection ? { botSelection } : {},
 						...claims ? { claims: claims.map((p) => rel(root, p)) } : {}
 					}
 				});
@@ -2508,6 +2648,8 @@ var Core = class {
 		return {
 			task,
 			to,
+			...botId ? { botId } : {},
+			...botSelection ? { botSelection } : {},
 			...result
 		};
 	}
@@ -2533,6 +2675,7 @@ var Core = class {
 			cwd: s.cwd,
 			status: s.status,
 			live: this.port.status(s.id),
+			...this.botOf(s.id) ? { botId: this.botOf(s.id) } : {},
 			tasks: tasks.filter((t) => t.owner === s.id && t.state !== "完成").map((t) => ({
 				id: t.id,
 				state: t.state,
@@ -3606,6 +3749,7 @@ var Core = class {
 		};
 	}
 	async heavyRun(a, caller) {
+		if (this.botOf(caller)) throw new ToolInputError("受管 Bot 不允许使用重活命令");
 		if (!this.opts.heavy) throw new ToolInputError("heavy_run 没有启用");
 		const label = str(a, "label", {
 			required: true,

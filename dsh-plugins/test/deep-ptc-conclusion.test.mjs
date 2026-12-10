@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { blankCards, foldCardsState, records, CARDS_EVENT } from '../dsh-deep-ptc-mode/lib/card-state.mjs';
+import { readCardInput } from '../dsh-deep-ptc-mode/lib/cards.mjs';
 import { apply as applyBundledSkills } from '../dsh-deep-ptc-mode/lib/bundled-skills.mjs';
 
 const pkg = new URL('../dsh-deep-ptc-mode/', import.meta.url);
@@ -62,4 +64,20 @@ test('the registered conclusion skill defines four sections, offline verificatio
 	assert.match(content, /explicitly requests another format/i);
 	assert.match(content, /card[^\n]*unavailable[^\n]*plain.text/i);
 	assert.match(content, /no shell commands or reply actions/i);
+	assert.match(content, /<a href=/);
+	assert.match(content, /conclusionPath/);
+});
+
+test('the card fold preserves only exact HTML paths published in its own turn', () => {
+	const path = 'C:/output/结论 #1.html';
+	const start = foldCardsState(blankCards(), { type: 'turn/start', data: { turn: 4 } });
+	const body = readCardInput({ title: '结论', subtitle: '摘要', conclusionPath: path }).card;
+	assert.equal(body.conclusionPath, path);
+	assert.ok(readCardInput({ title: '结论', subtitle: '摘要', conclusionPath: 'https://example.com/a.html' }).issues);
+	const add = state => foldCardsState(state, { type: CARDS_EVENT, data: records.show(state, 'conclusion', body) });
+	assert.equal(add(start).versions[0].conclusionPath, undefined);
+	const delivered = foldCardsState(start, { type: 'deliverables/presented', data: { turn: 4, files: [{ path }] } });
+	assert.equal(add(delivered).versions[0].conclusionPath, path);
+	const next = foldCardsState(delivered, { type: 'turn/start', data: { turn: 5 } });
+	assert.equal(add(next).versions[0].conclusionPath, undefined);
 });

@@ -13,7 +13,7 @@ export const IMAGES_GEN_SEED_PACKAGE = 'vssaros-images-gen';
 const CHAT_SURFACE_ARCHIVE_PREFIX = 'vssaros-dsh-chat-surface-';
 const PROFILE_ARCHIVES = '.vssaros/plugins';
 const CHAT_SURFACE_LOCK_RE = /file:[^\r\n"'{}\[\],]*?\/vssaros-dsh-chat-surface-[0-9A-Za-z.+-]+\.tgz/g;
-export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', IMAGES_GEN_SEED_PACKAGE]);
+export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode', IMAGES_GEN_SEED_PACKAGE]);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 
 export function relativizeSeedPaths(profileDir) {
@@ -108,6 +108,11 @@ export function pluginEntryFingerprint(source) {
 	} catch {
 		return 'unreadable';
 	}
+}
+
+/** Equal unreadable entries are not evidence that the shipped code matches. */
+export function matchesSeedPluginEntry(source, installed, fingerprint = pluginEntryFingerprint(source)) {
+	return fingerprint !== 'unreadable' && fingerprint === pluginEntryFingerprint(installed);
 }
 
 /** Keep the directory's complete payload, not npm's publish whitelist; skip only development node_modules. */

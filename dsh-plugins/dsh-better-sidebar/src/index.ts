@@ -33,6 +33,7 @@ import { ensureWorkspacePath } from './path-security.ts'
 import { searchFiles } from './fs-search.ts'
 import { compileExcludePatterns } from './exclude-patterns.ts'
 import { decodeHtmlUrl } from './html-route.ts'
+import { resolveHtmlReference } from './html-reference-path.ts'
 import { registerBundleRoute } from './bundle-route.ts'
 import { createDirectoryWatchers, type DirectoryWatchers } from './fs-watch.ts'
 import { createSidechatPushHub } from './sidechat-push.ts'
@@ -241,7 +242,7 @@ async function storedHeaderCwdOf(ctx: Context, sessionId: string): Promise<strin
  *   answer at all.
  * @returns the absolute workspace directory.
  */
-async function sessionCwdOf(ctx: Context, sessionId: string, clientCwd?: string): Promise<string> {
+async function sessionCwdOf(ctx: Context, sessionId: string, clientCwd?: string, sessionOnly = false): Promise<string> {
   const session = ctx.sessions.get(sessionId)
   // The immutable header here is the fallback, not the authority: the host's
   // committed value tracks `cd` and wins whenever it is available.
@@ -260,6 +261,7 @@ async function sessionCwdOf(ctx: Context, sessionId: string, clientCwd?: string)
       throw new SidebarError('bad-request', `invalid working directory "${stored}"`)
     }
   }
+  if (sessionOnly) throw new SidebarError('not-found', 'session workspace is unavailable', 404)
   const defaultDirectory = ctx.get('workingDirectory')?.defaultDirectory
   if (defaultDirectory !== undefined && defaultDirectory !== '') return requireAbsolute(defaultDirectory)
   if (clientCwd !== undefined && clientCwd !== '') {
@@ -871,6 +873,11 @@ function buildApi(
       const record = payload as { exclude?: unknown }
       const query = requireString(payload, 'query')
       return searchFiles(cwd, query, { exclude: compileExcludePatterns(record.exclude, cwd) })
+    },
+    'html.resolveReference': async (payload) => {
+      const sessionId = requireString(payload, 'sessionId')
+      const cwd = await activeWorktreeRootOf(ctx, sessionId, await sessionCwdOf(ctx, sessionId, undefined, true))
+      return resolveHtmlReference(cwd, requireString(payload, 'documentPath'), requireString(payload, 'href'))
     },
     'fs.read': async (payload) => {
       const { cwd } = await cwdOf(payload)

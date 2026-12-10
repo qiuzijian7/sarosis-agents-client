@@ -284,6 +284,10 @@ export declare const api: {
         truncated: boolean;
     }>;
     fsRead: (scope: SessionScope, path: string, signal?: AbortSignal) => Promise<FsReadResult>;
+    resolveHtmlReference: (scope: SessionScope, path: string, href: string, signal: AbortSignal) => Promise<{
+        path: string;
+        line?: number;
+    }>;
     /** One page of a large text file, for the read-only paged preview.
      *  `offset` is the byte position to start at (0 for the first page); the
      *  response carries where to continue. */

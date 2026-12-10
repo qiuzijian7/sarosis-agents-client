@@ -153,6 +153,26 @@ test('incremental seed refuses a revision 5 marker before reusing its legacy arc
 	assert.match(result.reason, /marker/);
 });
 
+test('incremental seed must not reuse an ordinary stale entry with the same version', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	const pkg = { name: '@vssaros/demo', version: '1.0.0', main: 'lib/index.js' };
+	const source = path.join(f.root, 'dsh-plugins/demo');
+	const installed = path.join(f.profile, 'node_modules', pkg.name);
+	write(path.join(source, 'package.json'), pkg);
+	write(path.join(source, 'lib/index.js'), 'export const value = 2;');
+	write(path.join(installed, 'package.json'), pkg);
+	write(path.join(installed, 'lib/index.js'), 'export const value = 1;');
+	const marker = JSON.parse(fs.readFileSync(f.seedMarker, 'utf8'));
+	marker.plugins[pkg.name] = pkg.version;
+	marker.fingerprints = { [pkg.name]: seed.pluginEntryFingerprint(installed) };
+	write(f.seedMarker, marker);
+	const result = await tryIncrementalSeed({ root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion });
+	assert.equal(result.ok, false);
+	assert.match(result.reason, /same-version.*@vssaros\/demo/i);
+	assert.deepEqual(JSON.parse(fs.readFileSync(f.seedMarker, 'utf8')), marker);
+});
+
 test('incremental seed ignores retired source and rejects stale desktop bundles before reuse', async t => {
 	const f = fixture(t);
 	await makeArchive(f);
@@ -176,6 +196,7 @@ function addCreativeSeedFixture(f) {
 	write(path.join(source, 'package.json'), pkg);
 	write(path.join(source, 'lib/index.js'), 'export const value = 1;');
 	write(path.join(f.profile, 'node_modules', name, 'package.json'), pkg);
+	write(path.join(f.profile, 'node_modules', name, 'lib/index.js'), 'export const value = 1;');
 	const marker = JSON.parse(fs.readFileSync(f.seedMarker, 'utf8'));
 	marker.plugins[name] = pkg.version;
 	marker.fingerprints = { [name]: seed.pluginEntryFingerprint(source) };

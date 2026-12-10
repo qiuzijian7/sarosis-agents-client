@@ -20365,6 +20365,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			exclude
 		}), signal),
 		fsRead: (scope, path, signal) => call$1("fs.read", scopePayload(scope, { path }), signal),
+		resolveHtmlReference: (scope, path, href, signal) => call$1('html.resolveReference', {
+			sessionId: scope.sessionId, documentPath: resolveSidebarPath(scope.cwd, path), href,
+		}, signal),
 		/** One page of a large text file, for the read-only paged preview.
 		*  `offset` is the byte position to start at (0 for the first page); the
 		*  response carries where to continue. */
@@ -55401,58 +55404,224 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	* @param fetchResource - Same-origin resource fetcher (injected; may fail).
 	* @returns The rewritten, UTF-8, self-contained HTML.
 	*/
-	async function inlineHtmlDocument(html, documentUrl, fetchResource) {
-		const doc = new DOMParser().parseFromString(html, "text/html");
-		const baseElement = doc.querySelector("base[href]");
+	/** The narrow href grammar shared by the preview and the host. The public
+	 * artifact keeps real relative hrefs; only the sandbox copy rewrites them. */
+	function hasControl(value, limit) {
+		return Array.from(value).some(character => character.charCodeAt(0) <= limit || character.charCodeAt(0) === 127);
+	}
+	function parseHtmlReference(href) {
+		if (href.length > 8192 || href.includes(String.fromCharCode(92)) || href.includes('?') || hasControl(href, 32))
+			return undefined;
+		const hash = href.indexOf('#');
+		const path = hash < 0 ? href : href.slice(0, hash);
+		const fragment = hash < 0 ? undefined : href.slice(hash + 1);
+		if (fragment !== undefined && !/^L[1-9][0-9]*$/.test(fragment))
+			return undefined;
+		const line = fragment === undefined ? undefined : Number(fragment.slice(1));
+		if (line !== undefined && !Number.isSafeInteger(line))
+			return undefined;
+		try {
+			const parts = path.split('/').map(raw => {
+				const part = decodeURIComponent(raw);
+				// An encoded separator or scheme must not change the path structure.
+				if (part === '' || part.includes('/') || part.includes(String.fromCharCode(92)) || part.includes(':') || hasControl(part, 31)
+					|| ((part === '.' || part === '..') && part !== raw))
+					throw new Error('invalid segment');
+				return part;
+			});
+			if (parts.at(-1) === '.' || parts.at(-1) === '..')
+				return undefined;
+			return line === undefined ? { parts } : { parts, line };
+		}
+		catch {
+			return undefined;
+		}
+	}
+	const MESSAGE_TYPE = 'dsh-sidebar-html-reference';
+	const INDEX_ATTRIBUTE = 'data-dsh-sidebar-reference-index';
+	/** Opaque origin is shared by other sandboxed pages; it is not an identity. */
+	function referenceIndexFromMessage(event, frame, active, token, count) {
+		if (!active || !event.isTrusted || frame === null || event.source !== frame || event.origin !== 'null')
+			return undefined;
+		const data = event.data;
+		if (data === null || typeof data !== 'object' || Object.keys(data).length !== 3
+			|| data.type !== MESSAGE_TYPE || data.token !== token || typeof data.index !== 'number'
+			|| !Number.isSafeInteger(data.index) || data.index < 0 || data.index >= count)
+			return undefined;
+		return data.index;
+	}
+	function isHttpAnchor(href) {
+		try {
+			const url = new URL(href);
+			return url.protocol === 'http:' || url.protocol === 'https:';
+		}
+		catch {
+			return false;
+		}
+	}
+	/** Only documents opting in with a valid marked reference get this bridge.
+	 * Their author scripts must never execute alongside the privileged handler. */
+	function prepareHtmlPreviewReferences(doc, references) {
+		const links = [...doc.querySelectorAll('a[href]')].filter(link => link.namespaceURI === 'http://www.w3.org/1999/xhtml');
+		const local = new Map(links.flatMap(link => {
+			const href = link.getAttribute('href') ?? '';
+			return link.hasAttribute('data-dsh-reference') && parseHtmlReference(href) !== undefined ? [[link, href]] : [];
+		}));
+		if (local.size === 0)
+			return undefined;
+		for (const element of doc.querySelectorAll(`[${INDEX_ATTRIBUTE}]`))
+			element.removeAttribute(INDEX_ATTRIBUTE);
+		for (const script of doc.querySelectorAll('script, iframe, frame'))
+			script.remove();
+		for (const meta of doc.querySelectorAll('meta[http-equiv]')) {
+			if ((meta.getAttribute('http-equiv') ?? '').trim().toLowerCase() === 'refresh')
+				meta.remove();
+		}
+		for (const link of links) {
+			const href = link.getAttribute('href') ?? '';
+			if (href.startsWith('#'))
+				continue;
+			if (isHttpAnchor(href)) {
+				link.target = '_blank';
+				link.rel = 'noopener noreferrer';
+				link.removeAttribute('download');
+				link.removeAttribute('ping');
+			}
+			else if (link.hasAttribute('data-dsh-reference')) {
+				link.removeAttribute('href');
+			}
+		}
+		for (const [link, href] of local) {
+			// The previous pass removed the href from marked non-web references.
+			// The original values are captured before that pass.
+			link.setAttribute(INDEX_ATTRIBUTE, String(references.targets.length));
+			references.targets.push(href);
+			link.setAttribute('href', '#');
+			for (const attribute of ['target', 'download', 'ping'])
+				link.removeAttribute(attribute);
+		}
+		const script = doc.createElement('script');
+		script.nonce = references.scriptNonce;
+		// The token is generated by the parent, and no authored text enters JS.
+		script.textContent = `document.addEventListener("click", (event) => {
+    const anchor = event.target?.closest?.("a[href]")
+    if (!anchor) return
+    const indexed = anchor.hasAttribute(${JSON.stringify(INDEX_ATTRIBUTE)})
+    if (indexed) event.preventDefault()
+    if (!event.isTrusted || !navigator.userActivation?.isActive || event.button !== 0
+      || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (!indexed) {
+      const href = anchor.getAttribute("href")
+      if (!href?.startsWith("#")) return
+      // A sandboxed blob cannot always load its own URL with another hash.
+      // Keep the authored fragment and scroll within this document instead.
+      let fragment = href.slice(1)
+      try { fragment = decodeURIComponent(fragment) } catch {}
+      event.preventDefault()
+      const target = document.getElementById(fragment) ?? document.getElementsByName(fragment)[0]
+      if (target) target.scrollIntoView()
+      else if (!fragment || fragment.toLowerCase() === "top") window.scrollTo(0, 0)
+      return
+    }
+    parent.postMessage({ type: ${JSON.stringify(MESSAGE_TYPE)}, token: ${JSON.stringify(references.token)},
+		  index: Number(anchor.getAttribute(${JSON.stringify(INDEX_ATTRIBUTE)})) }, "*")
+	  }, true)`;
+		return script;
+	}
+	async function inlineHtmlDocument(html, documentUrl, fetchResource, references) {
+		const doc = new DOMParser().parseFromString(html, 'text/html');
+		const bridge = references === undefined ? undefined : prepareHtmlPreviewReferences(doc, references);
+		const baseElement = doc.querySelector('base[href]');
 		let baseUrl = documentUrl;
-		const authoredBase = baseElement?.getAttribute("href");
-		if (authoredBase !== void 0 && authoredBase !== null && authoredBase !== "") try {
-			baseUrl = new URL(authoredBase, documentUrl).href;
-		} catch {}
-		baseElement?.removeAttribute("href");
+		const authoredBase = baseElement?.getAttribute('href');
+		if (authoredBase !== undefined && authoredBase !== null && authoredBase !== '') {
+			try {
+				baseUrl = new URL(authoredBase, documentUrl).href;
+			}
+			catch {
+				// A malformed base falls back to the document URL.
+			}
+		}
+		baseElement?.removeAttribute('href');
 		const cache = new ResourceCache(fetchResource);
 		const tasks = [];
-		for (const link of [...doc.querySelectorAll("link")]) if (isStylesheet(link)) tasks.push(inlineStylesheet(link, baseUrl, cache));
-		for (const script of [...doc.querySelectorAll("script[src]")]) tasks.push(inlineScript(script, baseUrl, cache));
-		for (const image of [...doc.querySelectorAll("img[src]")]) tasks.push(inlineAttribute(image, "src", baseUrl, cache));
-		for (const image of [...doc.querySelectorAll("img[srcset]")]) tasks.push(inlineSrcset(image.getAttribute("srcset") ?? "", baseUrl, cache).then((value) => image.setAttribute("srcset", value)));
-		for (const source of [...doc.querySelectorAll("source[src]")]) tasks.push(inlineAttribute(source, "src", baseUrl, cache));
-		for (const source of [...doc.querySelectorAll("source[srcset]")]) tasks.push(inlineSrcset(source.getAttribute("srcset") ?? "", baseUrl, cache).then((value) => source.setAttribute("srcset", value)));
-		for (const video of [...doc.querySelectorAll("video[src]")]) tasks.push(inlineAttribute(video, "src", baseUrl, cache));
-		for (const video of [...doc.querySelectorAll("video[poster]")]) tasks.push(inlineAttribute(video, "poster", baseUrl, cache));
-		for (const audio of [...doc.querySelectorAll("audio[src]")]) tasks.push(inlineAttribute(audio, "src", baseUrl, cache));
-		for (const track of [...doc.querySelectorAll("track[src]")]) tasks.push(inlineAttribute(track, "src", baseUrl, cache));
-		for (const input of [...doc.querySelectorAll("input[type=\"image\"][src]")]) tasks.push(inlineAttribute(input, "src", baseUrl, cache));
-		for (const image of [...doc.querySelectorAll("image")]) for (const attribute of ["href", "xlink:href"]) if (image.hasAttribute(attribute)) tasks.push(inlineAttribute(image, attribute, baseUrl, cache));
-		const styleElements = [...doc.querySelectorAll("style")];
-		const styledElements = [...doc.querySelectorAll("[style]")];
+		for (const link of [...doc.querySelectorAll('link')]) {
+			if (isStylesheet(link))
+				tasks.push(inlineStylesheet(link, baseUrl, cache));
+		}
+		for (const script of [...doc.querySelectorAll('script[src]')]) {
+			tasks.push(inlineScript(script, baseUrl, cache));
+		}
+		for (const image of [...doc.querySelectorAll('img[src]')]) {
+			tasks.push(inlineAttribute(image, 'src', baseUrl, cache));
+		}
+		for (const image of [...doc.querySelectorAll('img[srcset]')]) {
+			tasks.push(inlineSrcset(image.getAttribute('srcset') ?? '', baseUrl, cache).then((value) => image.setAttribute('srcset', value)));
+		}
+		for (const source of [...doc.querySelectorAll('source[src]')]) {
+			tasks.push(inlineAttribute(source, 'src', baseUrl, cache));
+		}
+		for (const source of [...doc.querySelectorAll('source[srcset]')]) {
+			tasks.push(inlineSrcset(source.getAttribute('srcset') ?? '', baseUrl, cache).then((value) => source.setAttribute('srcset', value)));
+		}
+		for (const video of [...doc.querySelectorAll('video[src]')]) {
+			tasks.push(inlineAttribute(video, 'src', baseUrl, cache));
+		}
+		for (const video of [...doc.querySelectorAll('video[poster]')]) {
+			tasks.push(inlineAttribute(video, 'poster', baseUrl, cache));
+		}
+		for (const audio of [...doc.querySelectorAll('audio[src]')]) {
+			tasks.push(inlineAttribute(audio, 'src', baseUrl, cache));
+		}
+		for (const track of [...doc.querySelectorAll('track[src]')]) {
+			tasks.push(inlineAttribute(track, 'src', baseUrl, cache));
+		}
+		for (const input of [...doc.querySelectorAll('input[type="image"][src]')]) {
+			tasks.push(inlineAttribute(input, 'src', baseUrl, cache));
+		}
+		for (const image of [...doc.querySelectorAll('image')]) {
+			for (const attribute of ['href', 'xlink:href']) {
+				if (image.hasAttribute(attribute))
+					tasks.push(inlineAttribute(image, attribute, baseUrl, cache));
+			}
+		}
+		const styleElements = [...doc.querySelectorAll('style')];
+		const styledElements = [...doc.querySelectorAll('[style]')];
 		for (const style of styleElements) {
-			const source = style.textContent ?? "";
-			tasks.push(inlineCss(source, baseUrl, cache).then((css) => {
-				style.textContent = css;
-			}));
+			const source = style.textContent ?? '';
+			tasks.push(inlineCss(source, baseUrl, cache).then((css) => { style.textContent = css; }));
 		}
 		for (const element of styledElements) {
-			const source = element.getAttribute("style") ?? "";
-			tasks.push(inlineCss(source, baseUrl, cache).then((css) => element.setAttribute("style", css)));
+			const source = element.getAttribute('style') ?? '';
+			tasks.push(inlineCss(source, baseUrl, cache).then((css) => element.setAttribute('style', css)));
 		}
 		await Promise.all(tasks);
-		for (const meta of [...doc.querySelectorAll("meta[charset], meta[http-equiv]")]) {
-			if (meta.hasAttribute("charset")) {
+		// The route declared UTF-8 for the document; the blob has no HTTP header to
+		// carry that, so the meta must. A conflicting authored charset is removed.
+		for (const meta of [...doc.querySelectorAll('meta[charset], meta[http-equiv]')]) {
+			if (meta.hasAttribute('charset')) {
 				meta.remove();
 				continue;
 			}
-			if ((meta.getAttribute("http-equiv") ?? "").toLowerCase() === "content-type") meta.setAttribute("content", "text/html; charset=utf-8");
+			if ((meta.getAttribute('http-equiv') ?? '').toLowerCase() === 'content-type') {
+				meta.setAttribute('content', 'text/html; charset=utf-8');
+			}
 		}
 		const head = doc.head ?? doc.documentElement;
-		const charset = doc.createElement("meta");
-		charset.setAttribute("charset", "utf-8");
-		head.prepend(charset);
-		const csp = doc.createElement("meta");
-		csp.setAttribute("http-equiv", "Content-Security-Policy");
-		csp.setAttribute("content", "object-src 'none'");
+		const charset = doc.createElement('meta');
+		charset.setAttribute('charset', 'utf-8');
+		const csp = doc.createElement('meta');
+		csp.setAttribute('http-equiv', 'Content-Security-Policy');
+		csp.setAttribute('content', bridge === undefined
+			? "object-src 'none'"
+			: `object-src 'none'; script-src 'nonce-${bridge.nonce}'; frame-src 'none'; form-action 'none'`);
+		const placeholder = bridge === undefined ? undefined : doc.createComment(`sidebar-reference-${bridge.nonce}`);
+		if (placeholder !== undefined) head.prepend(placeholder);
 		head.prepend(csp);
-		return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+		head.prepend(charset);
+		const serialized = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+		if (bridge === undefined || placeholder === undefined) return serialized;
+		return serialized.replace(`<!--${placeholder.data}-->`, () => `<script nonce="${bridge.nonce}">${bridge.textContent}</script>`);
 	}
 	// src/client/HtmlPreviewFrame.tsx
 	/**
@@ -55467,77 +55636,88 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	*/
 	/** Fetch one same-origin resource for the inliner. */
 	async function fetchInlineResource(url, signal) {
-		const response = await fetch(url, {
-			credentials: "same-origin",
-			cache: "no-cache",
-			signal
-		});
-		if (!response.ok) return void 0;
-		const mediaType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim() || "application/octet-stream";
-		return {
-			bytes: new Uint8Array(await response.arrayBuffer()),
-			mediaType
-		};
+		const response = await fetch(url, { credentials: 'same-origin', cache: 'no-cache', signal });
+		if (!response.ok)
+			return undefined;
+		const mediaType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim() || 'application/octet-stream';
+		return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType };
+	}
+	/** Custom shell schemes need not expose secure-context-only randomUUID. */
+	function randomBridgeKey() {
+		return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 	}
 	/**
-	* Render the HTML preview. Browser / unsandboxed desktop: route-src iframe,
-	* exactly as before. Sandboxed desktop: fetch the saved document and its local
-	* assets from the top frame, then frame an inlined blob. A fetch failure falls
-	* back to route-src rather than inventing a new error surface.
-	*/
+	 * Render the HTML preview. Browser / unsandboxed desktop: route-src iframe,
+	 * exactly as before. Sandboxed desktop: fetch the saved document and its local
+	 * assets from the top frame, then frame an inlined blob. A fetch failure falls
+	 * back to route-src rather than inventing a new error surface.
+	 */
 	function HtmlPreviewFrame(props) {
-		const { src, title, className, sandboxed } = props;
+		const { src, title, className, sandboxed, onReference } = props;
 		const baseUrl = props.baseUrl ?? hostHttpBase();
 		const inline = sandboxed && isDesktopShell(baseUrl);
-		const [blobUrl, setBlobUrl] = (0, react.useState)(void 0);
+		const frameRef = (0, react.useRef)(null);
+		const [blobUrl, setBlobUrl] = (0, react.useState)(undefined);
 		const [failed, setFailed] = (0, react.useState)(false);
 		(0, react.useEffect)(() => {
-			if (!inline || src === "") {
-				setBlobUrl(void 0);
+			if (!inline || src === '') {
+				setBlobUrl(undefined);
 				setFailed(false);
 				return;
 			}
 			const controller = new AbortController();
 			let cancelled = false;
 			let objectUrl;
-			setBlobUrl(void 0);
+			const references = onReference === undefined ? undefined : {
+				token: randomBridgeKey(), scriptNonce: randomBridgeKey(), targets: [],
+			};
+			const onMessage = (event) => {
+				const frame = frameRef.current;
+				if (onReference === undefined || references === undefined || cancelled || objectUrl === undefined
+					|| frame === null || frame.src !== objectUrl || !frame.isConnected)
+					return;
+				const index = referenceIndexFromMessage(event, frame.contentWindow, navigator.userActivation?.isActive === true, references.token, references.targets.length);
+				const href = index === undefined ? undefined : references.targets[index];
+				if (href !== undefined)
+					onReference(href, controller.signal);
+			};
+			setBlobUrl(undefined);
 			setFailed(false);
-			(async () => {
+			void (async () => {
 				try {
 					const documentUrl = new URL(src, baseUrl).href;
 					const response = await fetch(documentUrl, {
-						credentials: "same-origin",
-						cache: "no-cache",
-						signal: controller.signal
+						credentials: 'same-origin',
+						cache: 'no-cache',
+						signal: controller.signal,
 					});
-					if (!response.ok) throw new Error(`html preview fetch failed: ${response.status}`);
-					const inlined = await inlineHtmlDocument(await response.text(), documentUrl, (url) => fetchInlineResource(url, controller.signal));
-					if (cancelled || controller.signal.aborted) return;
-					objectUrl = URL.createObjectURL(new Blob([inlined], { type: "text/html;charset=utf-8" }));
+					if (!response.ok)
+						throw new Error(`html preview fetch failed: ${response.status}`);
+					const source = await response.text();
+					const inlined = await inlineHtmlDocument(source, documentUrl, (url) => fetchInlineResource(url, controller.signal), references);
+					if (cancelled || controller.signal.aborted)
+						return;
+					objectUrl = URL.createObjectURL(new Blob([inlined], { type: 'text/html;charset=utf-8' }));
+					if (references !== undefined && references.targets.length > 0)
+						window.addEventListener('message', onMessage);
 					setBlobUrl(objectUrl);
-				} catch {
-					if (cancelled || controller.signal.aborted) return;
+				}
+				catch {
+					if (cancelled || controller.signal.aborted)
+						return;
 					setFailed(true);
 				}
 			})();
 			return () => {
 				cancelled = true;
+				window.removeEventListener('message', onMessage);
 				controller.abort();
-				if (objectUrl !== void 0) URL.revokeObjectURL(objectUrl);
+				if (objectUrl !== undefined)
+					URL.revokeObjectURL(objectUrl);
 			};
-		}, [
-			inline,
-			src,
-			baseUrl
-		]);
-		return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("iframe", {
-			className,
-			src: inline ? failed ? src : blobUrl : src,
-			sandbox: sandboxed ? HTML_IFRAME_SANDBOX : void 0,
-			referrerPolicy: "no-referrer",
-			allow: "",
-			title
-		});
+		}, [inline, src, baseUrl, onReference]);
+		const frameSrc = inline ? (failed ? src : blobUrl) : src;
+		return ((0, react_jsx_runtime.jsx)("iframe", { ref: frameRef, className: className, src: frameSrc, sandbox: sandboxed ? HTML_IFRAME_SANDBOX : undefined, referrerPolicy: "no-referrer", allow: "", title: title }));
 	}
 	// src/client/TextEditor.tsx
 	/**
@@ -55680,6 +55860,20 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		}, [markdownSurfaceRef]);
 		const markdown = viewerId === "markdown";
 		const html = viewerId === "html";
+		"use strict";
+		const openHtmlReference = (0, react.useCallback)((href, signal) => {
+			void (async () => {
+				try {
+					const resolved = await api.resolveHtmlReference({ sessionId: scope.sessionId, cwd: scope.cwd }, path, href, signal);
+					if (!signal.aborted)
+						openSidebarFile(ctx, scope.sessionId, resolved.path, { line: resolved.line, cwd: scope.cwd });
+				}
+				catch (error) {
+					if (!signal.aborted)
+						console.warn('[dsh-better-sidebar] HTML reference open refused', error);
+				}
+			})();
+		}, [ctx, scope.sessionId, scope.cwd, path]);
 		/** Newline-delimited JSON: it has its own preview (one card per record) on
 		*  top of the shared editable CodeMirror surface. */
 		const jsonl = viewerId === "jsonl";
@@ -56450,7 +56644,8 @@ globalThis.__dshChunks__["editor"] = (require) => {
 				className: sidebar_module_css_default.editorHtml,
 				src: htmlUrl(scope, path),
 				title: path,
-				sandboxed: !htmlNoSandbox
+				sandboxed: !htmlNoSandbox,
+				onReference: openHtmlReference
 			})] }),
 			selectionPopup.popup !== null && (0, react_dom.createPortal)(/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 				type: "button",

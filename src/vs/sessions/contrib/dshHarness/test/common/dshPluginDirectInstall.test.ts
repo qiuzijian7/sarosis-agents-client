@@ -45,16 +45,17 @@ suite('没有 pnpm 时的直装退路', () => {
 		assert.match(body, /_canInstallLocally\(w\.name, w\.dir\)/);
 	});
 
-	test('批量安装按依赖要求分组，本地优先，CLI只接收需要依赖解析的spec', () => {
+	test('CLI 只接收需解析依赖的包，直接安装在所有 CLI 操作后执行', () => {
 		const body = stripComments(read(SUPERVISOR));
 		const at = body.indexOf("const stagedDirs = await trace.measure('plugin-stage'");
-		assert.ok(at > 0);
-		const end = body.indexOf('const missed =', at);
+		const end = body.indexOf("trace.mark('plugin-install.end')", at);
+		assert.ok(at > 0 && end > at);
 		const block = body.slice(at, end);
-		assert.match(block, /this\._installPluginsDirect\(localIndices\.map/);
 		assert.match(block, /if \(cliIndices\.length\)/);
 		assert.match(block, /cliIndices\.map\(i => toFileSpec\(stagedDirs\[i\]\)\)/);
-		assert.ok(block.indexOf('this._installPluginsDirect(') < block.indexOf('buildPluginAddArgsMany('));
+		assert.match(block, /this\._installPluginsDirect\(localWants,/);
+		assert.ok(block.indexOf('this._installPluginsDirect(') > block.lastIndexOf('this._runDsh('));
+		assert.ok(block.indexOf('this._installPluginsDirect(') > block.lastIndexOf('this._ensurePlugin('));
 	});
 
 	test('直装必须真的落文件，且同步 profile/package.json', () => {

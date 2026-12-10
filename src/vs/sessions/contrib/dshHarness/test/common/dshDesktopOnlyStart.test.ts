@@ -183,6 +183,15 @@ suite('启动只露桌面窗口（不许 IDE 闪一下）', () => {
 		assert.match(failure, /console\.error/);
 	});
 
+	test('B 壳本身挂接可拖动的多窗格，不依赖 IDE 工作台', () => {
+		const shell = code(SHELL);
+		assert.match(shell, /new DshDesktopSplitChrome\(/, '轻量壳目前只有等宽分栏，没有可拖拽的标题栏或分隔条');
+		assert.match(shell, /\bmoveSplitLeaf\(/);
+		assert.match(shell, /resizeSplitDivider\(/);
+		assert.match(shell, /removeSplitLeaf\(/);
+		assert.doesNotMatch(shell, /DshFullWindowContribution|new BrowserWindow/);
+	});
+
 	test('8) 关 IDE 不许带走 B 方案 desktop 窗口', () => {
 		const lifecycle = code(LIFECYCLE);
 		assert.match(lifecycle, /private hasSurvivingAppWindow\(\): boolean/,
@@ -227,7 +236,7 @@ suite('启动只露桌面窗口（不许 IDE 闪一下）', () => {
 		}
 		assert.match(shell, /boot\.finish\('启动完成'\)/, '完成时必须冻结总耗时并展示汇总');
 		assert.match(shell, /boot\.failCurrent\(message\)/, '失败时必须标出卡在哪个阶段');
-		assert.match(shell, /logBootSummary\(\)/, '各阶段耗时还要落日志，面板消失后仍可回溯');
+		assert.match(shell, /logBootSummary\(\);\s*viewVisible = true;/, '完成时记录耗时并立即显示视图，不为汇总停留');
 		const html = read('src/vs/sessions/electron-browser/dshDesktop.html');
 		assert.match(html, /boot-stage-detail/, '每个阶段必须有详细说明的容器');
 		assert.match(html, /boot-stage-time/, '每个阶段必须显示耗时');

@@ -179,6 +179,16 @@ if ($dshRuntimeMissing.Count -gt 0) {
 }
 Write-Host "[OK] 内置 dsh 运行时 $bundledDsh 关键构件齐全 ($appStaging\dsh-runtime)"
 
+# Check the payload Inno will use: a plugin-only fast pack can retain an older runtime.
+$previousStagedRuntime = $env:VSSAROS_STAGED_DSH_RUNTIME
+try {
+  $env:VSSAROS_STAGED_DSH_RUNTIME = Join-Path $appStaging "dsh-runtime\$bundledDsh"
+  node --test --test-timeout=30000 build/saros/patch-dsh-chat-file-links.test.mjs
+  if ($LASTEXITCODE -ne 0) { Write-Error "Staged chat file link regression tests failed; rebuild full staging"; exit 1 }
+} finally {
+  $env:VSSAROS_STAGED_DSH_RUNTIME = $previousStagedRuntime
+}
+
 function Invoke-InnoTask {
   param([string]$Task)
   $max = 3

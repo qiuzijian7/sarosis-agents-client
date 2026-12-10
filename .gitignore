@@ -3,6 +3,7 @@ out/
 out-test/
 out-build/
 out-vscode/
+out-vscode-min/
 dist/
 distro/
 build/next/out/

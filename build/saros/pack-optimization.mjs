@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import policy from './pack-policy.cjs';
-import { SEED_GENERATOR_REVISION, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, matchesSeedPluginEntry } from './seed-package.mjs';
 import { WHISPER_MODEL, WHISPER_MANIFEST_FILE, validateModelSpec } from '../../dsh-plugins/vssaros-web-content-import/lib/whisperModel.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -250,8 +250,13 @@ export function checkBundledSeed(repoRoot = REPO_ROOT) {
 		const manifestFile = path.join(pluginRoot, entry.name, 'package.json');
 		if (!fs.existsSync(manifestFile)) { continue; }
 		const expected = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-		if (isRepoSeedPlugin(expected.name) && marker.plugins[expected.name] !== expected.version) {
+		if (!isRepoSeedPlugin(expected.name)) { continue; }
+		if (marker.plugins[expected.name] !== expected.version) {
 			throw new Error(`Bundled seed is stale or missing repository plugin: ${expected.name}`);
+		}
+		const installedDir = path.join(profile, 'node_modules', ...expected.name.split('/'));
+		if (!matchesSeedPluginEntry(path.dirname(manifestFile), installedDir)) {
+			throw new Error(`Bundled seed entry content differs from repository plugin: ${expected.name}`);
 		}
 	}
 	for (const [name, version] of Object.entries(marker.plugins)) {

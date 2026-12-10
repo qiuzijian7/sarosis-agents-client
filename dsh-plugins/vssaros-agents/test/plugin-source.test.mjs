@@ -312,6 +312,30 @@ test('真实rescan日志区分触发来源、签名扫描、最近会话与花�
 	await host.close();
 });
 
+test('Host vssarosAgents 按当前 .agent.md 授权总管 Bot，未装持久化时不降级建会话', async t => {
+	const config = await fixture(t);
+	const cwd = join(config.dataRoot, 'project');
+	await mkdir(cwd);
+	const root = join(config.dataRoot, 'agents');
+	await writeAgent(root, 'master-reviewer', '审查助手', `\nworkspaces-read: ${cwd}\nskills: folio-ui\ncapabilities: analysis`);
+	const host = hostFixture(presetFixture());
+	beforeFixtureRemove(config, host.close);
+	const { apply } = await import('../lib/index.js');
+	apply(host.ctx, config);
+	const service = host.services.get('vssarosAgents');
+	assert.deepEqual(await service.listMasterBots({ cwd }), [{
+		botId: 'master-reviewer', name: '审查助手', agentPreset: 'vssaros-master-reviewer', writable: false,
+		skills: ['folio-ui'], capabilities: ['analysis'],
+	}]);
+	assert.deepEqual(await service.authorizeMasterBot({ cwd, botId: 'master-reviewer' }), {
+		botId: 'master-reviewer', agentPreset: 'vssaros-master-reviewer', writable: false,
+	});
+	await assert.rejects(service.createMasterBotSession({ cwd, botId: 'master-reviewer', sessionId: 'project.bot-123' }),
+		{ code: 'MASTER_BOT_HOST_UNAVAILABLE' });
+	await writeAgent(root, 'master-reviewer', '审查助手');
+	await assert.rejects(service.authorizeMasterBot({ cwd, botId: 'master-reviewer' }), { code: 'MASTER_BOT_CWD_DENIED' });
+});
+
 test('启动自动rescan合并到appReady，显式注册不等花名册，迟到诊断不能覆盖卸载态', async t => {
 	const config = await fixture(t);
 	await writeAgent(join(config.dataRoot, 'agents'), 'ready-helper', '就绪助手');

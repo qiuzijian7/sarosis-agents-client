@@ -13,7 +13,7 @@
 
 import { objects } from './card-blocks.mjs';
 import { QUESTION_KIND, readQuestionInput, storedAnswers } from './card-questions.mjs';
-import { readCardInput, readResult, PHASES, OPEN, DISMISSED, MAX_ID } from './cards.mjs';
+import { isConclusionPath, readCardInput, readResult, PHASES, OPEN, DISMISSED, MAX_ID } from './cards.mjs';
 
 export const CARDS_EVENT = 'plugin:dsh-deep-ptc-mode/cards';
 export const STATE_VERSION = 2;
@@ -23,6 +23,10 @@ export const MAX_VERSIONS = 2000;
 
 export function blankCards() {
   return { v: STATE_VERSION, seq: 0, turn: 0, versions: [] };
+}
+
+export function hasPresentedConclusion(state, path, turn = state.turn) {
+  return turn === state.turn && Array.isArray(state.presentedHtml) && state.presentedHtml.includes(path);
 }
 
 /** A card or question body, re-read with the input rules (so stored and new bodies agree). */
@@ -64,6 +68,7 @@ function show(state, record) {
   const { card, issues } = readBody(record.body);
   if (issues !== undefined) return state;
   const turn = Number.isSafeInteger(record.turn) && record.turn >= 0 ? record.turn : state.turn;
+  if (card.conclusionPath !== undefined && !hasPresentedConclusion(state, card.conclusionPath, turn)) delete card.conclusionPath;
   const version = { id: record.id, rev: record.rev, turn, ...card, phase: OPEN };
   return { ...state, seq: record.rev, versions: trim([...state.versions, version]) };
 }
@@ -85,6 +90,7 @@ function legacy(state, snapshot) {
     if (!objects(row) || !validId(row.id)) continue;
     const { card, issues } = readCardInput(row);
     if (issues !== undefined) continue;
+    delete card.conclusionPath;
     listed.add(row.id);
     const phase = PHASES.includes(row.phase) ? row.phase : OPEN;
     const known = versions.findLast(version => version.id === row.id && version.legacyRevision === (row.revision ?? 0));
@@ -104,7 +110,11 @@ function legacy(state, snapshot) {
 export function foldCardsState(state, event) {
   if (event.type === 'turn/start') {
     const turn = event.data?.turn;
-    return Number.isSafeInteger(turn) && turn > state.turn ? { ...state, turn } : state;
+    return Number.isSafeInteger(turn) && turn > state.turn ? { ...state, turn, presentedHtml: [] } : state;
+  }
+  if (event.type === 'deliverables/presented' && state.turn > 0 && event.data?.turn === state.turn && Array.isArray(event.data.files)) {
+    const paths = event.data.files.map(file => file?.path).filter(isConclusionPath);
+    if (paths.length > 0) return { ...state, presentedHtml: [...new Set([...paths, ...(Array.isArray(state.presentedHtml) ? state.presentedHtml : [])])].slice(0, 64) };
   }
   // The chat draws a turn's tail only once the turn ends, so the client docks the cards of a running
   // turn above the composer until then.

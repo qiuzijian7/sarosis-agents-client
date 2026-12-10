@@ -49,4 +49,4 @@ export declare function bytesToBase64(bytes: Uint8Array): string;
  * @param fetchResource - Same-origin resource fetcher (injected; may fail).
  * @returns The rewritten, UTF-8, self-contained HTML.
  */
-export declare function inlineHtmlDocument(html: string, documentUrl: string, fetchResource: FetchInlineResource): Promise<string>;
+export declare function inlineHtmlDocument(html: string, documentUrl: string, fetchResource: FetchInlineResource, references?: import("./html-preview-references.ts").HtmlPreviewReferences): Promise<string>;

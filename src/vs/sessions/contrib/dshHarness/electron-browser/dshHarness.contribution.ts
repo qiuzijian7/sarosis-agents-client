@@ -1757,19 +1757,22 @@ class DshPageCommandContribution extends Disposable implements IWorkbenchContrib
 				return;
 			}
 			case 'splitChatPane': {
-				// 「新窗格」（桥 `22 → 23`，2026-10-29；触发点 = 会话动作组里那枚「新窗格」按钮）。
-				//   语义 = **在当前这扇桌面窗口里分屏出一栏**（左=原会话，右=新会话的纯聊天框），
-				//   **不是**弹一扇独立窗口（用户原话："希望是在当前窗口下，分屏出一个聊天框"）✓。
-				//   定位靠 `viewId`（发起请求的那个视图）⇒ 宿主据此知道是哪扇窗口 ✓。
-				this._logService.info(`[dshHarness] page splitChatPane（视图 ${viewId}）⇒ 当前桌面窗口内分屏一栏`);
+				// 「新增一个聊天窗口」（桥 `22 → 23`，2026-10-29；触发点 = 常驻页头里那枚图标按钮）。
+				//   · 桌面窗口内的视图：沿用 `_ensureSplitPane` 在**当前窗口**分屏出一栏（左=原会话，右=新会话）；
+				//   · IDE 主窗口内嵌的聊天页：它不在 `_desktopWindows` 登记表里 ⇒ 旧实现 `_findEntry` 直接返回 false，
+				//     页面只看到"点了没反应"✗。这类视图改用 `openDesktopWindow` 的同一宿主入口另开一扇桌面窗口
+				//     （与按钮文案「新增一个聊天窗口」一致），不改变桌面窗口里既有的分屏行为 ✓。
+				this._logService.info(`[dshHarness] page splitChatPane（视图 ${viewId}）⇒ 新增聊天窗口`);
 				try {
-					const ok = await splitDshChatPane(viewId);
+					const ok = viewId.startsWith('dsh-desk-')
+						? await splitDshChatPane(viewId)
+						: await openDshFullWindow({ newWindow: true });
 					if (!ok) {
-						this._notifications.warn(localize('dshHarness.page.splitChatPaneFailed', "没能分屏出一栏新聊天（这台窗口不在 dsh 桌面窗口形态，或新会话没起来）"));
+						this._notifications.warn(localize('dshHarness.page.splitChatPaneFailed', "没能新增一个聊天窗口（这台窗口不在 dsh 桌面窗口形态，或新会话没起来）"));
 					}
 				} catch (err) {
 					this._logService.warn('[dshHarness] page splitChatPane failed', err);
-					this._notifications.warn(localize('dshHarness.page.splitChatPaneFailed', "没能分屏出一栏新聊天：{0}", String((err as Error)?.message ?? err)));
+					this._notifications.warn(localize('dshHarness.page.splitChatPaneFailed', "没能新增一个聊天窗口：{0}", String((err as Error)?.message ?? err)));
 				}
 				return;
 			}
