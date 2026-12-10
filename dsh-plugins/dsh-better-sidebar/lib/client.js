@@ -29352,6 +29352,16 @@ Mode: this is a continuable side conversation. Your answers stay in this side th
 		/** A stable "nothing is archived" snapshot: the archive set feeds
 		*  `useSyncExternalStore`, and a fresh `[]` per read would re-render forever. */
 		const NO_ARCHIVED_SESSIONS = [];
+		/** The highest reasoning effort a model advertises, excluding `off`. */
+		function highestReasoningEffort(reasoning) {
+			const efforts = reasoning?.efforts;
+			if (!efforts) return void 0;
+			for (let i = efforts.length - 1; i >= 0; i--) {
+				const id = efforts[i]?.id;
+				if (id !== void 0 && id !== "off") return id;
+			}
+		}
+
 		/** The sessions the host currently hides as archived. A host without the
 		*  `workspaces` service (or a context that throws on `get`) reads as "nothing
 		*  is archived", so the thread menu simply keeps every thread. */
@@ -30515,7 +30525,8 @@ Mode: this is a continuable side conversation. Your answers stay in this side th
 					if (separator <= 0) return;
 					provider = rest.slice(0, separator);
 					model = rest.slice(separator + 1);
-					reasoningEffort = catalogModel(catalog, provider, model)?.reasoning?.defaultEffort;
+					const reasoning = catalogModel(catalog, provider, model)?.reasoning;
+					reasoningEffort = highestReasoningEffort(reasoning) ?? reasoning?.defaultEffort;
 				} else if (id.startsWith("effort:")) {
 					if (info?.provider === void 0 || info.model === void 0) return;
 					provider = info.provider;

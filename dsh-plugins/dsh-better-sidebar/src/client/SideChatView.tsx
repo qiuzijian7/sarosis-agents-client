@@ -316,6 +316,17 @@ function catalogModel(
 }
 
 /** Row-render labels (locale-dependent, memoized once per mount). */
+/** The highest reasoning effort a model advertises, excluding `off`. */
+function highestReasoningEffort(reasoning: SidechatModelInfo['reasoning']): string | undefined {
+  const efforts = reasoning?.efforts;
+  if (!efforts) return undefined;
+  for (let i = efforts.length - 1; i >= 0; i--) {
+    const id = efforts[i]?.id;
+    if (id !== undefined && id !== 'off') return id;
+  }
+  return undefined;
+}
+
 interface RowLabels {
   copyLabel: string
   copiedLabel: string
@@ -1759,7 +1770,11 @@ export function SideChatView(props: {
       if (separator <= 0) return
       provider = rest.slice(0, separator)
       model = rest.slice(separator + 1)
-      reasoningEffort = catalogModel(catalog, provider, model)?.reasoning?.defaultEffort
+      // Switching a model must default to the highest reasoning effort the
+      // provider advertises, not the catalog's `off` default (pi-ai reports
+      // `off` as the implied default when no route-level effort is configured).
+      const reasoning = catalogModel(catalog, provider, model)?.reasoning
+      reasoningEffort = highestReasoningEffort(reasoning) ?? reasoning?.defaultEffort
     } else if (id.startsWith('effort:')) {
       if (info?.provider === undefined || info.model === undefined) return
       provider = info.provider
