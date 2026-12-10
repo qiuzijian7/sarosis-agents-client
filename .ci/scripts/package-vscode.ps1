@@ -20,6 +20,26 @@ if (-not (Test-Path $tsc)) { Write-Error "local tsc not found at $tsc"; exit 1 }
 # 无法找到 dsh"）。必须在 gulp **之前**跑：gulp 的 dshRuntime 资源流是 allowEmpty（有意允许 dev 跳过），
 # 而 <appPath>/dsh-runtime 是"首启零下载"的唯一来源 ⇒ 不预装就是静默出一个坏包 ✗✗。
 # 幂等（已有同版 bin.js 时跳过安装）；strip-before-pack 阶段还有一道硬门兜底。
+# ★ 2026-12-11（Build #401/#403）：飞书入站 SDK 的 vendored 产物必须在 prepack **之前**生成。
+#   `dsh-plugins/vssaros-agents/lib/adapters/vendor/` 在 .gitignore 里，干净检出没有它；
+#   strip-before-pack.mjs 会在打包后期现跑 scripts/vendor-lark-sdk.mjs 补出 22 个入口 JS。
+#   但 prepack 的 profile-seed 归档更早，那 22 个文件不在 seed 副本里 ⇒
+#   generate-exe.ps1 的 --check-seed 指纹比对报 "missing in seed" 并禁止出包。
+#   ⇒ 提前生成；strip-before-pack 的 sentinel 命中后便不再重跑。
+$larkVendorSentinel = 'dsh-plugins/vssaros-agents/lib/adapters/vendor/deps/ws/index.js'
+if (-not (Test-Path -LiteralPath $larkVendorSentinel)) {
+    Write-Host "Vendoring Feishu SDK before prepack (seed entry fingerprint must include it)"
+    Push-Location 'dsh-plugins/vssaros-agents'
+    try {
+        node scripts/vendor-lark-sdk.mjs
+        if ($LASTEXITCODE -ne 0) { Write-Error "vendor-lark-sdk failed with exit $LASTEXITCODE"; exit 1 }
+    } finally { Pop-Location }
+    if (-not (Test-Path -LiteralPath $larkVendorSentinel)) {
+        Write-Error "Feishu SDK vendor sentinel missing after generation: $larkVendorSentinel"
+        exit 1
+    }
+}
+
 Write-Host "Prepacking bundled dsh runtime"
 node build/prepack-dsh-runtime.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "prepack-dsh-runtime failed"; exit 1 }
