@@ -238,8 +238,7 @@ window.__ModuleLoader__.load({
 				const onMessage = event => {
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
-					if (event.source !== frameRef.current?.contentWindow) { return; }
-					const payload = data.payload || {};
+						const payload = data.payload || {};
 					if (data.type === 'ping') {
 					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
 				} else if (data.type === 'ready') {
