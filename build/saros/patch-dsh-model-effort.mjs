@@ -30,8 +30,18 @@ const changes = [
 	],
 ];
 
+/** prepack patches the bundled runtime in place; an already patched source must still carry the reviewed replacements. */
+function assertReviewedPatchedSource(source) {
+	if (!changes.every(([, after]) => source.includes(after))) {
+		throw new Error('DSH model effort patch anchor changed in an already patched runtime');
+	}
+}
+
 export function patchDshModelEffortSource(source) {
-	if (ANCHORS.every(anchor => source.includes(anchor))) { return source; }
+	if (ANCHORS.every(anchor => source.includes(anchor))) {
+		assertReviewedPatchedSource(source);
+		return source;
+	}
 	if (ANCHORS.some(anchor => source.includes(anchor))) {
 		throw new Error('DSH model effort patch is partially applied');
 	}
@@ -45,6 +55,17 @@ export function patchDshModelEffortSource(source) {
 		patched = patched.replace(before, () => after);
 	}
 	return patched;
+}
+
+/** Test helper: derive a pristine upstream source even when prepack already patched the bundled runtime. */
+export function revertDshModelEffortSource(source) {
+	if (!ANCHORS.every(anchor => source.includes(anchor))) { return source; }
+	assertReviewedPatchedSource(source);
+	let unpatched = source.replace(HELPER, '');
+	for (const [before, after] of changes) {
+		unpatched = unpatched.replace(after, () => before);
+	}
+	return unpatched;
 }
 
 export function patchDshModelEffort(runtimeDir) {

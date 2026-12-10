@@ -5,20 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
-import { patchDshModelEffort, patchDshModelEffortSource } from './patch-dsh-model-effort.mjs';
+import { patchDshModelEffort, patchDshModelEffortSource, revertDshModelEffortSource } from './patch-dsh-model-effort.mjs';
 
 const runtime = new URL('../../dsh-runtime/0.2.3-alpha.4/', import.meta.url);
 const packageDir = 'node_modules/@deepseek-ai/dsh-client-ui-model-selection';
-const original = readFileSync(new URL(`${packageDir}/lib/client.js`, runtime), 'utf8');
+// CI's prepack patches this file in place before the gate runs; derive a pristine
+// source so the assertions below do not depend on the build machine's state.
+const bundled = readFileSync(new URL(`${packageDir}/lib/client.js`, runtime), 'utf8');
+const original = revertDshModelEffortSource(bundled);
 const manifest = JSON.parse(readFileSync(new URL(`${packageDir}/package.json`, runtime), 'utf8'));
 
-function fixture(t, name = manifest.name, version = manifest.version) {
+function fixture(t, name = manifest.name, version = manifest.version, source = original) {
 	const root = mkdtempSync(join(tmpdir(), 'vssaros-model-effort-'));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const dir = join(root, packageDir);
 	mkdirSync(join(dir, 'lib'), { recursive: true });
 	writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version }));
-	writeFileSync(join(dir, 'lib/client.js'), original);
+	writeFileSync(join(dir, 'lib/client.js'), source);
 	return { root, source: () => readFileSync(join(dir, 'lib/client.js'), 'utf8') };
 }
 
@@ -39,6 +42,7 @@ function loadClient(source) {
 }
 
 test('the patch is idempotent and refuses an unreviewed package', t => {
+	assert.ok(!original.includes('highestReasoningEffort'), 'fixture must be pristine regardless of prepack state');
 	const patched = patchDshModelEffortSource(original);
 	assert.equal(patchDshModelEffortSource(patched), patched);
 	assert.throws(() => patchDshModelEffortSource(original.replace('async select(selection){this.assertAvailable();', 'async select(other){this.assertAvailable();')), /anchor changed/);
@@ -48,6 +52,19 @@ test('the patch is idempotent and refuses an unreviewed package', t => {
 	assert.equal(f.source(), patched);
 	const bad = fixture(t, manifest.name, '9.9.9');
 	assert.throws(() => patchDshModelEffort(bad.root), /requires @deepseek-ai/);
+});
+
+test('a prepack-patched runtime stays green, reverts exactly and rejects drift', t => {
+	const patched = patchDshModelEffortSource(original);
+	assert.equal(revertDshModelEffortSource(patched), original, 'reverting a patched runtime must restore the pristine source');
+	assert.equal(revertDshModelEffortSource(original), original, 'reverting an unpatched runtime must be a no-op');
+	assert.equal(patchDshModelEffortSource(patched), patched);
+	const drifted = patched.replace('async select(selection){this.assertAvailable();', 'async select(other){this.assertAvailable();');
+	assert.throws(() => patchDshModelEffortSource(drifted), /anchor changed/);
+	assert.throws(() => revertDshModelEffortSource(drifted), /anchor changed/);
+	const f = fixture(t, manifest.name, manifest.version, patched);
+	assert.equal(patchDshModelEffort(f.root), 0, 'an already patched runtime needs no rewrite');
+	assert.equal(f.source(), patched);
 });
 
 test('a patched client switches to the highest advertised reasoning effort', t => {
