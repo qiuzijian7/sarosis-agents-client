@@ -158,6 +158,14 @@ test('独立样式：页头与会话行局部类名不碰撞', () => {
 	assert.ok([...rowClasses].every(name => name.length > 1), '会话行不能生成可污染其他插件的单字母类名');
 });
 
+test('执行中会话行的转圈动画：稳定钩子 + reduced-motion 例外', () => {
+	const css = document.querySelector('[data-vssaros-official-session-row]').textContent;
+	const spin = css.match(/@keyframes ([\w-]*vssaros-session-row-spin)/)?.[1];
+	assert.ok(spin, '会话行必须自带旋转关键帧，不依赖 UI primitives 的 hash 类名');
+	assert.ok(css.includes('[data-state=ongoing]>:nth-child(2){animation:' + spin), 'ongoing loader 的 rotor 必须挂上旋转动画');
+	assert.ok(css.includes('@media(prefers-reduced-motion:reduce){.vssaros-ws-row [data-state=ongoing]>:nth-child(2){animation:' + spin + ' 1.5s linear infinite!important}'), '状态指示在 reduced-motion 下仍须旋转');
+});
+
 test('工作区视图纯逻辑：迁移、归档、树形、多根与搜索', () => {
 	const logic = workspaces.__test;
 	assert.deepEqual(logic.normalizeWorkspaceView('{bad', { 'rec:old': ['a'] }), { groupBy: 'workspace', orderBy: 'manual', archivedFilter: 'default' });

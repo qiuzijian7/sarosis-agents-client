@@ -21,6 +21,26 @@
 	background: var(--dsw-alias-state-business-primary);
 }
 
+/* 官方 StateDot 的 ongoing loader 靠 UI primitives 注入的 hash 类名旋转；侧栏会话行
+ * 是独立 bundle，样式缺失/挂起时它就退化成一颗静态圆环。官方结构是
+ * spinner > spinnerTrack + spinnerRotor > 两半 clip > arc：要转的是第 2 个子元素
+ * （rotor，first-child 是静态底环）。用稳定的 data-state 钩子补一层旋转：它是
+ * 「正在执行」的状态指示，reduced-motion 下也必须保留（同仓
+ * chat-footer-processing-spinner 的既有口径）。只覆盖官方叶子节点，不改形状/颜色。 */
+:global(.vssaros-ws-row) [data-state='ongoing'] > :nth-child(2) {
+	animation: vssaros-session-row-spin 1.5s linear infinite;
+}
+
+@keyframes vssaros-session-row-spin {
+	to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:global(.vssaros-ws-row) [data-state='ongoing'] > :nth-child(2) {
+		animation: vssaros-session-row-spin 1.5s linear infinite !important;
+	}
+}
+
 :global(.vssaros-ws-rename-row) {
 	display: flex;
 	align-items: center;

@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-10：会话行执行中转圈动画独立兜底，旋转官方 loader 的 rotor（client.sessionRow.js / sessionRow.module.css）。
 // CHUNK_BUILD_STAMP 2026-12-10：会话菜单定向打开对应的 VsSaros IDE 工作区。
 // CHUNK_BUILD_STAMP 2026-12-08：同一会话的 Forge 重连和工作树待探测不移除输入框标签。
 // CHUNK_BUILD_STAMP 2026-12-08：聊天模型菜单不再注入创作三行。

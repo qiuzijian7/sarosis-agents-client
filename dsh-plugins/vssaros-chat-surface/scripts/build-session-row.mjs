@@ -31,7 +31,7 @@ const result = await build({
 	minifyIdentifiers: false,
 	legalComments: 'inline',
 	external: ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/*', '@deepseek-ai/dsh-client-ui-primitives'],
-	nodePaths: [resolve(plugin, 'node_modules'), modules],
+	nodePaths: [resolve(plugin, 'node_modules'), modules, resolve(repo, 'dsh-runtime', bundled, 'profile-seed/profiles/vssaros/node_modules')],
 	alias: { '@vssaros/official-session-row': resolve(upstream, 'src/client/rows/Rows.tsx') },
 	define: { __DSH_SESSION_ROW_VERSION__: JSON.stringify(bundled), 'process.env.NODE_ENV': '"production"' },
 	plugins: [{
