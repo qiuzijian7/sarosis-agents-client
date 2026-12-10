@@ -26,3 +26,12 @@
 - 右栏源码编辑把 `Start` 改为 `Start Layout`，保存按钮点亮后点击保存，状态栏显示「已保存到 UI/screens/folio-dev-acceptance.rml」，磁盘文件已核对含 `Start Layout`。
 - 重新启动后的 Dev 中，唯一 UnrealEditor 进程仍是 19:13 外部任务启动的实例；Folio API、右栏、WASM 渲染、编辑保存全过程没有启动新的 UE 进程。
 - 五项 `node --check` 与九项定向 `node --test` 在最终代码上重跑通过；截图与进程证据均已留档。
+
+## Folio Studio 编辑器复刻（2026-12-10 22:00）
+
+- 目标真源为 `G:/CustomWorkspaces/AIProjects/Folio/Tools/studio`（Folio Studio 2.1.0）的 `App.tsx`、`dock.ts`、`styles.css` 与 `panels/*`；读取确认其顶部栏、Dockview 面板布局、深色主题、文件页签和底部提示栏。
+- 右栏客户端已复刻主要布局：TopBar（Folio Studio / 项目 / Saved / Edit-Play / 状态 / v2.1.0）、左侧 Files/Library、中央 Canvas/Docs、下方 Code/Problems/Activity/Screen Reader/Terminal、右侧 Outline/Properties/Data、底部 Hint/Messages；沿用目标编辑器的配色、28px 页签和分组尺寸。
+- 保留真实 AIDemo Folio WASM 渲染器、RML 源码编辑、保存、mtime 冲突保护和布局消息桥；Outline 会显示渲染树，Properties 显示选中元素属性，Problems 显示诊断。
+- 右栏可能被同时挂到多个槽位，新增全局单例包装：只渲染一份主编辑器与一个 iframe，重复槽位显示占位。
+- Dev 真机核对：chunk rev `33d097db6c6d`；1 个 designer、1 个 iframe、12 个页签、源码 724 字符、Outline 4 行；WASM canvas 1280×720 且 `createFolioEngine` 为函数；源码 `Start Layout → Start Studio` 后保存按钮点亮并成功写回。截图见 `docs/folio-studio-replica.png`。
+- 9 项定向回归与 `node --check` 通过；本轮未跑 `compile-check-ts-native`/`valid-layers-check`（仅改 CommonJS 客户端 chunk，隔离工作树工具链仍缺依赖）。
