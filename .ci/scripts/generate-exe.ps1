@@ -12,7 +12,14 @@ foreach ($installer in @('.build/win32-x64/user-setup/VsSarosUserSetup.exe')) {
 
 Write-Host "=== EXE preflight: seed / staging / model ==="
 node build/saros/pack-optimization.mjs --check-seed
-if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] Bundled seed preflight failed; EXE generation aborted" -ForegroundColor Red; exit 1 }
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "[ERROR] Bundled seed preflight failed; EXE generation aborted" -ForegroundColor Red
+  Write-Host "[HINT] Rebuild the seed after all plugin generating/refresh steps, then retry:" -ForegroundColor Yellow
+  Write-Host "[HINT]   node build/prepack-dsh-runtime.mjs --incremental-seed" -ForegroundColor Yellow
+  Write-Host "[HINT] If plugins were generated after the seed archive, run a full seed rebuild:" -ForegroundColor Yellow
+  Write-Host "[HINT]   node build/prepack-dsh-runtime.mjs --force" -ForegroundColor Yellow
+  exit 1
+}
 node build/saros/pack-optimization.mjs --check-staging $vsOutRoot
 if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] Staging build identity preflight failed; EXE generation aborted" -ForegroundColor Red; exit 1 }
 node build/saros/pack-optimization.mjs --check-model $vsOutRoot

@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
 import policy from './pack-policy.cjs';
 import * as tar from 'tar';
-import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, isRepoSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, relativizeSeedPaths } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, isRepoSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, pluginEntrySnapshot, relativizeSeedPaths, seedEntryDiff } from './seed-package.mjs';
 import { compressionSettings, compareInstallerReports } from './pack-comparison.mjs';
 import { scanFiles, auditStaging, cleanStaging, recordInstallers, verifyInstallers, recordStaging, verifyStaging, invalidateStaging, stageWhisperModel, checkStagedWhisperModel, checkBundledSeed } from './pack-optimization.mjs';
 
@@ -712,6 +712,30 @@ test('seed cache invalidates on entry JS changes even when plugin version is unc
 		'new seed marker must persist the fingerprints used by the cache check');
 });
 
+test('seed entry diff names every kind of drift using the fingerprint snapshot scope', t => {
+	const f = fixture(t);
+	const pkg = { name: '@vssaros/demo', version: '1.0.0', main: 'lib/index.js' };
+	f.write('source/package.json', JSON.stringify(pkg));
+	f.write('source/lib/index.js', 'export { value } from "./value.js";\n');
+	f.write('source/lib/value.js', 'export const value = 1;\n');
+	f.write('installed/package.json', JSON.stringify(pkg));
+	f.write('installed/lib/index.js', 'export { value } from "./value.js";\r\n');
+	f.write('installed/lib/value.js', '\uFEFFexport const value = 1;\r\n');
+	assert.equal(pluginEntryFingerprint(path.join(f.root, 'source')), pluginEntryFingerprint(path.join(f.root, 'installed')),
+		'BOM / CRLF normalization must stay identical for both snapshot consumers');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), []);
+	assert.equal([...pluginEntrySnapshot(path.join(f.root, 'source')).keys()].length > 0, true);
+
+	f.write('source/lib/extra.js', 'export const extra = 1;');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (missing in seed)']);
+	f.write('installed/lib/extra.js', 'export const extra = 2;');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (content)']);
+	fs.unlinkSync(path.join(f.root, 'source/lib/extra.js'));
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (only in seed)']);
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'missing'), path.join(f.root, 'installed')), ['<repository entry unreadable>']);
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'missing')), ['<seed entry unreadable>']);
+});
+
 test('seed preflight rejects partial/mismatched seeds and checks every registered plugin', t => {
 	const f = fixture(t);
 	const bundled = '0.2.2-rc.2';
@@ -767,6 +791,9 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	const staleEntry = f.write(`${prefix}/profiles/vssaros/node_modules/${staleName}/lib/index.js`, 'export const value = 1;');
 	fs.writeFileSync(markerFile, JSON.stringify({ ...marker, plugins: { ...plugins, [staleName]: stalePkg.version } }));
 	assert.throws(() => checkBundledSeed(f.repo), /entry content.*dsh-deep-ptc-mode/i);
+	assert.throws(() => checkBundledSeed(f.repo), /lib\/index\.js \(content\)/,
+		'seed preflight must name the differing entry file, not just the plugin');
+	assert.deepEqual(seedEntryDiff(path.dirname(staleSource), path.dirname(staleInstalled)), ['lib/index.js (content)']);
 	fs.writeFileSync(staleEntry, 'export const value = 2;');
 	assert.deepEqual(checkBundledSeed(f.repo), { bundled, plugins: 4 });
 	for (const file of [staleSource, staleSourceEntry, staleInstalled, staleEntry]) { fs.unlinkSync(file); }
