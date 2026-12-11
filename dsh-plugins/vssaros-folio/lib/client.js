@@ -381,10 +381,11 @@ window.__ModuleLoader__.load({
 			const fields = ['left', 'top', 'width', 'height'];
 			const readonly = ['display', 'position', 'font-size', 'color'];
 			const commit = (key, value) => {
+				const root = document.querySelector('[data-vssaros-folio=designer]'); if (root) { root.setAttribute('data-folio-commit', key + ':' + value); }
 				const current = stateRef.current;
 				if (!current.selection?.id || !current.tree) { return; }
 				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
+				if (!result.changed) { const reason = '布局属性未写入草稿：' + (result.reason || '未映射'); setHint(reason); update({ message: reason }); const root = document.querySelector('[data-vssaros-folio=designer]'); if (root) { root.setAttribute('data-folio-last-error', reason); } return; }
 				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
 				post('draft', { text: result.text });
 			};
@@ -397,7 +398,7 @@ window.__ModuleLoader__.load({
 						h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono },
 						disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key,
 						onKeyDown: event => { if (event.key === 'Enter') { event.target.blur(); event.preventDefault(); } },
-						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })), h('button', { key: key + ':apply', style: { ...S.button, height: '20px', padding: '0 6px' }, 'data-vssaros-folio-property-apply': key, onClick: event => { const row = event.target.parentNode; const field = row && row.querySelector('[data-vssaros-folio-property]'); if (field && field.value) { commit(key, field.value); } } }, '✓'));
+						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })), h('button', { key: key + ':apply', style: { ...S.button, height: '20px', padding: '0 6px' }, 'data-vssaros-folio-property-apply': key, onClick: () => { const field = document.querySelector('[data-vssaros-folio-property=' + key + ']'); if (field && field.value) { commit(key, field.value); } } }, '✓'));
 				}
 				for (const key of readonly) { rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('span', { style: S.propertyValue }, String(computed[key] || '-')))); }
 				rows.push(h('div', { key: 'rect', style: S.propertyRow }, h('span', { style: S.propertyName }, 'rect'), h('span', { style: S.propertyValue }, rect.length ? rect.map(value => Math.round(value)).join(', ') : '-')));
