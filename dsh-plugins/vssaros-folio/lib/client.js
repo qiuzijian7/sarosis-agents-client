@@ -345,6 +345,10 @@ window.__ModuleLoader__.load({
 		const [messagesOpen, setMessagesOpen] = React.useState(false);
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
+		React.useEffect(() => {
+			post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: state.size.width + 20, height: state.size.height + 20 } });
+		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
+
 		const basename = value => String(value || '').split(/[\\/]/).pop();
 		const tabBar = (key, names) => h('div', { style: S.tabs, 'data-vssaros-folio-tabs': key }, names.map(name => h('button', { key: name, style: S.tab(ui[key] === name), title: 'Show ' + name + ' panel', onClick: () => setUi(current => ({ ...current, [key]: name })), 'data-vssaros-folio-tab': name }, name)));
 		const title = text => h('div', { style: S.panelTitle }, text);

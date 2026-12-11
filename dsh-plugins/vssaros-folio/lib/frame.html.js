@@ -37,6 +37,7 @@ if(type==='boot'){const script=document.createElement('script');script.textConte
 else if(type==='open'){openDocument(payload.path,payload.text,payload.size);}
 else if(type==='draft'){applyDraft(payload.text);}
 else if(type==='zoom'){scale=Math.max(.25,Math.min(2,Number(payload.scale)||1));surface.style.transform='scale('+scale+')';drawSelection();}
+else if(type==='fullscreen'){const box=payload.rect||{width:innerWidth,height:innerHeight};scale=Math.max(.25,Math.min(2,Math.min((box.width-40)/width,(box.height-40)/height)));surface.style.transform='scale('+scale+')';drawSelection();}
 else if(type==='mode'){mode=payload.mode==='play'?'play':'edit';if(mode==='play'){drag=null;selection=null;drawSelection();send('selection',{id:null,rect:null,inspection:null});}else{if(engine&&engine.canvas)engine.canvas.focus();}}
 else if(type==='select'){selection=payload.id||null;drawSelection();let inspection=null;if(selection){inspection=JSON.parse(engine.inspect(selection,JSON.stringify(['position','left','top','width','height','margin','padding'])));}send('selection',{id:selection,rect:rectOf(selection),inspection,tree});}
 else if(type==='dispose'){frameStarted=false;if(engine)engine.close();}
