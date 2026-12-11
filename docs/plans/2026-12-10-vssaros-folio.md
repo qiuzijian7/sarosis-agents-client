@@ -51,3 +51,10 @@
 - 重启 Dev 后 chunk rev `ce15851520be`，启动清单含 Folio entry；右栏 12 个页签、1 个 iframe、AIDemo `/x/folio/api/project` 正常。
 - 真机交互：WASM canvas 1280×720 且 `createFolioEngine` 可用；源码 `Start Studio → Packed Test` 后保存按钮点亮并写回磁盘（文件已核对含 `Packed Test`）；Play 切换生效；全屏进入/退出后 iframe 始终 1 个；测试期间无 UnrealEditor 进程。
 - 截图 `docs/folio-pack-install-test.png`。
+
+## 全屏留白修复（2026-12-11）
+
+- 用户截图反馈全屏时右侧/下方有空白。实测根因：iframe 固定 1300×740、WASM canvas 固定 1280×720，覆盖层为 2560×1358；`client.js` 内联的 frame 模块早先被截断，与 `frame.html.js` 不同步，`viewport`/`fullscreen` 消息未生效。
+- 修复：iframe 全屏时用 `100vw × calc(100vh - 38px)` 铺满；父页在 ping/ready/open 后发送 `viewport`（含实际 iframe 高度）；iframe 用 `engine.resize(w,h)` 让 WASM 直接以视口尺寸渲染，取消 CSS 缩放；全屏层、包裹层、iframe body、canvas 背景统一 `#161616`；重新完整内联最新 frame 模块到 client.js；修复 `S.frame` 引用 `ui` 的 TDZ 崩溃与 ping 时重发 boot。
+- Dev 真机最终实测：canvas 2560×1320，surface 无 transform/偏移，body 背景 rgb(22,22,22)，`createFolioEngine` 正常；截图 `docs/folio-canvas-fullscreen.png` 中全屏画布铺满视口，无右侧/下方异色留白。
+- 9 项定向回归与 node --check 通过；pre-commit 钩子照例自动更新版本号。
