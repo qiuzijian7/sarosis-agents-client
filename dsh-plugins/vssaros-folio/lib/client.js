@@ -384,7 +384,7 @@ window.__ModuleLoader__.load({
 				const current = stateRef.current;
 				if (!current.selection?.id || !current.tree) { return; }
 				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
+				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); update({ message: '布局属性未写入草稿：' + (result.reason || '未映射') }); return; }
 				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
 				post('draft', { text: result.text });
 			};
@@ -396,7 +396,7 @@ window.__ModuleLoader__.load({
 					rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key),
 						h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono },
 						disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key,
-						onKeyDown: event => { if (event.key === 'Enter') { commit(key, event.target.value); event.preventDefault(); } },
+						onKeyDown: event => { if (event.key === 'Enter') { event.target.blur(); event.preventDefault(); } },
 						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })));
 				}
 				for (const key of readonly) { rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('span', { style: S.propertyValue }, String(computed[key] || '-')))); }
