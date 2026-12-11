@@ -252,8 +252,9 @@ window.__ModuleLoader__.load({
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
+					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight }); return; }
 					if (data.type === 'ping') {
-					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: stateRef.current.size.width + 20, height: stateRef.current.size.height + 20 } }); }
+					post('viewport', { width: window.innerWidth, height: window.innerHeight });
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
@@ -329,7 +330,7 @@ window.__ModuleLoader__.load({
 			treeId: { color: '#b8a8c8' },
 			treeText: { color: C.dim, marginLeft: '6px' },
 			canvas: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas, position: 'relative' },
-			frame: { border: 0, width: state.size.width + 20, height: state.size.height + 20, display: 'block' },
+			frame: { border: 0, width: ui.canvasFullscreen ? '100vw' : state.size.width + 20, height: ui.canvasFullscreen ? 'calc(100vh - 38px)' : state.size.height + 20, display: 'block', background: C.canvas },
 			code: { width: '100%', height: '100%', minHeight: 0, resize: 'none', padding: '8px', background: C.panel, color: C.text, border: 0, fontFamily: C.mono, fontSize: '12px', lineHeight: 1.45, outline: 'none', userSelect: 'text' },
 			propertyRow: { display: 'flex', alignItems: 'center', height: '24px', gap: '6px', borderBottom: '1px solid ' + C.line },
 			propertyName: { width: '96px', color: C.dim, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -346,7 +347,7 @@ window.__ModuleLoader__.load({
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
-			const timer = window.setTimeout(() => post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: state.size.width + 20, height: state.size.height + 20 } }), ui.canvasFullscreen ? 600 : 0);
+			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight }), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
 

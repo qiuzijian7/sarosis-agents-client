@@ -33,11 +33,12 @@ function sendLayout(dx,dy,mode){const rect=rectOf(selection);if(!rect)return;con
 window.addEventListener('message',async event=>{
 const data=event.data;if(!data||data.source!=='vssaros-folio-host'||data.nonce!==nonce)return;
 const {type,payload}=data;try{
-if(type==='boot'){const script=document.createElement('script');script.textContent=payload.script;document.head.appendChild(script);const canvas=document.createElement('canvas');canvas.id='canvas';canvas.tabIndex=0;surface.appendChild(canvas);module=await createFolioEngine({canvas,locateFile:file=>file,wasmBinary:fromBase64(payload.wasm),print:()=>{},printErr:()=>{},preRun:[m=>{m.ENV.FOLIO_ROOT='/folio';}]});for(const asset of payload.assets||[])put(asset.wasm,asset.body,asset.text!==false);engine=new module.Engine();engine.setTransparent(true);send('ready',{version:module.version?module.version():''});}
-else if(type==='open'){openDocument(payload.path,payload.text,payload.size);}
+if(type==='viewport'){const w=typeof payload.width==='number'?payload.width:innerWidth,h=typeof payload.height==='number'?payload.height:innerHeight;scale=Math.max(.25,Math.min(4,Math.min((w-40)/width,(h-40)/height)));surface.style.transform='scale('+scale+')';surface.style.transformOrigin='top left';surface.style.left=Math.max(0,(w-width*scale)/2)+'px';surface.style.top=Math.max(0,(h-height*scale)/2)+'px';document.documentElement.style.background='#2a2a2a';document.body.style.background='#2a2a2a';drawSelection();}
+else if(type==='boot'){const script=document.createElement('script');script.textContent=payload.script;document.head.appendChild(script);const canvas=document.createElement('canvas');canvas.id='canvas';canvas.tabIndex=0;surface.appendChild(canvas);module=await createFolioEngine({canvas,locateFile:file=>file,wasmBinary:fromBase64(payload.wasm),print:()=>{},printErr:()=>{},preRun:[m=>{m.ENV.FOLIO_ROOT='/folio';}]});for(const asset of payload.assets||[])put(asset.wasm,asset.body,asset.text!==false);engine=new module.Engine();engine.setTransparent(true);send('ready',{version:module.version?module.version():''});}
+else if(type==='open'){openDocument(payload.path,payload.text,payload.size);send('viewport-request',{});}
 else if(type==='draft'){applyDraft(payload.text);}
 else if(type==='zoom'){scale=Math.max(.25,Math.min(2,Number(payload.scale)||1));surface.style.transform='scale('+scale+')';drawSelection();}
-else if(type==='fullscreen'){const box=payload.rect||{width:innerWidth,height:innerHeight};scale=Math.max(.25,Math.min(2,Math.min((box.width-40)/width,(box.height-40)/height)));surface.style.transform='scale('+scale+')';drawSelection();}
+else if(type==='fullscreen'){const box=payload.rect||{width:innerWidth,height:innerHeight};scale=Math.max(.25,Math.min(4,Math.min((box.width-40)/width,(box.height-40)/height)));surface.style.transform='scale('+scale+')';surface.style.transformOrigin='top left';surface.style.left=Math.max(0,(box.width-width*scale)/2)+'px';surface.style.top=Math.max(0,(box.height-height*scale)/2)+'px';document.documentElement.style.background='#2a2a2a';document.body.style.background='#2a2a2a';drawSelection();}
 else if(type==='mode'){mode=payload.mode==='play'?'play':'edit';if(mode==='play'){drag=null;selection=null;drawSelection();send('selection',{id:null,rect:null,inspection:null});}else{if(engine&&engine.canvas)engine.canvas.focus();}}
 else if(type==='select'){selection=payload.id||null;drawSelection();let inspection=null;if(selection){inspection=JSON.parse(engine.inspect(selection,JSON.stringify(['position','left','top','width','height','margin','padding'])));}send('selection',{id:selection,rect:rectOf(selection),inspection,tree});}
 else if(type==='dispose'){frameStarted=false;if(engine)engine.close();}
@@ -46,7 +47,7 @@ else if(type==='dispose'){frameStarted=false;if(engine)engine.close();}
 surface.addEventListener('pointerdown',event=>{if(mode!=='edit')return;const bounds=surface.getBoundingClientRect(),x=(event.clientX-bounds.left)/scale,y=(event.clientY-bounds.top)/scale;selectAt(x,y);const rect=rectOf(selection);if(!rect)return;const onHandle=Math.abs(x-rect[0]-rect[2])<10&&Math.abs(y-rect[1]-rect[3])<10;drag={x,y,mode:onHandle?'resize':'move'};surface.setPointerCapture(event.pointerId);});
 surface.addEventListener('pointermove',event=>{if(!drag||mode!=='edit')return;const bounds=surface.getBoundingClientRect(),dx=(event.clientX-bounds.left)/scale-drag.x,dy=(event.clientY-bounds.top)/scale-drag.y;if(Math.abs(dx)+Math.abs(dy)>2){sendLayout(dx,dy,drag.mode);drag.x+=dx;drag.y+=dy;}});
 surface.addEventListener('pointerup',()=>{drag=null;});
-frameStarted=true;send('ping',{});requestAnimationFrame(tick);
+frameStarted=true;send('ping',{});send('viewport-request',{});requestAnimationFrame(tick);
 })();
 </script></body></html>`;
 }
