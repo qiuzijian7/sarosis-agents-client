@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { b as Store, n as Core, p as Delivery } from '../vssaros-master/lib/doctor-Oan5BeeQ.js';
+import { managedBotToolRefusal } from '../vssaros-master/lib/bot-worker-policy.js';
+
+function setup(t, overrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'master-bot-'));
+  const store = new Store(join(root, 'test.db'));
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const created = []; const running = new Set(); const sent = [];
+  const port = {
+    async ensureSession() {},
+    status: id => running.has(id) ? 'running' : 'idle',
+    hasPendingTurn: () => false,
+    async listMasterBots() { return [{ botId: 'reviewer', name: 'Reviewer' }]; },
+    async authorizeMasterBot({ botId }) {
+      if (botId !== 'reviewer') throw new Error('Bot not authorized');
+      return { botId, agentPreset: 'shared-preset', writable: true };
+    },
+    async createMasterBotSession(input) {
+      created.push(input); return { sessionId: input.sessionId, botId: input.botId, agentPreset: 'shared-preset', writable: true };
+    },
+    ...overrides,
+  };
+  const clock = () => 1796868000000;
+  const delivery = new Delivery(store, { async deliver(message) {
+    sent.push(message); if (message.to !== 'master') running.add(message.to);
+    return 'delivered';
+  } }, clock);
+  const core = new Core(store, delivery, port, clock, { projectRoot: root, memberPrefix: 'test.' });
+  core.kick = () => {};
+  const dispatch = (task, args = {}) => core.dispatch({ task, title: task, kind: 'light', text: 'review', ...args }, 'master');
+  return { core, dispatch, store, delivery, created, running, sent };
+}
+
+test('configured Bot runs two tasks in distinct managed sessions, and reports are owner-bound', async t => {
+  const f = setup(t);
+  const list = f.core.masterTools().find(tool => tool.name === 'master_bots');
+  assert.ok(list, 'Master must expose the configured Bot catalog');
+  assert.deepEqual((await list.run({}, 'master')).bots, [{ botId: 'reviewer', name: 'Reviewer' }]);
+  const [a, b, retry] = await Promise.all([
+    f.dispatch('L1210-1', { botId: 'reviewer' }), f.dispatch('L1210-2', { botId: 'reviewer' }),
+    f.dispatch('L1210-1', { botId: 'reviewer' }),
+  ]);
+  assert.notEqual(a.to, b.to); assert.equal(retry.to, a.to); assert.equal(retry.status, 'duplicate');
+  assert.equal(f.created.length, 2);
+  assert.deepEqual(f.core.toolsFor(a.to).map(t => t.name), ['master_report']);
+  await f.delivery.pump();
+  assert.deepEqual([...f.running], [a.to, b.to]);
+  await assert.rejects(f.core.report({ task: 'L1210-1', state: '完成', action: 'done' }, b.to), /不是派给你/);
+  await f.core.report({ task: 'L1210-1', state: '完成', action: 'done' }, a.to);
+  assert.equal(f.store.getTask('L1210-1').state, '完成');
+  await f.delivery.pump();
+  assert.ok(f.sent.some(m => m.to === 'master' && m.text.includes('状态=完成')));
+});
+
+test('managed Bot cannot escape through alternate tools or write outside its current claim', t => {
+  const f = setup(t);
+  const cwd = f.core.opts.projectRoot;
+  const claim = join(cwd, 'out');
+  const check = (name, args, extra = {}) => managedBotToolRefusal({ name, args, cwd, writable: true, claims: [claim], ...extra });
+  assert.equal(check('master_report', {}), undefined);
+  for (const name of ['heavy_run', 'pwsh', 'run_code', 'subagent', 'workflow_run', 'agent_message', 'mcp__x__tool']) assert.ok(check(name, {}), name);
+  assert.ok(check('read', { file_path: '../outside.txt' }));
+  assert.ok(check('read', { file_path: '@other:secret.txt' }));
+  assert.ok(check('read', { file_path: 'file.txt:stream' }));
+  assert.ok(check('read', { file_path: 'C:relative.txt' }));
+  assert.ok(check('read', { file_path: 'ok.txt', sandbox_permissions: 'danger-full-access' }));
+  assert.ok(check('write', { file_path: 'unclaimed.txt' }));
+  assert.ok(check('write', { file_path: 'out/summary.md' }, { writable: false }));
+  assert.equal(check('write', { file_path: 'out/summary.md' }), undefined);
+});
+
+test('Bot dispatch is opt-in and never falls back on authorization or preparation failure', async t => {
+  const f = setup(t, { async createMasterBotSession() { throw new Error('identity persistence failed'); } });
+  const { id } = await f.core.spawn({ name: 'ordinary', title: 'ordinary' }, 'master');
+  await assert.rejects(f.dispatch('L1210-1', { botId: 'unlisted' }), /not authorized/);
+  await assert.rejects(f.dispatch('L1210-1', { botId: 'reviewer', to: id }), /Bot/);
+  await assert.rejects(f.dispatch('L1210-1', { botId: 'reviewer' }), /identity persistence failed/);
+  assert.equal(f.store.getTask('L1210-1'), undefined);
+  await f.delivery.pump(); assert.deepEqual(f.sent, []);
+  assert.equal((await f.dispatch('L1210-1', { to: id })).to, id);
+});
+
+test('same Bot task resumes on its original session and a busy named member needs explicit queueing', async t => {
+  const f = setup(t);
+  const a = await f.dispatch('L1210-1', { botId: 'reviewer' });
+  await assert.rejects(f.dispatch('L1210-2', { to: a.to }), /queue_if_busy/);
+  const again = await f.dispatch('L1210-1', { text: 'continue' });
+  assert.equal(again.to, a.to);
+  assert.equal((await f.dispatch('L1210-2', { to: a.to, queue_if_busy: true })).to, a.to);
+  assert.equal(f.created.length, 1);
+});
+
+test('a write is never authorized by other in-flight tasks in a queued worker', async t => {
+  const f = setup(t);
+  const a = await f.dispatch('L1210-1', { botId: 'reviewer', claims: ['a'] });
+  await f.dispatch('L1210-2', { to: a.to, queue_if_busy: true, claims: ['b'] });
+  assert.deepEqual(f.core.botWriteClaims(a.to), []);
+  assert.deepEqual(f.core.botWriteClaims(a.to, 'L1210-1'), [join(f.core.opts.projectRoot, 'a')]);
+  await f.core.report({ task: 'L1210-1', state: '完成', action: 'done' }, a.to);
+  assert.deepEqual(f.core.botWriteClaims(a.to, 'L1210-1'), []);
+  assert.deepEqual(f.core.botWriteClaims(a.to, 'L1210-2'), [join(f.core.opts.projectRoot, 'b')]);
+});
+
+test('recursive file tools are unavailable to managed Bot until traversal is bounded', t => {
+  const f = setup(t);
+  for (const name of ['grep', 'glob']) {
+    assert.ok(managedBotToolRefusal({ name, args: { path: 'src', pattern: '**/*' }, cwd: f.core.opts.projectRoot }));
+  }
+});
+
+const reviewRequirements = { skills: ["folio-ui"], capabilities: ["analysis"], tools: ["read"] };
+
+function autoFixture(t, bots, overrides = {}) {
+  return setup(t, {
+    async listMasterBots() { return bots; },
+    async authorizeMasterBot({ botId }) {
+      const bot = bots.find(candidate => candidate.botId === botId);
+      if (!bot) throw new Error("Bot not authorized");
+      return { ...bot, agentPreset: "shared-preset" };
+    },
+    ...overrides,
+  });
+}
+
+test("automatic selection requires all declared skills and capabilities, not the Bot name", async t => {
+  const f = autoFixture(t, [
+    { botId: "folio-ui", name: "folio-ui analysis", skills: ["folio-ui-extra"], capabilities: ["analysis"], writable: true },
+    { botId: "skill-only", skills: ["folio-ui", "analysis"], writable: true },
+    { botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: false },
+  ]);
+  const receipt = await f.dispatch("L1210-3", { botRequirements: reviewRequirements });
+  assert.equal(receipt.botId, "reviewer");
+  assert.equal(f.created[0].botId, "reviewer");
+  assert.deepEqual(receipt.botSelection.skills, ["folio-ui"]);
+  assert.deepEqual(receipt.botSelection.capabilities, ["analysis"]);
+  assert.ok(f.store.events({ task: "L1210-3" }).some(e => e.type === "task/dispatched" && JSON.parse(e.data).botSelection));
+});
+
+test("automatic selection prefers idle reuse, then avoids a loaded Bot; replay keeps owner", async t => {
+  const candidate = botId => ({ botId, skills: ["folio-ui"], capabilities: ["analysis"], writable: true });
+  const f = autoFixture(t, [candidate("reviewer-b"), candidate("reviewer-a")]);
+  const warmed = await f.dispatch("L1210-4", { botId: "reviewer-b" });
+  await f.delivery.pump();
+  await f.core.report({ task: "L1210-4", state: "完成", action: "ready" }, warmed.to);
+  f.running.delete(warmed.to);
+  const first = await f.dispatch("L1210-5", { botRequirements: reviewRequirements });
+  assert.equal(first.botId, "reviewer-b");
+  assert.equal(first.to, warmed.to);
+  const second = await f.dispatch("L1210-6", { botRequirements: reviewRequirements });
+  assert.equal(second.botId, "reviewer-a");
+  assert.notEqual(second.to, first.to);
+  const replay = await f.dispatch("L1210-5", { botRequirements: reviewRequirements });
+  assert.equal(replay.status, "duplicate");
+  assert.equal(replay.to, first.to);
+  const next = await f.dispatch("L1210-5", { text: "continue", botRequirements: reviewRequirements });
+  assert.equal(next.to, first.to);
+  assert.equal(f.created.length, 2);
+});
+
+test("automatic selection rejects unsupported tools, missing write scope and no-match without side effects", async t => {
+  const f = autoFixture(t, [{ botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: false }]);
+  await assert.rejects(f.dispatch("L1210-7", { botRequirements: { ...reviewRequirements, tools: ["pwsh"] } }), /pwsh/);
+  await assert.rejects(f.dispatch("L1210-7", { botRequirements: { ...reviewRequirements, tools: ["write"] } }), /认领/);
+  await assert.rejects(f.dispatch("L1210-7", { claims: ["out"], botRequirements: { ...reviewRequirements, tools: ["write"] } }), /没有.*Bot/);
+  await assert.rejects(f.dispatch("L1210-7", { botRequirements: { skills: ["other"], tools: ["read"] } }), /没有.*Bot/);
+  await assert.rejects(f.dispatch("L1210-7", { botRequirements: { tools: ["read"] } }), /skills|capabilities/);
+  assert.equal(f.created.length, 0);
+  assert.equal(f.store.getTask("L1210-7"), undefined);
+});
+
+test("automatic selection preserves explicit routing and rechecks an expiring admission", async t => {
+  const bot = { botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: true };
+  const f = autoFixture(t, [bot], { async authorizeMasterBot() { throw new Error("grant revoked"); } });
+  const ordinary = await f.core.spawn({ name: "ordinary", title: "ordinary" }, "master");
+  assert.equal((await f.dispatch("L1210-8", { to: ordinary.id })).to, ordinary.id);
+  await assert.rejects(f.dispatch("L1210-9", { to: ordinary.id, botRequirements: reviewRequirements }), /不能.*to|不可.*to/);
+  await assert.rejects(f.dispatch("L1210-9", { botRequirements: reviewRequirements }), /grant revoked/);
+  assert.equal(f.store.getTask("L1210-9"), undefined);
+});

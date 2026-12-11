@@ -8,10 +8,11 @@
  * sandboxed `blob:` document. The sandbox attribute never gains
  * `allow-same-origin`.
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { hostHttpBase, isDesktopShell } from './desktop-env.ts'
 import { HTML_IFRAME_SANDBOX } from './html-preview.ts'
 import { inlineHtmlDocument } from './html-preview-inline.ts'
+import { referenceIndexFromMessage, type HtmlPreviewReferences } from './html-preview-references.ts'
 
 /** One preview frame; `src` is the route URL of the saved HTML file. */
 export interface HtmlPreviewFrameProps {
@@ -25,6 +26,8 @@ export interface HtmlPreviewFrameProps {
   sandboxed: boolean
   /** The page base; injected for tests. Defaults to `hostHttpBase()`. */
   baseUrl?: string
+  /** Only the saved-file editor may opt into opening local references. */
+  onReference?: (href: string, signal: AbortSignal) => void
 }
 
 /** Fetch one same-origin resource for the inliner. */
@@ -35,6 +38,11 @@ async function fetchInlineResource(url: string, signal: AbortSignal): Promise<{ 
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType }
 }
 
+/** Custom shell schemes need not expose secure-context-only randomUUID. */
+function randomBridgeKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 /**
  * Render the HTML preview. Browser / unsandboxed desktop: route-src iframe,
  * exactly as before. Sandboxed desktop: fetch the saved document and its local
@@ -42,9 +50,10 @@ async function fetchInlineResource(url: string, signal: AbortSignal): Promise<{ 
  * back to route-src rather than inventing a new error surface.
  */
 export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
-  const { src, title, className, sandboxed } = props
+  const { src, title, className, sandboxed, onReference } = props
   const baseUrl = props.baseUrl ?? hostHttpBase()
   const inline = sandboxed && isDesktopShell(baseUrl)
+  const frameRef = useRef<HTMLIFrameElement>(null)
   const [blobUrl, setBlobUrl] = useState<string | undefined>(undefined)
   const [failed, setFailed] = useState(false)
 
@@ -57,6 +66,18 @@ export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
     const controller = new AbortController()
     let cancelled = false
     let objectUrl: string | undefined
+    const references: HtmlPreviewReferences | undefined = onReference === undefined ? undefined : {
+      token: randomBridgeKey(), scriptNonce: randomBridgeKey(), targets: [],
+    }
+    const onMessage = (event: MessageEvent): void => {
+      const frame = frameRef.current
+      if (onReference === undefined || references === undefined || cancelled || objectUrl === undefined
+        || frame === null || frame.src !== objectUrl || !frame.isConnected) return
+      const index = referenceIndexFromMessage(event, frame.contentWindow, navigator.userActivation?.isActive === true,
+        references.token, references.targets.length)
+      const href = index === undefined ? undefined : references.targets[index]
+      if (href !== undefined) onReference(href, controller.signal)
+    }
     setBlobUrl(undefined)
     setFailed(false)
     void (async () => {
@@ -69,9 +90,10 @@ export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
         })
         if (!response.ok) throw new Error(`html preview fetch failed: ${response.status}`)
         const source = await response.text()
-        const inlined = await inlineHtmlDocument(source, documentUrl, (url) => fetchInlineResource(url, controller.signal))
+        const inlined = await inlineHtmlDocument(source, documentUrl, (url) => fetchInlineResource(url, controller.signal), references)
         if (cancelled || controller.signal.aborted) return
         objectUrl = URL.createObjectURL(new Blob([inlined], { type: 'text/html;charset=utf-8' }))
+        if (references !== undefined && references.targets.length > 0) window.addEventListener('message', onMessage)
         setBlobUrl(objectUrl)
       } catch {
         if (cancelled || controller.signal.aborted) return
@@ -80,14 +102,16 @@ export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
     })()
     return () => {
       cancelled = true
+      window.removeEventListener('message', onMessage)
       controller.abort()
       if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
     }
-  }, [inline, src, baseUrl])
+  }, [inline, src, baseUrl, onReference])
 
   const frameSrc = inline ? (failed ? src : blobUrl) : src
   return (
     <iframe
+      ref={frameRef}
       className={className}
       src={frameSrc}
       sandbox={sandboxed ? HTML_IFRAME_SANDBOX : undefined}

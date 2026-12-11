@@ -12,10 +12,10 @@ const { act, createElement: h } = react;
 const { createRoot } = require('react-dom/client');
 const endpoint = '/x/kb/api/session-archive-settings';
 const targets = [
-	{ vaultId: 'a', name: 'Vault A', categories: ['Work/Reports', 'Study/Reports'] },
+	{ vaultId: 'a', name: 'Vault A', categories: ['知识库列表/会话交付', 'Work/Reports', 'Study/Reports'] },
 	{ vaultId: 'b', name: 'Vault B', categories: ['Reference/Docs'] },
 ];
-const initial = { enabled: false, vaultId: null, category: null, revision: 0, changedAt: 0 };
+const initial = { enabled: true, vaultId: 'a', category: '知识库列表/会话交付', revision: 1, changedAt: 100 };
 const configured = { enabled: true, vaultId: 'a', category: 'Work/Reports', revision: 4, changedAt: 100 };
 const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
 const loaded = (settings = initial, catalogue = targets) => response({ ok: true, settings, targets: catalogue });
@@ -91,14 +91,12 @@ for (const entry of ['sideview', 'fallback']) {
 		let confirm;
 		const pending = new Promise(resolve => { confirm = resolve; });
 		const ui = await harness(t, entry, method => method === 'GET' ? loaded() : pending);
-		assert.equal(ui.toggle.checked, false);
+		assert.equal(ui.toggle.checked, true);
 		assert.equal(ui.save.disabled, true);
 		assert.match(ui.section.textContent, /仅.*本地|只.*本地/);
 		assert.match(ui.section.textContent, /不补录|不回填/);
-		await ui.click(ui.toggle);
-		assert.equal(ui.save.disabled, true);
-		await ui.select(ui.vault, 'a');
-		assert.deepEqual([...ui.category.options].map(option => option.value).filter(Boolean), ['Work/Reports', 'Study/Reports']);
+		assert.equal(ui.vault.value, 'a');
+		assert.deepEqual([...ui.category.options].map(option => option.value).filter(Boolean), ['知识库列表/会话交付', 'Work/Reports', 'Study/Reports']);
 		await ui.select(ui.category, 'Study/Reports');
 		await ui.select(ui.vault, 'b');
 		assert.equal(ui.category.value, '', 'changing vault clears the selected category');
@@ -108,7 +106,7 @@ for (const entry of ['sideview', 'fallback']) {
 		await act(async () => { ui.save.click(); ui.save.click(); });
 		assert.equal(ui.save.disabled, true);
 		assert.equal(ui.status(), before, 'draft cannot change confirmed status before Host responds');
-		assert.deepEqual(ui.requests.slice(1), [{ method: 'POST', credentials: 'same-origin', body: { enabled: true, vaultId: 'b', category: 'Reference/Docs', expectedRevision: 0 } }]);
+		assert.deepEqual(ui.requests.slice(1), [{ method: 'POST', credentials: 'same-origin', body: { enabled: true, vaultId: 'b', category: 'Reference/Docs', expectedRevision: 1 } }]);
 		await act(async () => confirm(response({ ok: true, settings: { ...configured, category: 'Study/Reports', revision: 1 } })));
 		assert.equal(ui.vault.value, 'a', 'the Host response is the source of truth');
 		assert.equal(ui.category.value, 'Study/Reports');

@@ -1781,7 +1781,9 @@ export class DshHostSupervisor extends Disposable {
 				this._progress(`正在安装 ${wants.length} 个伴生插件…`);
 				trace.mark('plugin-install.begin');
 				// 共享态首启 `wants` 正常为空（种子里已预装伴生插件）⇒ 不物化；真要装就先落可写副本。
-				await this._materializeIfShared(pluginProfileDir);
+				await trace.measure('profile-materialize', () => this._materializeIfShared(pluginProfileDir));
+				delete env.VSSAROS_PROFILE_SHARED;
+				delete env.VSSAROS_PROFILE_DIR;
 				// 真的执行了安装动作（升级既有 / 补装缺失）⇒ 置标记：下一次 `start()` 不接管旧 Host
 				// （旧进程内存里是旧代码 / 缺这个包，见 `_pluginsStale` 的注释）✓。
 				this._pluginsStale = true;
@@ -1794,10 +1796,6 @@ export class DshHostSupervisor extends Disposable {
 				const localIndices = wants.map((w, i) => this._canInstallLocally(w.name, w.dir) ? i : -1).filter(i => i >= 0);
 				const cliIndices = wants.map((_w, i) => i).filter(i => !localIndices.includes(i));
 				let out = '';
-				if (localIndices.length) {
-					out = await trace.measure('plugin-local-install', () => this._installPluginsDirect(localIndices.map(i => wants[i]), localIndices.map(i => stagedDirs[i]), pluginProfileDir, () => this._throwIfStale(generation)));
-				}
-				this._throwIfStale(generation);
 				if (cliIndices.length) {
 					if (process.env.DSH_DISABLE_PNPM === '1') { throw new Error('plugin-deps-unavailable: 已禁用 pnpm，但部分插件需要解析外部依赖'); }
 					const specs = cliIndices.map(i => toFileSpec(stagedDirs[i]));
@@ -1809,10 +1807,9 @@ export class DshHostSupervisor extends Disposable {
 				// `N ok`（现场：`4 ok, 0 to retry`，而其中一个副本是两天前的旧代码 ✗✗），谁也不知道那 8 秒
 				// 是白花的、跑的还是旧代码。内容判据与 `_installedEntryMatches` 共用同一份定义 ✓。
 				const installedDirOf = (name: string) => join(pluginProfileDir, 'node_modules', ...name.split('/'));
-				const missed = await trace.measure('plugin-install-verify', () => wants.filter(w => installedVersionOf(w.name) !== w.bundled || !this._installedEntryMatches(w.dir, installedDirOf(w.name))));
-				const localFailed = missed.filter(w => this._canInstallLocally(w.name, w.dir));
-				if (localFailed.length) { throw new Error(`plugin-local-install-failed: ${localFailed.map(w => w.name).join(', ')}；本地替换失败，未尝试 pnpm 重写依赖树`); }
-				this._appendLog(`one-shot install of ${wants.length} plugin(s) took ${Date.now() - t0} ms: ${wants.length - missed.length} ok, ${missed.length} to retry`);
+				const matchesInstalled = (w: typeof wants[number]) => installedVersionOf(w.name) === w.bundled && this._installedEntryMatches(w.dir, installedDirOf(w.name));
+				const missed = await trace.measure('plugin-cli-install-verify', () => cliIndices.map(i => wants[i]).filter(w => !matchesInstalled(w)));
+				this._appendLog(`CLI install of ${cliIndices.length} plugin(s) took ${Date.now() - t0} ms including staging: ${cliIndices.length - missed.length} ok, ${missed.length} to retry`);
 				// ★★ 2026-10-29（真机：10:01 / 10:06 / 10:55 三次启动全是同一个错）：装插件会让 pnpm
 				//   **重物化整棵依赖树** ⇒ `compression/node_modules/negotiator` 这类嵌套副本会被装成
 				//   **缺文件**的残次品（缺 `lib/accept.js`）⇒ dsh 的四个插件 import 全挂在同一条 require 栈上
@@ -1874,6 +1871,14 @@ export class DshHostSupervisor extends Disposable {
 					for (const w of versionMissed) {
 						await this._ensurePlugin(w.name, w.dir, node, dsh, profile, env, w.label, false);
 					}
+				}
+				this._throwIfStale(generation);
+				// pnpm can re-materialize the entire dependency tree, so direct copies must outlive even CLI retries.
+				if (localIndices.length) {
+					const localWants = localIndices.map(i => wants[i]);
+					await trace.measure('plugin-local-install', () => this._installPluginsDirect(localWants, localIndices.map(i => stagedDirs[i]), pluginProfileDir, () => this._throwIfStale(generation)));
+					const localFailed = await trace.measure('plugin-local-install-verify', () => localWants.filter(w => !matchesInstalled(w)));
+					if (localFailed.length) { throw new Error(`plugin-local-install-failed: ${localFailed.map(w => w.name).join(', ')}；直接安装后校验未通过`); }
 				}
 				const restored = await trace.measure('bundled-source-sync-after-install', () => this._syncBundledPluginDirs(
 					managedChatSurface ? plugins.filter(([name]) => name !== DSH_CHAT_SURFACE_PLUGIN_NAME) : plugins, pluginProfileDir));

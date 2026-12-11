@@ -129,12 +129,12 @@ suite('dshHarness / profile 依赖自愈', () => {
 		}
 	});
 
-	test('④ 接线：装完插件必须立刻自愈（否则每次装插件后 Host 必失败）', () => {
+	test('④ 接线：插件安装完成后、启动 Host 前必须自愈', () => {
 		const src = require('fs').readFileSync(SUPERVISOR, 'utf8');
-		assert.ok(/repairProfileDeps\(/.test(src), '必须调用依赖自愈 ✓');
-		const iInstall = src.indexOf('one-shot install of');
-		const iRepair = src.indexOf('repairProfileDeps(');
-		assert.ok(iInstall > 0 && iRepair > iInstall, '自愈必须**在装插件之后**（否则体检的是旧树 ✗）');
+		const iInstall = src.indexOf("trace.mark('plugin-install.end')");
+		const iRepair = src.indexOf("trace.measure('deps-repair-before-spawn'", iInstall);
+		const iSpawn = src.indexOf('spawn(node.path, args', iRepair);
+		assert.ok(iInstall > 0 && iRepair > iInstall && iSpawn > iRepair);
 	});
 
 	test('bounded parallel reads preserve input order despite out-of-order completion', async () => {

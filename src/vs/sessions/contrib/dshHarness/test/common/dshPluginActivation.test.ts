@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
+import { DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
 import {
 	DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
 	DSH_UNDISABLABLE_BUNDLES, isBundleDisableForbidden, isBundleEnabled, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseHmrPatchState, parseProfileBundles, serializeProfilePackageJson, setBundleEnabled, setRowDisabledOverride,
@@ -322,7 +322,7 @@ suite('setRowDisabledOverride（行级启停的文件级通路）', () => {
 	});
 
 	test('默认不装配清单只含非首屏插件，且与不可禁用清单不冲突', () => {
-		for (const required of ['@vssaros/dsh-bridge', '@vssaros/dsh-agents', '@vssaros/dsh-mcp', '@vssaros/dsh-kb', '@vssaros/dsh-chat-surface']) {
+		for (const required of ['@vssaros/dsh-bridge', '@vssaros/dsh-agents', '@vssaros/dsh-mcp', '@vssaros/dsh-kb', '@vssaros/dsh-chat-surface', DSH_DEEP_PTC_MODE_PLUGIN_NAME]) {
 			assert.ok(!DEFAULT_OFF_BUNDLED_PLUGINS.includes(required), `${required} 在首屏链上，不能默认关闭`);
 		}
 		for (const name of DEFAULT_OFF_BUNDLED_PLUGINS) {

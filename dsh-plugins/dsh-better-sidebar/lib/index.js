@@ -9092,6 +9092,80 @@ const PAGE_BYTES = 131072;
 */
 const WRITE_BODY_GUARD_BYTES = 8388608;
 // src/index.ts
+/** The narrow href grammar shared by the preview and the host. The public
+ * artifact keeps real relative hrefs; only the sandbox copy rewrites them. */
+function hasControl(value, limit) {
+	return Array.from(value).some(character => character.charCodeAt(0) <= limit || character.charCodeAt(0) === 127);
+}
+function parseHtmlReference(href) {
+	if (href.length > 8192 || href.includes(String.fromCharCode(92)) || href.includes('?') || hasControl(href, 32))
+		return undefined;
+	const hash = href.indexOf('#');
+	const path = hash < 0 ? href : href.slice(0, hash);
+	const fragment = hash < 0 ? undefined : href.slice(hash + 1);
+	if (fragment !== undefined && !/^L[1-9][0-9]*$/.test(fragment))
+		return undefined;
+	const line = fragment === undefined ? undefined : Number(fragment.slice(1));
+	if (line !== undefined && !Number.isSafeInteger(line))
+		return undefined;
+	try {
+		const parts = path.split('/').map(raw => {
+			const part = decodeURIComponent(raw);
+			// An encoded separator or scheme must not change the path structure.
+			if (part === '' || part.includes('/') || part.includes(String.fromCharCode(92)) || part.includes(':') || hasControl(part, 31)
+				|| ((part === '.' || part === '..') && part !== raw))
+				throw new Error('invalid segment');
+			return part;
+		});
+		if (parts.at(-1) === '.' || parts.at(-1) === '..')
+			return undefined;
+		return line === undefined ? { parts } : { parts, line };
+	}
+	catch {
+		return undefined;
+	}
+}
+/** Resolve a clicked reference only within the server-selected session root.
+ * General sidebar reads are intentionally NOT workspace-fenced. Resolve the
+ * junction/symlink here and hand the opener the actual verified file path. */
+async function resolveHtmlReference(cwd, documentPath, href) {
+	const parsed = parseHtmlReference(href);
+	if (parsed === undefined || !isAbsolute(cwd) || !isAbsolute(documentPath) || !/^[.]html?$/i.test(extname(documentPath))) {
+		throw new SidebarError('bad-request', 'invalid HTML file reference');
+	}
+	if (process.platform === 'win32' && parsed.parts.some(part => part !== '.' && part !== '..'
+		&& (/[. ]$|[<>"|*?]/.test(part) || /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:[.]|$)/i.test(part)))) {
+		throw new SidebarError('bad-request', 'invalid Windows file reference');
+	}
+	const root = resolve(cwd);
+	const document = resolve(documentPath);
+	const target = resolve(dirname(document), ...parsed.parts);
+	for (const path of [document, target]) {
+		const rel = relative(root, path);
+		if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+			throw new SidebarError('forbidden', 'HTML file reference is outside the workspace', 403);
+		}
+	}
+	try {
+		const canonicalRoot = await realpath(root);
+		const prefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+		const canonical = await Promise.all([realpath(document), realpath(target)]);
+		// Keep the canonical casing too: Windows directories can be case-sensitive.
+		if (canonical.some(path => path === canonicalRoot || !path.startsWith(prefix))) {
+			throw new SidebarError('forbidden', 'HTML file reference is outside the workspace', 403);
+		}
+		const [, path] = canonical;
+		const stats = await Promise.all(canonical.map(path => stat(path)));
+		if (stats.some(info => !info.isFile()))
+			throw new SidebarError('bad-request', 'HTML reference does not name a file');
+		return parsed.line === undefined ? { path } : { path, line: parsed.line };
+	}
+	catch (error) {
+		if (error instanceof SidebarError)
+			throw error;
+		throw new SidebarError('not-found', 'HTML reference file is unavailable', 404);
+	}
+}
 /**
 * dsh-better-sidebar host half: the /sidebar JSON API (explorer listing, file
 * read/write, git), the /sidebar/file media route (images), the /sidebar/html
@@ -9227,7 +9301,7 @@ async function storedHeaderCwdOf(ctx, sessionId) {
 *   answer at all.
 * @returns the absolute workspace directory.
 */
-async function sessionCwdOf(ctx, sessionId, clientCwd) {
+async function sessionCwdOf(ctx, sessionId, clientCwd, sessionOnly = false) {
 	const session = ctx.sessions.get(sessionId);
 	if (session !== void 0) {
 		const cwd = ctx.get("workingDirectory")?.get(session) ?? session.header.cwd;
@@ -9239,6 +9313,7 @@ async function sessionCwdOf(ctx, sessionId, clientCwd) {
 	} catch {
 		throw new SidebarError("bad-request", `invalid working directory "${stored}"`);
 	}
+	if (sessionOnly) throw new SidebarError("not-found", "session workspace is unavailable", 404);
 	const defaultDirectory = ctx.get("workingDirectory")?.defaultDirectory;
 	if (defaultDirectory !== void 0 && defaultDirectory !== "") return requireAbsolute(defaultDirectory);
 	if (clientCwd !== void 0 && clientCwd !== "") try {
@@ -9664,6 +9739,11 @@ function buildApi(ctx, resolved, getSettings, assistantLive, archiveTasks, sidec
 			const { cwd } = await cwdOf(payload);
 			const record = payload;
 			return searchFiles(cwd, requireString(payload, "query"), { exclude: compileExcludePatterns(record.exclude, cwd) });
+		},
+		'html.resolveReference': async (payload) => {
+			const sessionId = requireString(payload, 'sessionId');
+			const cwd = await activeWorktreeRootOf(ctx, sessionId, await sessionCwdOf(ctx, sessionId, undefined, true));
+			return resolveHtmlReference(cwd, requireString(payload, 'documentPath'), requireString(payload, 'href'));
 		},
 		"fs.read": async (payload) => {
 			const { cwd } = await cwdOf(payload);

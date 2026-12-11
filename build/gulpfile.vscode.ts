@@ -256,7 +256,7 @@ function computeChecksum(filename: string): string {
 }
 
 function packageTask(platform: string, arch: string, sourceFolderName: string, destinationFolderName: string, _opts?: { stats?: boolean }) {
-	const destination = path.join(path.dirname(root), destinationFolderName);
+	const destination = path.join(buildRoot, destinationFolderName);
 	platform = platform || process.platform;
 
 	const task = () => {
@@ -672,7 +672,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 }
 
 function patchWin32DependenciesTask(destinationFolderName: string) {
-	const cwd = path.join(path.dirname(root), destinationFolderName);
+	const cwd = path.join(buildRoot, destinationFolderName);
 
 	return async () => {
 		const versionedResourcesFolder = util.getVersionedResourcesFolder('win32', commit!);
@@ -715,7 +715,7 @@ function patchWin32DependenciesTask(destinationFolderName: string) {
 }
 
 function prepareCopilotRipgrepShimTask(platform: string, arch: string, destinationFolderName: string) {
-	const outputDir = path.join(path.dirname(root), destinationFolderName);
+	const outputDir = path.join(buildRoot, destinationFolderName);
 
 	return async () => {
 		// On Windows with win32VersionedUpdate, app resources live under a
@@ -794,7 +794,7 @@ function ensureRipgrepBinaryTask(platform: string, arch: string): task.Task {
 	});
 }
 
-const buildRoot = path.dirname(root);
+const buildRoot = process.env['VSSAROS_PACKAGE_ROOT'] ? path.resolve(process.env['VSSAROS_PACKAGE_ROOT']) : path.dirname(root);
 
 const BUILD_TARGETS = [
 	{ platform: 'win32', arch: 'x64' },

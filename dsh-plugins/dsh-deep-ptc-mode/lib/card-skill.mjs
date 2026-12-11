@@ -192,6 +192,7 @@ Create the display or interactive card as soon as the evidence or decision is re
 - \`blocks\`: up to ${MAX_BLOCKS}, top to bottom.
 ${BLOCK_TYPES.map(type => `  - \`${type}\`${BLOCKS[type].interactive ? ' (interactive)' : ''}: ${BLOCKS[type].fields}`).join('\n')}
 - \`note\`: footnote (source, caveat, last updated).
+- \`conclusionPath\`: exact absolute HTML path returned by a successful present in the same turn. Opens in the session preview, including in history. Use on a display card without run or reply actions.
 - \`actions\`: up to ${MAX_ACTIONS} buttons, each \`{ id, label, style?: primary|danger, run?, reply?, keep? }\`:
   - \`run.command\` uses the conversation's active Harness shell tool, working directory and permission policy. After a 30 s foreground wait, it may return a managed background job ID. \`run.schedules\` deletes those scheduled-task ids.
   - \`reply\` sends the user's choice back to you as their next message: \`true\` for a default summary, or a template such as "部署方案选 {plan}".

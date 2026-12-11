@@ -112,7 +112,7 @@ function filesCovers(files: readonly string[], dir: string, absFile: string): bo
 const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly version: string; readonly why: string }> = {
 	'dsh-better-sidebar': {
 		upstream: 'dsh-better-sidebar',
-		version: '0.32.2',
+		version: '0.32.3',
 		why: '侧栏工作台随包内置（MIT，上游 omdsh-dev/DSH-better-sidebar；原生右栏 tab + 底部 workbench，文件树 / 编辑器 / Git / Tasks / 侧边对话，按会话隔离）。用户 2026-11-19 要求"像前两个插件一样内置到 VsSaros"。engines.dsh >=0.2.2-rc.2 与本仓 bundled 对齐；上游已移除工作区路径围栏，风险口径见该目录 VENDOR.md。',
 	},
 	'vssaros-archify': {
@@ -132,7 +132,7 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 	},
 	'dsh-deep-ptc-mode': {
 		upstream: 'dsh-deep-ptc-mode',
-		version: '2.3.4',
+		version: '2.3.5',
 		why: '深度 PTC Agent 模式随包内置（MIT，上游 lishize20040802-rgb/dsh-deep-ptc-mode；从官方 PTC 预设派生，带可插话后台任务、按需工具/Skill 与对话卡片）。用户 2026-11-21 要求"VsSaros 的 dsh 默认安装 deep-ptc-mode"。⚠ vssaros-standard / vssaros-ptc 两份 preset 已删除（2026-12-03 用户要求「③ 删定义」），默认 preset 改为 deep-ptc；deep-ptc 从官方 ptc preset 派生，上游派生来源与已删除的 vssaros-ptc 不同，真机核对要点见该目录 VENDOR.md。',
 	},
 };

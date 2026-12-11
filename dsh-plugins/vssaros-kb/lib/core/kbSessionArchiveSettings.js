@@ -7,6 +7,32 @@ import { addEntry, readQueue, readQueueEntry, removeEntry } from './kbSessionArc
 const STATE_FILE = '.kb-session-archive.json';
 const DEFAULTS = Object.freeze({ enabled: false, vaultId: null, category: null, revision: 0, changedAt: 0 });
 
+/** Managed destination for the default-on product behavior; it must be a real category path. */
+export const DEFAULT_ARCHIVE_CATEGORY = '知识库列表/会话交付';
+
+/** Validate the managed category path with the same name rules as the rest of the vault. */
+export function archiveDefaultCategory(category) {
+	if (typeof category !== 'string' || !category.startsWith('知识库列表/') || category.includes('\\')) { return undefined; }
+	const parts = category.split('/');
+	if (parts.some(part => !part || part === '.' || part === '..')) { return undefined; }
+	return parts.every(part => {
+		const checked = validateKbName(part);
+		return checked.ok && checked.name === part;
+	}) ? category : undefined;
+}
+
+/** Only the unconfigured first generation is provisioned; a user's disable or changed target is never reopened. */
+export async function provisionArchiveDefault(archiveState, { vaultId, category = DEFAULT_ARCHIVE_CATEGORY, ensureCategory } = {}) {
+	const valid = archiveDefaultCategory(category);
+	if (typeof vaultId !== 'string' || !valid || typeof ensureCategory !== 'function') { return false; }
+	const settings = await archiveState.getSettings();
+	if (settings.revision !== 0) { return false; }
+	const created = await ensureCategory(vaultId, valid);
+	if (!created) { return false; }
+	const result = await archiveState.setSettings({ enabled: true, vaultId, category: valid, expectedRevision: 0 });
+	return result.ok === true;
+}
+
 function isId(value) {
 	return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(value);
 }

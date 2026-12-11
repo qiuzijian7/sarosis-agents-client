@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
 import policy from './pack-policy.cjs';
 import * as tar from 'tar';
-import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, relativizeSeedPaths } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, isRepoSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, pluginEntrySnapshot, relativizeSeedPaths, seedEntryDiff } from './seed-package.mjs';
 import { compressionSettings, compareInstallerReports } from './pack-comparison.mjs';
 import { scanFiles, auditStaging, cleanStaging, recordInstallers, verifyInstallers, recordStaging, verifyStaging, invalidateStaging, stageWhisperModel, checkStagedWhisperModel, checkBundledSeed } from './pack-optimization.mjs';
 
@@ -712,6 +712,51 @@ test('seed cache invalidates on entry JS changes even when plugin version is unc
 		'new seed marker must persist the fingerprints used by the cache check');
 });
 
+test('gitignored plugin artifacts are generated before the prepack seed archive', () => {
+	const ps = fs.readFileSync(path.join(ROOT, '.ci/scripts/package-vscode.ps1'), 'utf8');
+	const strip = fs.readFileSync(path.join(ROOT, 'build/saros/strip-before-pack.mjs'), 'utf8');
+	const prepack = ps.indexOf('node build/prepack-dsh-runtime.mjs');
+	const checkSeed = ps.indexOf('pack-optimization.mjs --check-seed');
+	assert.ok(prepack > 0 && checkSeed > prepack, 'seed is archived and checked before packaging');
+	// Both generators below produce gitignored JS inside a seed plugin's entry directory.
+	// If they run after strip-before-pack (as they historically did), the seed copy lacks
+	// those files and --check-seed reports them as "missing in seed" (Build #401/#403/#404).
+	for (const [call, sentinel] of [
+		['node scripts/vendor-lark-sdk.mjs', /lib\/adapters\/vendor\/deps\/ws\/index\.js/],
+		['node dsh-plugins/vssaros-dashboard/vendor/build.mjs', /vssaros-dashboard\/lib\/app\/dist\/dashboard-app\.js/],
+	]) {
+		assert.ok(ps.indexOf(call) > 0, `package-vscode.ps1 must run ${call}`);
+		assert.ok(ps.indexOf(call) < prepack, `${call} must precede the seed archive`);
+		assert.match(ps, sentinel, `use the same sentinel as strip-before-pack for ${call}`);
+	}
+	assert.match(strip, /const sentinel = 'deps\/ws\/index\.js'/, 'strip-before-pack keeps its Feishu sentinel');
+	assert.match(strip, /dashboard-app\.js/, 'strip-before-pack keeps its dashboard artifact list');
+});
+
+test('seed entry diff names every kind of drift using the fingerprint snapshot scope', t => {
+	const f = fixture(t);
+	const pkg = { name: '@vssaros/demo', version: '1.0.0', main: 'lib/index.js' };
+	f.write('source/package.json', JSON.stringify(pkg));
+	f.write('source/lib/index.js', 'export { value } from "./value.js";\n');
+	f.write('source/lib/value.js', 'export const value = 1;\n');
+	f.write('installed/package.json', JSON.stringify(pkg));
+	f.write('installed/lib/index.js', 'export { value } from "./value.js";\r\n');
+	f.write('installed/lib/value.js', '\uFEFFexport const value = 1;\r\n');
+	assert.equal(pluginEntryFingerprint(path.join(f.root, 'source')), pluginEntryFingerprint(path.join(f.root, 'installed')),
+		'BOM / CRLF normalization must stay identical for both snapshot consumers');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), []);
+	assert.equal([...pluginEntrySnapshot(path.join(f.root, 'source')).keys()].length > 0, true);
+
+	f.write('source/lib/extra.js', 'export const extra = 1;');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (missing in seed)']);
+	f.write('installed/lib/extra.js', 'export const extra = 2;');
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (content)']);
+	fs.unlinkSync(path.join(f.root, 'source/lib/extra.js'));
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'installed')), ['lib/extra.js (only in seed)']);
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'missing'), path.join(f.root, 'installed')), ['<repository entry unreadable>']);
+	assert.deepEqual(seedEntryDiff(path.join(f.root, 'source'), path.join(f.root, 'missing')), ['<seed entry unreadable>']);
+});
+
 test('seed preflight rejects partial/mismatched seeds and checks every registered plugin', t => {
 	const f = fixture(t);
 	const bundled = '0.2.2-rc.2';
@@ -759,10 +804,27 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	const repositoryPlugin = f.write('repo/dsh-plugins/new-plugin/package.json', JSON.stringify({ name: '@vssaros/new-plugin', version: '1.0.0' }));
 	assert.throws(() => checkBundledSeed(f.repo), /repository plugin/);
 	fs.unlinkSync(repositoryPlugin);
+	const staleName = 'dsh-deep-ptc-mode';
+	const stalePkg = { name: staleName, version: '1.0.0', main: 'lib/index.js' };
+	const staleSource = f.write(`repo/dsh-plugins/${staleName}/package.json`, JSON.stringify(stalePkg));
+	const staleSourceEntry = f.write(`repo/dsh-plugins/${staleName}/lib/index.js`, 'export const value = 2;');
+	const staleInstalled = f.write(`${prefix}/profiles/vssaros/node_modules/${staleName}/package.json`, JSON.stringify(stalePkg));
+	const staleEntry = f.write(`${prefix}/profiles/vssaros/node_modules/${staleName}/lib/index.js`, 'export const value = 1;');
+	fs.writeFileSync(markerFile, JSON.stringify({ ...marker, plugins: { ...plugins, [staleName]: stalePkg.version } }));
+	assert.throws(() => checkBundledSeed(f.repo), /entry content.*dsh-deep-ptc-mode/i);
+	assert.throws(() => checkBundledSeed(f.repo), /lib\/index\.js \(content\)/,
+		'seed preflight must name the differing entry file, not just the plugin');
+	assert.deepEqual(seedEntryDiff(path.dirname(staleSource), path.dirname(staleInstalled)), ['lib/index.js (content)']);
+	fs.writeFileSync(staleEntry, 'export const value = 2;');
+	assert.deepEqual(checkBundledSeed(f.repo), { bundled, plugins: 4 });
+	for (const file of [staleSource, staleSourceEntry, staleInstalled, staleEntry]) { fs.unlinkSync(file); }
+	fs.writeFileSync(markerFile, JSON.stringify(marker));
 	const creative = 'vssaros-images-gen';
 	const creativePackage = f.write(`repo/dsh-plugins/${creative}/package.json`, JSON.stringify({ name: creative, version: '0.2.0' }));
 	assert.throws(() => checkBundledSeed(f.repo), /repository plugin: vssaros-images-gen/);
 	f.write(`${prefix}/profiles/vssaros/node_modules/${creative}/package.json`, JSON.stringify({ name: creative, version: '0.2.0' }));
+	f.write(`repo/dsh-plugins/${creative}/lib/index.js`, 'export {};');
+	f.write(`${prefix}/profiles/vssaros/node_modules/${creative}/lib/index.js`, 'export {};');
 	fs.writeFileSync(markerFile, JSON.stringify({ ...marker, plugins: { ...plugins, [creative]: '0.2.0' } }));
 	fs.writeFileSync(profileManifestFile, JSON.stringify({ dsh: { profile: { bundles: [creative] } } }));
 	assert.throws(() => checkBundledSeed(f.repo), /seed.*activate.*vssaros-images-gen/i);
@@ -829,8 +891,46 @@ test('seed archives preserve complete plugin payload and are immutable pnpm inpu
 	await assert.rejects(archiveSeedPlugin(source, archive), /already exists/);
 	const prepack = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
 	assert.match(prepack, /await archiveSeedPlugin\(src, join\(profileDir, '\.vssaros', 'plugins',/);
+	const archiveStart = prepack.indexOf('for (const src of pluginSources)', prepack.indexOf('profile 已放行'));
+	const bootStart = prepack.indexOf('leaveSeedImagesGenInactive(profileDir);', archiveStart);
+	assert.ok(archiveStart > 0 && bootStart > archiveStart);
+	const install = prepack.slice(archiveStart, bootStart);
+	assert.match(install, /specs\.push\(`file:\$\{archive\.replace/);
+	const batching = install.slice(install.indexOf('const specBudget'), install.indexOf('for (const { name, version } of packages)'));
+	const specs = Array.from({ length: 53 }, (_, i) => `file:C:/${'a'.repeat(170)}/plugin-${i}.tgz`);
+	const batches = [];
+	runInNewContext(batching, { specs, dsh: args => {
+		assert.deepEqual(Array.from(args.slice(0, 4)), ['plugin', '--profile', 'vssaros', 'add']);
+		batches.push(Array.from(args.slice(4)));
+	} });
+	assert.ok(batches.length > 1 && batches.length < specs.length);
+	assert.deepEqual(batches.flat(), specs);
+	assert.ok(batches.every(batch => batch.reduce((length, spec) => length + spec.length + 3, 0) <= 5000));
 	assert.match(prepack, /marker.generatorRevision === SEED_GENERATOR_REVISION/);
 	assert.match(prepack, /generatorRevision: SEED_GENERATOR_REVISION/);
+});
+
+test('prepack scrubs trial session data before publishing or reusing a seed', t => {
+	const f = fixture(t);
+	const seed = path.join(f.root, 'seed');
+	const trial = f.write('seed/sessions/trial/session.v4.jsonl.zstd');
+	const plugin = f.write('seed/profiles/vssaros/package.json', '{}');
+	const source = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
+	const start = source.indexOf('function scrubSeedSessions(');
+	assert.ok(start >= 0);
+	const body = source.slice(start, source.indexOf('\n}', start) + 2);
+	const scrub = runInNewContext(`${body}\nscrubSeedSessions`, {
+		join: path.join,
+		removeTreeOrThrow: target => fs.rmSync(target, { recursive: true, force: true }),
+	});
+	scrub(seed);
+	scrub(seed);
+	assert.equal(fs.existsSync(trial), false);
+	assert.equal(fs.existsSync(plugin), true);
+	assertOrdered(source, 'await validateChatSurfaceSeed(profileDir, chatSurfaceSource);\n\tscrubSeedSessions(seed);', 'writeFileSync(markerPath, JSON.stringify');
+	assert.match(source, /scrubSeedSessions\(seed\);\s*writeShippedWorkspaceConfig\(\);/);
+	assert.match(source, /if \(result\.ok\) \{\s*patchDshForgeGithub\(join\(runtimeDir, 'profile-seed', 'profiles', 'vssaros'\)\);\s*scrubSeedSessions\(join\(runtimeDir, 'profile-seed'\)\);/);
+	assert.match(source, /patchDshForgeGithub\(profileDir\);\s*leaveSeedImagesGenInactive\(profileDir\);/);
 });
 
 test('seed path rewrite synchronizes wanted/current lockfiles and is idempotent', t => {
@@ -886,8 +986,8 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 		.replaceAll('import.meta.url', "'probe'")
 		.replace(/await safeBuildProfileSeed\([^;]+;/g, "return probeSeed(() => discoverRepoPluginDirs(join(root, 'dsh-plugins')));");
 	f.write('repo/dsh-plugins/dsh-compat.json', JSON.stringify({ bundled: '0.2.2-rc.2', versions: [{ version: '0.2.2-rc.2' }] }));
-	const names = ['@vssaros/dsh-foundation', '@tt-a1i/archify-dsh', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'vssaros-images-gen'];
-	const directories = ['vssaros-foundation', 'vssaros-archify', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'vssaros-images-gen'];
+	const names = ['@vssaros/dsh-foundation', '@tt-a1i/archify-dsh', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode', 'vssaros-images-gen'];
+	const directories = ['vssaros-foundation', 'vssaros-archify', 'dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode', 'vssaros-images-gen'];
 	for (let i = 0; i < names.length; i++) { f.write(`repo/dsh-plugins/${directories[i]}/package.json`, JSON.stringify({ name: names[i], version: '1.0.0' })); }
 	f.write('repo/dsh-plugins/not-shipped/package.json', JSON.stringify({ name: 'unapproved-package', version: '1.0.0' }));
 	f.write('repo/dsh-plugins/retired-computer/package.json', JSON.stringify({ name: '@vssaros/dsh-computer', version: '1.0.0' }));
@@ -895,19 +995,23 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 		const discover = () => {
 			let installed = reused;
 			let approvalPatchCalls = 0;
+			let chatFileLinkPatchCalls = 0;
 			let modelEffortPatchCalls = 0;
 			return runInNewContext(`(async () => {\n${program}\n})()`, {
 				join: path.join, dirname: path.dirname, sep: path.sep, delimiter: path.delimiter,
 				UNSCOPED_SEED_PLUGINS,
+				isRepoSeedPlugin,
 				fileURLToPath: () => path.join(f.repo, 'build/prepack-dsh-runtime.mjs'),
 				readFileSync: fs.readFileSync, readdirSync: fs.readdirSync,
 				existsSync: candidate => candidate.endsWith(`${path.sep}dsh${path.sep}lib${path.sep}bin.js`) ? installed : fs.existsSync(candidate),
 				execFileSync: (_file, args) => { if (args.includes('--version')) { return '0.2.2-rc.2\n'; } installed = true; return ''; },
 				patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
 				patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {},
+				patchDshChatFileLinks() { chatFileLinkPatchCalls++; },
 				patchDshModelEffort() { modelEffortPatchCalls++; }, prune() {}, dirSize: () => 0,
 				probeSeed(discoverPlugins) {
 					assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
+					assert.equal(chatFileLinkPatchCalls, 1, `apply chat file link patch before seed work (reused=${reused})`);
 					assert.equal(modelEffortPatchCalls, 1, `apply model effort patch before seed work (reused=${reused})`);
 					return discoverPlugins();
 				},

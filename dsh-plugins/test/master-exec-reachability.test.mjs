@@ -189,6 +189,8 @@ test('only the execution preset and registered member guidance opt into conclusi
   assert.match(execPrompt, /明确要求[^\n]*收尾/);
   assert.match(execPrompt, /背景[^\n]*解决方案[^\n]*Mermaid[^\n]*参考文献/);
   assert.match(execPrompt, /present[^\n]*ui_card[^\n]*本执行会话/);
+  assert.match(execPrompt, /参考文献用可点击的 <a href="…">/);
+  assert.match(execPrompt, /conclusionPath[^\n]*present 回执/);
   assert.match(execPrompt, /不替代 master_report/);
   assert.match(execPrompt, /轻任务[^\n]*回报「完成」之前交付/);
   assert.match(execPrompt, /重任务[^\n]*终闸门[^\n]*通过后[^\n]*不重复回报/);

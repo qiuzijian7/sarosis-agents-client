@@ -13,7 +13,7 @@ export const IMAGES_GEN_SEED_PACKAGE = 'vssaros-images-gen';
 const CHAT_SURFACE_ARCHIVE_PREFIX = 'vssaros-dsh-chat-surface-';
 const PROFILE_ARCHIVES = '.vssaros/plugins';
 const CHAT_SURFACE_LOCK_RE = /file:[^\r\n"'{}\[\],]*?\/vssaros-dsh-chat-surface-[0-9A-Za-z.+-]+\.tgz/g;
-export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', IMAGES_GEN_SEED_PACKAGE]);
+export const UNSCOPED_SEED_PLUGINS = Object.freeze(['dsh-ego-browser', 'dsh-vision-router', 'dsh-better-sidebar', 'dsh-deep-ptc-mode', IMAGES_GEN_SEED_PACKAGE]);
 export const SEED_PATH_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml']);
 
 export function relativizeSeedPaths(profileDir) {
@@ -86,28 +86,55 @@ export function assertSeedComputerUsePolicy(profileDir, plugins) {
  * Version-only cache identity misses same-version plugin fixes and makes installed-app startup
  * refresh stale plugins again; an unreadable entry gets a stable sentinel instead of hiding it.
  */
+export function pluginEntrySnapshot(source) {
+	const manifest = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+	const main = typeof manifest.main === 'string' && manifest.main ? manifest.main : path.join('lib', 'index.js');
+	const rel = main.replace(/\\/g, '/').replace(/^\.\//, '');
+	const files = new Set([rel]);
+	const devWorkspace = fs.existsSync(path.join(source, 'dev', 'package.json'));
+	const walk = subdir => {
+		for (const entry of fs.readdirSync(path.join(source, subdir), { withFileTypes: true })) {
+			if (entry.name === 'node_modules' || entry.name.startsWith('.') || (devWorkspace && subdir === '.' && entry.name === 'dev')) { continue; }
+			const file = subdir === '.' ? entry.name : `${subdir}/${entry.name}`;
+			if (entry.isDirectory()) { walk(file); }
+			else if ((entry.isFile() || entry.isSymbolicLink()) && /\.[cm]?js$/.test(entry.name)) { files.add(file); }
+		}
+	};
+	walk(path.dirname(rel));
+	return new Map([...files].sort().map(file => [file,
+		fs.readFileSync(path.join(source, file), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')]));
+}
+
 export function pluginEntryFingerprint(source) {
 	try {
-		const manifest = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
-		const main = typeof manifest.main === 'string' && manifest.main ? manifest.main : path.join('lib', 'index.js');
-		const rel = main.replace(/\\/g, '/').replace(/^\.\//, '');
-		const files = new Set([rel]);
-		const devWorkspace = fs.existsSync(path.join(source, 'dev', 'package.json'));
-		const walk = subdir => {
-			for (const entry of fs.readdirSync(path.join(source, subdir), { withFileTypes: true })) {
-				if (entry.name === 'node_modules' || entry.name.startsWith('.') || (devWorkspace && subdir === '.' && entry.name === 'dev')) { continue; }
-				const file = subdir === '.' ? entry.name : `${subdir}/${entry.name}`;
-				if (entry.isDirectory()) { walk(file); }
-				else if ((entry.isFile() || entry.isSymbolicLink()) && /\.[cm]?js$/.test(entry.name)) { files.add(file); }
-			}
-		};
-		walk(path.dirname(rel));
-		const snapshot = JSON.stringify([...files].sort().map(file => [file,
-			fs.readFileSync(path.join(source, file), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')]));
+		const snapshot = JSON.stringify([...pluginEntrySnapshot(source)]);
 		return crypto.createHash('sha1').update(snapshot).digest('hex').slice(0, 8);
 	} catch {
 		return 'unreadable';
 	}
+}
+
+/**
+ * Name the entry files that differ between the repository plugin and the seed copy.
+ * Uses the same snapshot as pluginEntryFingerprint so the diagnosis cannot disagree with the gate.
+ */
+export function seedEntryDiff(source, installed) {
+	let repo, seed;
+	try { repo = pluginEntrySnapshot(source); } catch { return ['<repository entry unreadable>']; }
+	try { seed = pluginEntrySnapshot(installed); } catch { return ['<seed entry unreadable>']; }
+	const diff = [];
+	for (const file of new Set([...repo.keys(), ...seed.keys()])) {
+		const a = repo.get(file), b = seed.get(file);
+		if (b === undefined) { diff.push(`${file} (missing in seed)`); }
+		else if (a === undefined) { diff.push(`${file} (only in seed)`); }
+		else if (a !== b) { diff.push(`${file} (content)`); }
+	}
+	return diff.sort();
+}
+
+/** Equal unreadable entries are not evidence that the shipped code matches. */
+export function matchesSeedPluginEntry(source, installed, fingerprint = pluginEntryFingerprint(source)) {
+	return fingerprint !== 'unreadable' && fingerprint === pluginEntryFingerprint(installed);
 }
 
 /** Keep the directory's complete payload, not npm's publish whitelist; skip only development node_modules. */

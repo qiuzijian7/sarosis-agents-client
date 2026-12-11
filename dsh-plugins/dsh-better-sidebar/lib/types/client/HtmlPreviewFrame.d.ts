@@ -21,6 +21,8 @@ export interface HtmlPreviewFrameProps {
     sandboxed: boolean;
     /** The page base; injected for tests. Defaults to `hostHttpBase()`. */
     baseUrl?: string;
+    /** Only the saved-file editor may opt into opening local references. */
+    onReference?: (href: string, signal: AbortSignal) => void;
 }
 /**
  * Render the HTML preview. Browser / unsandboxed desktop: route-src iframe,

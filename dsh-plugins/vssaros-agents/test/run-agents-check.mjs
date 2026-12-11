@@ -679,7 +679,7 @@ check('侧栏 SSR 版（lib/sideview.js）已随工作台删除', !fs.existsSync
 		// ★ 2026-11-06：团队总线（含契约修订 2）、团队步骤记忆（模型提炼）、DS Bot 团队离线导入
 		'team-bus.test.mjs', 'step-memory.test.mjs', 'ds-bot-import.test.mjs',
 		// ★ 2026-11-09：创建链的纯函数回归 + HTTP 级集成测试（假 ctx 真跑 apply）
-		'create.test.mjs', 'create-http.test.mjs', 'lazy-preset-fill.test.mjs', 'plugin-source.test.mjs']) {
+		'create.test.mjs', 'create-http.test.mjs', 'lazy-preset-fill.test.mjs', 'plugin-source.test.mjs', 'master-bot-session.test.mjs']) {
 		const r = spawnSync(process.execPath, [path.join(HERE, t)], { encoding: 'utf8' });
 		const last = String(r.stdout || '').trim().split('\n').filter(Boolean).pop()
 			|| String(r.stderr || '').slice(0, 120);

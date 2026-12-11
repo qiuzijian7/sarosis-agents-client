@@ -12,7 +12,14 @@ foreach ($installer in @('.build/win32-x64/user-setup/VsSarosUserSetup.exe')) {
 
 Write-Host "=== EXE preflight: seed / staging / model ==="
 node build/saros/pack-optimization.mjs --check-seed
-if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] Bundled seed preflight failed; EXE generation aborted" -ForegroundColor Red; exit 1 }
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "[ERROR] Bundled seed preflight failed; EXE generation aborted" -ForegroundColor Red
+  Write-Host "[HINT] Rebuild the seed after all plugin generating/refresh steps, then retry:" -ForegroundColor Yellow
+  Write-Host "[HINT]   node build/prepack-dsh-runtime.mjs --incremental-seed" -ForegroundColor Yellow
+  Write-Host "[HINT] If plugins were generated after the seed archive, run a full seed rebuild:" -ForegroundColor Yellow
+  Write-Host "[HINT]   node build/prepack-dsh-runtime.mjs --force" -ForegroundColor Yellow
+  exit 1
+}
 node build/saros/pack-optimization.mjs --check-staging $vsOutRoot
 if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] Staging build identity preflight failed; EXE generation aborted" -ForegroundColor Red; exit 1 }
 node build/saros/pack-optimization.mjs --check-model $vsOutRoot
@@ -178,6 +185,16 @@ if ($dshRuntimeMissing.Count -gt 0) {
   exit 1
 }
 Write-Host "[OK] 内置 dsh 运行时 $bundledDsh 关键构件齐全 ($appStaging\dsh-runtime)"
+
+# Check the payload Inno will use: a plugin-only fast pack can retain an older runtime.
+$previousStagedRuntime = $env:VSSAROS_STAGED_DSH_RUNTIME
+try {
+  $env:VSSAROS_STAGED_DSH_RUNTIME = Join-Path $appStaging "dsh-runtime\$bundledDsh"
+  node --test --test-timeout=30000 build/saros/patch-dsh-chat-file-links.test.mjs
+  if ($LASTEXITCODE -ne 0) { Write-Error "Staged chat file link regression tests failed; rebuild full staging"; exit 1 }
+} finally {
+  $env:VSSAROS_STAGED_DSH_RUNTIME = $previousStagedRuntime
+}
 
 function Invoke-InnoTask {
   param([string]$Task)

@@ -394,7 +394,7 @@ suite('desktop 模式：IDE 主窗口不许露面（点登录也不许）', () =
 		assert.ok(implAt > 0, '`dshViewHost` 必须有 `waitForSelector` 实现 ✗');
 		const impl = host.slice(implAt, host.indexOf('\n\tasync ', implAt + 1) > 0 ? host.indexOf('\n\tasync ', implAt + 1) : implAt + 2000);
 		assert.match(impl, /document\.querySelector/, '必须真的查 DOM ✗');
-		assert.match(impl, /Date\.now\(\) >= deadline[\s\S]{0,80}return false/, '超时必须返回 false（不许无限轮询 ✗）');
+		assert.match(impl, /waitForViewSelector\([\s\S]+?timeoutMs,/, '必须把调用方的超时传给有界探针');
 
 		const service = stripComments(read(SERVICE));
 		assert.match(service, /waitViewSelector\(viewId: string, selector: string, timeoutMs = 9_000\): Promise<boolean> \{[\s\S]{0,200}WaitViewSelector/,

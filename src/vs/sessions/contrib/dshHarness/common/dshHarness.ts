@@ -1028,6 +1028,12 @@ export const enum DshHarnessChannelCommand {
 	// ★ 2026-11-09 单版本模型：`InstallRuntime` / `SetCurrentRuntime` 已删除 ——
 	//   dsh 只有一个随包内置版本，运行期既不能安装也不能切换。
 	CreateView = 'createView',
+	/**
+	 * 「新增一个聊天窗口」（B 方案 desktop-only 壳）：在**当前窗口**里再挂一栏独立聊天视图。
+	 * 入参 `{ windowId, mainViewId }`，返回新视图 id；壳按布局树为每格单独设置原生视图的边界。
+	 * 不新建 BrowserWindow（与「另开独立 dsh」区分）。
+	 */
+	SplitDesktopChat = 'splitDesktopChat',
 	LayoutView = 'layoutView',
 	SetViewVisible = 'setViewVisible',
 	/**
@@ -1346,6 +1352,9 @@ export const enum DshHarnessChannelCommand {
  *   本常量为下限（DOM 标题条 ≥ 原生窗控带 ⇒ 两者同色连成一条，台阶消失）。
  */
 export const DSH_DESKTOP_CAPTION_H = 33;
+
+/** 轻量桌面的附加聊天窗格上限，不含主栏。 */
+export const DSH_DESKTOP_SPLIT_LIMIT = 6;
 
 /** dsh Host 侧 `@vssaros/dsh-worktree` 返回的只读快照（IDE 侧只把它当镜像，不在这层执行 git）。 */
 export interface IDshWorktreeHostSnapshot {

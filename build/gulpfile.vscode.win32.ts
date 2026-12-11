@@ -22,7 +22,10 @@ const require = createRequire(import.meta.url);
 
 const repoPath = path.dirname(import.meta.dirname);
 const commit = getVersion(repoPath);
-const buildPath = (arch: string) => path.join(path.dirname(repoPath), `VSCode-win32-${arch}`);
+const buildRoot = process.env['VSSAROS_PACKAGE_ROOT'] ? path.resolve(process.env['VSSAROS_PACKAGE_ROOT']) : path.dirname(repoPath);
+const buildPath = (arch: string) => process.env['VSSAROS_WIN32_STAGING']
+	? path.resolve(process.env['VSSAROS_WIN32_STAGING'])
+	: path.join(buildRoot, `VSCode-win32-${arch}`);
 const setupDir = (arch: string, target: string) => path.join(repoPath, '.build', `win32-${arch}`, `${target}-setup`);
 const innoSetupPath = path.join(path.dirname(path.dirname(require.resolve('innosetup'))), 'bin', 'ISCC.exe');
 const signWin32Path = path.join(repoPath, 'build', 'azure-pipelines', 'common', 'sign-win32.ts');

@@ -2,6 +2,11 @@
 
 2026-11-06 起，版本说明写在这里，不再追加到 package.json 的 description：插件管理器的 `list_bundles` 会把 description 原样交给模型，之前这段累计到 2 万多字。
 
+## 0.2.402（2026-12-10）
+
+- **随包插件与宿主启动链路同步**：botSession / index 与 dshHostSupervisor、dshPluginActivation、profile 种子一同更新；模式清单与工具快照保持一致。
+- **版本快照同步**：`doc/agent-team-frameworks.html` / `doc/superagent-mockups/agent-team-usage.html` 的 `data-agents-version` / `data-chat-surface-version` 跟随本次 bump。
+
 ## 0.2.401（2026-12-06）
 
 - **随包插件版本收口**：配合 `0.2.3-alpha.4` bundled runtime 升级与随包产物统一，preset 生成物与清单保持与生成器真源一致。

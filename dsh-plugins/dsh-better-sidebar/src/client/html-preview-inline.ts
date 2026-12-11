@@ -23,6 +23,8 @@
  * remains the primary boundary (no `allow-same-origin` is ever added).
  */
 
+import { prepareHtmlPreviewReferences, type HtmlPreviewReferences } from './html-preview-references.ts'
+
 /** One fetched local resource, already in memory. */
 export interface InlineResource {
   readonly bytes: Uint8Array
@@ -252,8 +254,10 @@ export async function inlineHtmlDocument(
   html: string,
   documentUrl: string,
   fetchResource: FetchInlineResource,
+  references?: HtmlPreviewReferences,
 ): Promise<string> {
   const doc = new DOMParser().parseFromString(html, 'text/html')
+  const bridge = references === undefined ? undefined : prepareHtmlPreviewReferences(doc, references)
   const baseElement = doc.querySelector('base[href]')
   let baseUrl = documentUrl
   const authoredBase = baseElement?.getAttribute('href')
@@ -335,11 +339,20 @@ export async function inlineHtmlDocument(
   const head = doc.head ?? doc.documentElement
   const charset = doc.createElement('meta')
   charset.setAttribute('charset', 'utf-8')
-  head.prepend(charset)
   const csp = doc.createElement('meta')
   csp.setAttribute('http-equiv', 'Content-Security-Policy')
-  csp.setAttribute('content', "object-src 'none'")
+  csp.setAttribute('content', bridge === undefined
+    ? "object-src 'none'"
+    : `object-src 'none'; script-src 'nonce-${bridge.nonce}'; frame-src 'none'; form-action 'none'`)
+  // Chromium conceals nonce attributes on connected elements, including
+  // inert documents. Serialize the trusted tag separately so the second
+  // parse (inside the blob iframe) receives the same nonce as its CSP.
+  const placeholder = bridge === undefined ? undefined : doc.createComment(`sidebar-reference-${bridge.nonce}`)
+  if (placeholder !== undefined) head.prepend(placeholder)
   head.prepend(csp)
+  head.prepend(charset)
 
-  return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`
+  const serialized = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`
+  if (bridge === undefined || placeholder === undefined) return serialized
+  return serialized.replace(`<!--${placeholder.data}-->`, () => `<script nonce="${bridge.nonce}">${bridge.textContent}</script>`)
 }

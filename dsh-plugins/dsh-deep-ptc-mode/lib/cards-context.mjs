@@ -18,7 +18,7 @@ import { runCardCommand } from './card-runner.mjs';
 import { CARD_EXAMPLES_REGISTRATION, CARD_SKILL_REGISTRATION } from './card-skill.mjs';
 import { CARD_COMMAND, CARD_SIZES, CARD_TOOL, CARDS_KEY, MAX_ID, readCardInput, ANSWERED, FAILED, OPEN, STOPPED, STOPPING } from './cards.mjs';
 import { MAX_QUESTIONS, QUESTION_KIND, QUESTION_TYPES, readAnswers, readQuestionInput } from './card-questions.mjs';
-import { CARDS_EVENT, STATE_VERSION, archivedReason, blankCards, cardsDigest, foldCardsState, latestOf, parseCardsState, records } from './card-state.mjs';
+import { CARDS_EVENT, STATE_VERSION, archivedReason, blankCards, cardsDigest, foldCardsState, hasPresentedConclusion, latestOf, parseCardsState, records } from './card-state.mjs';
 import { NO_SESSION, answerView, coded, deliver, replyView } from './model-view.mjs';
 
 // Keep the 2.1.0 wire texts: cached clients compare them literally.
@@ -101,6 +101,7 @@ function cardToolDefinition(store) {
       lines: { type: 'array', description: 'Shorthand for a leading rows block.', items: { type: 'object', additionalProperties: false,
         properties: { label: { type: 'string' }, value: { type: 'string' } }, required: ['label', 'value'] } },
       note: { type: 'string', description: 'Footnote, up to 400 characters.' },
+      conclusionPath: { type: 'string', description: 'Open a conclusion HTML in the current session preview. Set to the exact absolute HTML path returned by a successful present call in this turn. Use a display card with a short conclusion and no run or reply actions.' },
       actions: { type: 'array', description: 'Up to 4 buttons. Each needs run, reply or both.', items: {
         type: 'object', additionalProperties: false, required: ['label'], properties: {
           id: { type: 'string', description: 'Stable button id.' },
@@ -129,7 +130,11 @@ function cardToolDefinition(store) {
       }
       const parsed = readCardInput(args);
       if (parsed.issues !== undefined) throw new Error(parsed.issues.join('; '));
-      const { state, version } = await post(store, session, cardId(args, `card-${store.read(session).seq + 1}`), parsed.card);
+      const before = store.read(session);
+      if (parsed.card.conclusionPath !== undefined && !hasPresentedConclusion(before, parsed.card.conclusionPath)) {
+        throw new Error('conclusionPath must match an HTML file successfully presented in this conversation and turn');
+      }
+      const { state, version } = await post(store, session, cardId(args, `card-${before.seq + 1}`), parsed.card);
       // An interactive card asks for the user's decision: wait for it. A display card does not.
       const asks = (version.actions ?? []).some(action => action.reply);
       return { id: version.id, rev: version.rev, turn: version.turn, phase: version.phase, shown: 'the user sees this card now',

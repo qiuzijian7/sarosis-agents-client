@@ -33,6 +33,7 @@ import { dshDesktopEditingKeys, isDshDesktopMenuAction, type DshDesktopMenuActio
 import { resolveViewUrl } from '../common/dshPluginPage.js';
 import { DshAuthWarmup, sameAuthConnection } from '../common/dshAuthWarmup.js';
 import { hostRestartingPageUrl, shouldReloadHostUnavailableView, unavailablePageUrl } from '../common/dshViewHostUnavailable.js';
+import { waitForViewSelector } from '../common/dshViewSelector.js';
 import { isUpdateStandbyAction } from '../common/dshUpdateStandby.js';
 import { IViewLoadRetryState, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
 import { DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
@@ -82,7 +83,13 @@ const PAGE_MAX_BLANK_RELOADS = 2;
 //   null（会话），而页签条还按 localStorage 记着「主页」⇒ 用户看到的就是"主页突然变回会话页" ✗✗。
 //   补一条**面板真的渲染出来了**的判据（根标记只在被显示时挂载）。⚠ 仍不能写作"我们的插件 loaded"那种
 //   在认证失败页也会为真的标志（见上一段教训）；根标记要求槽帧真的渲染成功 ⇒ 认证失败页里不存在 ✓。
-const PAGE_ALIVE_PROBE = '!!(document.querySelector("[data-composer-card]") || document.querySelector("[data-chat-flow-kind]") || document.getElementById("vssaros-connect-status") || document.querySelector("[data-vssaros-wb-tabs]") || document.querySelector("[data-vssaros-wb-full]"))';
+// ★ 2026-12-10（用户报「打开设置 → 插件页会触发重启」——日志实证是同一看门狗误判的另一种面板）：
+//   `PluginsSettingsLink` 挂载即 `close() + openPlugins()` ⇒ `ctx.layout.selectPanel('plugins')`，
+//   官方布局在 `activePanelId !== null` 时给主栏挂 `[data-global-panel]`（AppFrame.tsx 的 MainPanel）。
+//   main 槽单选 ⇒ composer / chat-flow 都不在 DOM，45s 后 `looks blank — reloading (1/2)`、再 45s `(2/2)`
+//   ⇒ 用户看到"页面重启"并回到会话页；日志里没有应用退出 / Host 重启 / JS 错误（jsErrors:[]）。
+//   这条官方锚点只在**槽帧真的渲染出来**后存在 ⇒ 认证失败页不会误判为活着（守住 2026-10-12 的教训）✓。
+const PAGE_ALIVE_PROBE = '!!(document.querySelector("[data-composer-card]") || document.querySelector("[data-chat-flow-kind]") || document.getElementById("vssaros-connect-status") || document.querySelector("[data-vssaros-wb-tabs]") || document.querySelector("[data-vssaros-wb-full]") || document.querySelector("[data-global-panel]"))';
 /**
  * 白屏现场诊断：把**页面自己**的可观测量抓回日志（没有 DevTools 也能事后查）。
  *
@@ -1199,20 +1206,13 @@ export class DshViewHost extends Disposable {
 		}
 		// 选择器来自调用方的常量 ⇒ 只做一次 JSON 转义，不拼进模板做二次求值
 		const script = `!!document.querySelector(${JSON.stringify(selector)})`;
-		const deadline = Date.now() + Math.max(0, timeoutMs);
-		for (;;) {
-			try {
-				if (await slot.view.webContents.executeJavaScript(script, true)) {
-					return true;
-				}
-			} catch {
-				// 导航中 / 渲染进程刚重建：这一刻执行不了是正常的，继续轮询
-			}
-			if (Date.now() >= deadline) {
-				return false;
-			}
-			await new Promise<void>(resolve => setTimeout(resolve, 120));
-		}
+		const contents = slot.view.webContents;
+		const startedAt = performance.now();
+		// webContents.executeJavaScript waits for full load; the main frame can answer while resources are still loading.
+		const ready = await waitForViewSelector(async () => (await contents.mainFrame.executeJavaScript(script)) === true,
+			timeoutMs, () => contents.isDestroyed() || this._views.get(viewId) !== slot);
+		this._logService.info(`[dshHarness] view ${viewId} selector ${ready ? 'ready' : 'timeout'} after ${Math.round(performance.now() - startedAt)}ms (budget ${timeoutMs}ms)`);
+		return ready;
 	}
 
 	/**

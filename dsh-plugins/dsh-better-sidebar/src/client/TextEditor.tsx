@@ -52,6 +52,7 @@ import { MdToc } from './md-toc.tsx'
 import { splitMermaidBlocks } from './mermaid-blocks.ts'
 import { localeSignature, t } from './locales.ts'
 import { HtmlPreviewFrame } from './HtmlPreviewFrame.tsx'
+import { openSidebarFile } from './sidebar-file.ts'
 import type { EditorToolbarState, FileViewerProps } from './service.ts'
 import css from './sidebar.module.css'
 
@@ -213,6 +214,16 @@ export function TextEditor(props: FileViewerProps) {
   }, [markdownSurfaceRef])
   const markdown = viewerId === 'markdown'
   const html = viewerId === 'html'
+  const openHtmlReference = useCallback((href: string, signal: AbortSignal): void => {
+    void (async () => {
+      try {
+        const resolved = await api.resolveHtmlReference({ sessionId: scope.sessionId, cwd: scope.cwd }, path, href, signal)
+        if (!signal.aborted) openSidebarFile(ctx, scope.sessionId, resolved.path, { line: resolved.line, cwd: scope.cwd })
+      } catch (error) {
+        if (!signal.aborted) console.warn('[dsh-better-sidebar] HTML reference open refused', error)
+      }
+    })()
+  }, [ctx, scope.sessionId, scope.cwd, path])
   /** Newline-delimited JSON: it has its own preview (one card per record) on
    *  top of the shared editable CodeMirror surface. */
   const jsonl = viewerId === 'jsonl'
@@ -1241,6 +1252,7 @@ export function TextEditor(props: FileViewerProps) {
             src={htmlUrl(scope, path)}
             title={path}
             sandboxed={!htmlNoSandbox}
+            onReference={openHtmlReference}
           />
         </>
       )}

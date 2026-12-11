@@ -31,6 +31,9 @@ const HOST = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-browse
 const FULL_WINDOW = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-browser/dshFullWindowContribution.ts');
 const VIEW_HOST = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-main/dshViewHost.ts');
 const SERVICE = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-browser/dshHarnessService.ts');
+const CHANNEL = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts');
+const APP = path.join(ROOT, 'src/vs/code/electron-main/app.ts');
+const DESKTOP_WINDOW = path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/electron-main/dshDesktopWindowMainService.ts');
 
 const read = (p) => fs.readFileSync(p, 'utf8');
 /** 去掉注释再断言代码（注释里也写着这些关键词 ⇒ 不去掉会假绿 ✗）。 */
@@ -186,6 +189,53 @@ check('宿主：必须有 case 且走 splitDshChatPane（按发起请求的视�
 	const src = stripComments(read(HOST));
 	assert.ok(/case 'splitChatPane':/.test(src), '宿主必须有 case（漏了 = 点了没反应 ✗）');
 	assert.ok(/splitDshChatPane\(viewId\)/.test(src), '必须按 viewId 定位是哪扇窗口（不按 viewId 就不知道该分屏谁）✗');
+});
+
+check('★ 宿主：IDE 内嵌聊天页也必须有反应（回退到新开桌面窗口，不许静默）', () => {
+	const src = stripComments(read(HOST));
+	assert.ok(/viewId\.startsWith\('dsh-desk-'\)[\s\S]{0,200}splitDshChatPane\(viewId\)/.test(src),
+		'桌面窗口视图必须继续走分屏（不能改弹独立窗口）✗');
+	assert.ok(/openDshFullWindow\(\{\s*newWindow:\s*true\s*\}\)/.test(src),
+		'非桌面窗口视图必须回退到 openDesktopWindow 的同一宿主入口（否则 IDE 内嵌聊天页点了没反应 ✗）✗');
+	assert.ok(/没能新增一个聊天窗口/.test(src), '失败必须给用户明确反馈（不许静默）✗');
+	// ★ 行为级：把 case 里那段选择表达式真跑一遍，防止"源码里出现过这个字符串"式的假绿。
+	//   ⚠ check() 的执行器是同步的 ⇒ 这里必须用同步桩，不许返回 Promise（否则断言不会被等）。
+	const start = src.indexOf("const ok = viewId.startsWith('dsh-desk-')");
+	assert.ok(start > 0, '找不到分支起点 ✗');
+	const expression = src.slice(start + 'const ok = '.length, src.indexOf(';', start))
+		.replace(/\bawait\s+/g, '');
+	const runCase = vm.runInNewContext(`((viewId, splitDshChatPane, openDshFullWindow) => ${expression})`, {
+		vm, console, Promise, String, Error,
+	});
+	const calls = [];
+	const split = id => { calls.push(['split', id]); return true; };
+	const open = args => { calls.push(['open', args]); return true; };
+	runCase('dsh-desk-chat-w2-abc', split, open);
+	runCase('dsh-chat-w1-abc', split, open);
+	assert.deepStrictEqual(calls.filter(c => c[0] === 'split'), [['split', 'dsh-desk-chat-w2-abc']],
+		'桌面窗口视图必须只走分屏（不能改弹独立窗口）✗');
+	// ⚠ vm 里的对象来自另一个 realm ⇒ 不能拿 deepStrictEqual 比（原型不同会假红）⇒ 逐字段断言。
+	const opened = calls.filter(c => c[0] === 'open');
+	assert.strictEqual(opened.length, 1, 'IDE 内嵌视图必须恰好触发一次开窗 ✗');
+	assert.strictEqual(opened[0][1]?.newWindow, true,
+		'IDE 内嵌视图必须另开一扇桌面窗口（newWindow: true）✗');
+});
+
+check('★ desktop-only：必须在当前窗口内分出一栏聊天，不另开桌面窗口', () => {
+	const channel = stripComments(read(CHANNEL));
+	const app = stripComments(read(APP));
+	const desktop = stripComments(read(DESKTOP_WINDOW));
+	const shell = stripComments(read(path.join(ROOT, 'src/vs/sessions/electron-browser/dshDesktop.ts')));
+	const protocol = stripComments(read(path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/common/dshHarness.ts')));
+	assert.ok(/SplitDesktopChat = 'splitDesktopChat'/.test(protocol), '必须有同窗口分屏的通道命令 ✗');
+	assert.ok(/case DshHarnessChannelCommand\.SplitDesktopChat:/.test(channel) && /this\._views\.create\(viewId, windowId, 'chat'/.test(channel),
+		'主进程必须在同一 windowId 下建第二个 chat 视图 ✗');
+	assert.ok(!/openNewDesktopWindow|newWindow: true/.test(app + channel + desktop),
+		'不许再注入另开独立桌面窗口的入口（用户明确否决）✗');
+	assert.ok(/new DshDesktopSplitChrome\(/.test(shell) && /computePaneGeometry\(/.test(shell) && /DshHarnessChannelCommand\.SplitDesktopChat/.test(shell),
+		'壳页必须把 #root 分成多栏并调用分屏命令 ✗');
+	assert.ok(/OnDidPageEvent/.test(shell) && /splitChatPane/.test(shell),
+		'壳页必须订阅页面事件来接住按钮命令 ✗');
 });
 
 check('★ 渲染侧：必须真的排成**两栏**（两个视图 + 两条 bounds + 独立会话 + 独立分区）', () => {

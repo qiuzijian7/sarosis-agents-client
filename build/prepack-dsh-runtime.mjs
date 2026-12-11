@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, leaveSeedImagesGenInactive, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, leaveSeedImagesGenInactive, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
@@ -40,10 +40,11 @@ import { patchDshSessionSurface } from './saros/patch-dsh-session-surface.mjs';
 import { patchDshForgeGithub } from './saros/patch-dsh-forge-github.mjs';
 import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approval.mjs';
 import { patchDshSkillMenu } from './saros/patch-dsh-skill-menu.mjs';
+import { patchDshChatFileLinks } from './saros/patch-dsh-chat-file-links.mjs';
 import { patchDshModelEffort } from './saros/patch-dsh-model-effort.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const UNSCOPED_VENDORED = new Set([...UNSCOPED_SEED_PLUGINS, 'dsh-deep-ptc-mode']);
+const UNSCOPED_VENDORED = new Set(UNSCOPED_SEED_PLUGINS);
 const manifestPath = join(root, 'dsh-plugins', 'dsh-compat.json');
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
@@ -119,6 +120,8 @@ async function safeBuildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			const { tryIncrementalSeed } = await import('./saros/incremental-profile-seed.mjs');
 			const result = await tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion, pnpmShimDir: buildPnpmShimDir });
 			if (result.ok) {
+				patchDshForgeGithub(join(runtimeDir, 'profile-seed', 'profiles', 'vssaros'));
+				scrubSeedSessions(join(runtimeDir, 'profile-seed'));
 				console.log(result.changed.length
 					? `[prepack-dsh] 增量 seed 完成（${result.changed.length} 个插件：${result.changed.join(', ')}），跳过整树重建与 Host 冷启动`
 					: '[prepack-dsh] 增量 seed：插件版本无变化，跳过');
@@ -253,6 +256,7 @@ if (existsSync(bin) && !force) {
 		patchDshForgeGithub(target);
 		patchDshFullAccessApproval(target);
 		patchDshSkillMenu(target);
+		patchDshChatFileLinks(target);
 		patchDshModelEffort(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
@@ -295,6 +299,7 @@ patchDshSessionSurface(target);
 patchDshForgeGithub(target);
 patchDshFullAccessApproval(target);
 patchDshSkillMenu(target);
+patchDshChatFileLinks(target);
 patchDshModelEffort(target);
 prune(target);
 console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
@@ -349,7 +354,7 @@ function discoverRepoPluginDirs(baseDir) {
 		const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 		const name = typeof pkg?.name === 'string' ? pkg.name : '';
 		if (name === '@vssaros/dsh-computer') { continue; } // Retired even if a local checkout still has the source.
-		if (name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || UNSCOPED_VENDORED.has(name)) {
+		if (isRepoSeedPlugin(name)) {
 			out.push(dir);
 		} else {
 			skipped.push(`${entry.name}（包名 ${name || '空'}）`);
@@ -455,14 +460,19 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	].filter(p => existsSync(join(p, 'package.json')));
 	const wantPlugins = {};
 	const wantFingerprints = {};
+	const repoEntries = [];
 	let chatSurfaceSource;
 	for (const src of pluginSources) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
 		wantPlugins[pkg.name] = pkg.version;
 		wantFingerprints[pkg.name] = pluginEntryFingerprint(src);
+		if (isRepoSeedPlugin(pkg.name)) {
+			repoEntries.push([pkg.name, src]);
+		}
 		if (pkg.name === CHAT_SURFACE_SEED_PACKAGE) { chatSurfaceSource = src; }
 	}
 	if (!chatSurfaceSource) { throw new Error('Missing chat-surface source for profile seed'); }
+	const entryGaps = () => repoEntries.filter(([name, src]) => !matchesSeedPluginEntry(src, join(profileDir, 'node_modules', ...name.split('/')), wantFingerprints[name])).map(([name]) => `${name}（入口内容不同）`);
 	if (existsSync(markerPath)) {
 		const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
 		// ★ 2026-11-30：版本相同但入口 JS 改了也必须重建 —— 否则安装包带着旧种子，
@@ -473,6 +483,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			//   而 marker 与清单恰好一致 ⇒ 永不自愈 ⇒ 装机后首启还要 `dsh plugin add`（需 pnpm）✗。
 			//   ⇒ 命中 marker 之后**仍要按磁盘对账**，缺一个/版本不符就重建（而不是"已是最新"）。
 			const gaps = seedPluginGaps(profileDir, wantPlugins);
+			gaps.push(...entryGaps());
 			try {
 				assertSeedComputerUsePolicy(profileDir, marker.plugins);
 				assertSeedImagesGenInactive(profileDir);
@@ -486,10 +497,12 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 				//   ⇒ 幂等跳过之前也补跑一次断链清理（和 prune 一样是幂等自愈，秒级）。
 				relativizeSeedPaths(profileDir);
 				prune(profileDir, 'profile seed');
-				const afterPruneGaps = seedPluginGaps(profileDir, wantPlugins);
+				const afterPruneGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps()];
 				if (afterPruneGaps.length) {
 					throw new Error(`cached profile seed lost required plugins after prune: ${afterPruneGaps.join(', ')}`);
 				}
+				patchDshForgeGithub(profileDir);
+				scrubSeedSessions(seed);
 				writeShippedWorkspaceConfig();
 				console.log('[prepack-dsh] profile seed 已是最新，跳过');
 				return;
@@ -606,20 +619,45 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	} catch (e) {
 		console.log(`[prepack-dsh] ⚠ 写 pnpm build 审批失败（pnpm 10+ 可能因此拦下种子构建）：${String(e?.message ?? e).split('\n')[0]}`);
 	}
+	const packages = [];
+	const specs = [];
 	for (const src of pluginSources) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
-		// 不可变 tgz 避免下一次 pnpm add 重新导入全部 file: 目录；归档留在 profile 内，可搬运。
+		// 不可变 tgz 留在 profile 内；安装后把依赖和锁文件改写为可搬运的相对路径。
 		const flat = pkg.name.replace(/^@/, '').replace(/\//g, '-');
 		const archive = pkg.name === CHAT_SURFACE_SEED_PACKAGE
 			? await archiveChatSurfaceSeedPlugin(src, profileDir)
 			: await archiveSeedPlugin(src, join(profileDir, '.vssaros', 'plugins', `${flat}-${pkg.version}.tgz`));
-		dsh(['plugin', '--profile', 'vssaros', 'add', `file:${archive.replace(/\\/g, '/')}`]);
-		const installed = join(profileDir, 'node_modules', ...pkg.name.split('/'), 'package.json');
-		if (!existsSync(installed)) {
-			throw new Error(`seed 插件安装失败：${pkg.name}`);
-		}
-		console.log(`[prepack-dsh] seed plugin: ${pkg.name}@${pkg.version}`);
+		specs.push(`file:${archive.replace(/\\/g, '/')}`);
+		packages.push({ name: pkg.name, version: pkg.version });
 	}
+	// The Windows pnpm shim runs through cmd.exe, which caps command lines at 8191 characters.
+	// Leave room for the executable, quoting, and registry flags while avoiding per-plugin installs.
+	const specBudget = 5_000;
+	let batch = [];
+	let batchLength = 0;
+	for (const spec of specs) {
+		const length = spec.length + 3;
+		if (batch.length && batchLength + length > specBudget) {
+			dsh(['plugin', '--profile', 'vssaros', 'add', ...batch]);
+			batch = [];
+			batchLength = 0;
+		}
+		batch.push(spec);
+		batchLength += length;
+	}
+	if (batch.length) {
+		dsh(['plugin', '--profile', 'vssaros', 'add', ...batch]);
+	}
+	for (const { name, version } of packages) {
+		const installed = join(profileDir, 'node_modules', ...name.split('/'), 'package.json');
+		if (!existsSync(installed) || JSON.parse(readFileSync(installed, 'utf8')).version !== version) {
+			throw new Error(`seed 插件安装失败：${name}@${version}`);
+		}
+		console.log(`[prepack-dsh] seed plugin: ${name}@${version}`);
+	}
+	// Later pnpm batches can select the registry copy of an unchanged transitive package.
+	patchDshForgeGithub(profileDir);
 	leaveSeedImagesGenInactive(profileDir);
 	// 起一次 Host 让 web 模板依赖全部落盘（首启的 pnpm 下载就发生在这步），看到 URL 行即杀。
 	console.log('[prepack-dsh] booting Host once against the seed to materialize web-template deps…');
@@ -680,7 +718,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	// ★ 2026-10-28：**先对账再写 marker** —— 写早了等于给一个残缺种子盖章"已是最新"。
 	//   装不上的插件上面已经 throw；这里挡的是"装上了但数量/版本对不上清单"的那类（例如清单在
 	//   构建中途变化、或 pnpm 把某个 file: 依赖当成没变化而跳过替换）。
-	const seedGaps = seedPluginGaps(profileDir, wantPlugins);
+	const seedGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps()];
 	if (seedGaps.length) {
 		throw new Error(`profile seed 不完整（${seedGaps.length}/${Object.keys(wantPlugins).length} 个插件没到位）：${seedGaps.join(', ')}`);
 	}
@@ -707,6 +745,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	assertSeedComputerUsePolicy(profileDir, wantPlugins);
 	assertSeedImagesGenInactive(profileDir);
 	await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
+	scrubSeedSessions(seed);
 	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);
 	if (acceptedVersionGates.size) {
@@ -903,6 +942,11 @@ function removeTreeOrThrow(abs, what) {
 	if (!removeTree(abs)) {
 		throw new Error(`无法删除 ${abs}（${what}）——请手工作业后重试`);
 	}
+}
+
+/** Do not ship generated sessions or their build-machine workspace paths. */
+function scrubSeedSessions(seed) {
+	removeTreeOrThrow(join(seed, 'sessions'), 'profile seed 不应包含构建时会话');
 }
 
 /** Windows 扩展长度路径前缀（绕过 MAX_PATH；`\\?\` 只能用在**绝对**且已规范化**的路径上）。 */

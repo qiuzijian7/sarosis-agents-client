@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createArchiveState } from '../lib/core/kbSessionArchiveSettings.js';
+import { DEFAULT_ARCHIVE_CATEGORY, archiveDefaultCategory, createArchiveState, provisionArchiveDefault } from '../lib/core/kbSessionArchiveSettings.js';
 import { bindFoundation } from '../lib/foundationRef.js';
 import * as lock from '../../vssaros-foundation/lib/lock.js';
 
@@ -12,6 +12,7 @@ const input = { sessionId: 'session-example', turn: 1, from: 11, to: 20 };
 const target = { vaultId: 'ext-00000001', category: '知识/方案' };
 const secondTarget = { vaultId: 'ext-00000002', category: '文档' };
 const defaults = { enabled: false, vaultId: null, category: null, revision: 0, changedAt: 0 };
+const defaultState = { enabled: true, vaultId: target.vaultId, category: DEFAULT_ARCHIVE_CATEGORY, revision: 1, changedAt: 1000 };
 const stateName = '.kb-session-archive.json';
 const fingerprintA = 'a'.repeat(64);
 const fingerprintB = 'b'.repeat(64);
@@ -98,6 +99,32 @@ test('default is closed and does not write archive state or run publication', as
 	assert.deepEqual(await state.pending(), []);
 	assert.equal(await state.withCurrent(0, () => assert.fail('closed callback ran')), undefined);
 	assert.deepEqual(await readdir(dir), []);
+});
+
+test('default provisioning creates the dedicated category once and never reopens a user disable', async t => {
+	const { dir, state, targets, open } = await fixture(t);
+	const category = DEFAULT_ARCHIVE_CATEGORY;
+	assert.equal(archiveDefaultCategory(category), category);
+	assert.equal(archiveDefaultCategory('会话交付'), undefined);
+	assert.equal(archiveDefaultCategory('知识库列表/../escape'), undefined);
+	const ensured = [];
+	const ensureCategory = async (vaultId, value) => {
+		ensured.push([vaultId, value]);
+		targets[0].categories.push(value);
+		targets[0].fingerprints = { [value]: fingerprintA };
+		return true;
+	};
+	assert.equal(await provisionArchiveDefault(state, { vaultId: target.vaultId, ensureCategory }), true);
+	assert.deepEqual(ensured, [[target.vaultId, category]]);
+	assert.deepEqual(await state.getSettings(), defaultState);
+	assert.equal(await state.withCurrent(1, (_settings, pin) => pin), fingerprintA);
+	assert.equal(await state.isRegistered(await state.getSettings()), true);
+	assert.equal(await provisionArchiveDefault(open(), { vaultId: target.vaultId, ensureCategory }), false);
+	assert.deepEqual(ensured, [[target.vaultId, category]]);
+	assert.equal((await state.setSettings({ enabled: false, expectedRevision: 1 })).ok, true);
+	assert.equal(await provisionArchiveDefault(open(), { vaultId: target.vaultId, ensureCategory }), false);
+	assert.equal((await open().getSettings()).enabled, false);
+	assert.ok((await readdir(dir)).includes(stateName));
 });
 
 test('target matching is exact, registered, and returns only reviewed metadata', async t => {

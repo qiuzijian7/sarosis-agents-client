@@ -37,7 +37,7 @@ import { agentModelRouteOf, applyModelSelection, prevalidateRoutes, setAgentMode
 import { botIdentityProjection } from './core/botIdentity.js';
 import { botDisplayOf, setBotDirectory } from './core/botDirectory.js';
 import { clearSessionBotHints, runtimePersonaOf, runtimeSkillsOf, runtimeToolsOf, waitForBotId } from './core/presetRuntime.js';
-import { createBotSession } from './botSession.js';
+import { createBotSession, createMasterBotPort, loadMasterBotModelSelection } from './botSession.js';
 import { writeBotIdentity } from './botIdentityWriter.js';
 import { createAgentFromDraft, deleteAgent, previewAgentDraft, readAgentDraft, resetAgentModel, resetAgentOverrides, setAgentMemoryLimits, setAgentSubagent, updateAgentFromDraft } from './create.js';
 import { draftFromAgentMd, modelCandidatesOf } from './core/create.js';
@@ -1744,6 +1744,18 @@ function applyTopLevel(ctx, config) {
 		};
 	}));
 
+	let masterRuntime;
+	ctx.inject(['agents', 'sessions', 'sessionPersistence', 'sessionQuery', 'agentDefaultModel'], child => child.effect(() => {
+		masterRuntime = {
+			agents: child.agents,
+			sessions: child.sessions,
+			persistence: child.sessionPersistence,
+			query: child.sessionQuery,
+			defaults: child.agentDefaultModel,
+		};
+		return () => { masterRuntime = undefined; };
+	}));
+
 	// 生命周期工具（2026-10-13，P2）。`hostHalf`：B1 ② 就绪后由 host 行携带 ⇒ host 面让出工具，
 	// preset 里的 toolsOnly 行继续提供（缺省 = 注册，零行为改变）。
 	ctx.effect(() => {
@@ -1966,6 +1978,24 @@ function applyTopLevel(ctx, config) {
 		/** 供后续 plane / HMR 复用同一份注册属主（见 createRegistrar 注释）。 */
 		registrar: state.registrar,
 		presetIdOf,
+		...createMasterBotPort({
+			scan: async () => (await scanAgentsFromConfig(config)).agents,
+			presetOf: (agent) => String(config.presetGrouping ?? '').trim().toLowerCase() === 'shared' && usesSharedPreset(agent)
+				? SHARED_PRESET_ID : presetIdOf(agent.id),
+			preparePreset: async (agent, presetId) => {
+				const presets = state.presets;
+				if (!presets) { throw new Error('Host 的 agentPresets 尚未就绪。'); }
+				await scheduleSync(state, config, { reason: 'master-bot', wait: true });
+				await ensureLazyPreset(presetId);
+				const key = presetId === SHARED_PRESET_ID ? SHARED_KEY : agent.id;
+				if (state.presets !== presets || presetIdFor(agent.id) !== presetId || state.registered.get(key)?.presetId !== presetId) {
+					throw new Error(`指定的 Bot ${agent.id} 没有成功注册预设。`);
+				}
+			},
+			getRuntime: () => masterRuntime && { ...masterRuntime, presets: state.presets, workspaces: state.workspaceRegistry },
+			loadAppend: loadAppendPluginRecord,
+			loadModelSelection: loadMasterBotModelSelection,
+		}),
 		registerSource: async (source) => {
 			if (!state.presets) { throw new Error('agentPresets 服务还没就绪（Host 还在启动）'); }
 			const parsed = await parseAgentSource(source);
@@ -3299,4 +3329,3 @@ export function apply(ctx, config = {}) {
 		console.warn(`[vssaros-agents] preset apply 用时 ${Date.now() - __applyT0}ms（${__who}${config?.toolsOnly ? ' / toolsOnly' : ''}${typeof config?.persona === 'string' ? ' / persona' : ''}）`);
 	}
 }
-

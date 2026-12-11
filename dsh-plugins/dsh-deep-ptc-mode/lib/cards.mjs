@@ -26,6 +26,7 @@ export const MAX_ID = 64;
 const MAX_TITLE = 120;
 const MAX_SUBTITLE = 160;
 const MAX_NOTE = 400;
+const MAX_CONCLUSION_PATH = 4096;
 const MAX_STOP_LABEL = 24;
 const MAX_COMMAND = 2000;
 const MAX_SCHEDULES = 8;
@@ -116,6 +117,13 @@ function checkPlaceholders(card, issues) {
   }
 }
 
+/** Only canonical absolute HTML paths from the host can become card targets. */
+export function isConclusionPath(path) {
+  return typeof path === 'string' && path.length <= MAX_CONCLUSION_PATH && !/[\x00-\x1f\x7f]/u.test(path)
+    && /^(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/)|\/\/[^/])/u.test(path) && /\.html?$/iu.test(path)
+    && !path.split(/[\\/]/u).some(part => part === '.' || part === '..');
+}
+
 /** Normalise one card body (tool input or stored card), or list what must be fixed. */
 export function readCardInput(value) {
   if (!objects(value)) return { issues: ['expected an object'] };
@@ -138,7 +146,12 @@ export function readCardInput(value) {
   if (blocks.length > 0) card.blocks = blocks;
   const note = text(value.note, MAX_NOTE);
   if (note !== '') card.note = note;
+  if (value.conclusionPath !== undefined) {
+    if (isConclusionPath(value.conclusionPath)) card.conclusionPath = value.conclusionPath;
+    else issues.push('conclusionPath: expected the absolute HTML path returned by present');
+  }
   const actions = readActions(value, issues);
+  if (card.conclusionPath !== undefined && actions.length > 0) issues.push('conclusionPath: use a display card without run or reply actions');
   if (actions.length > 0) card.actions = actions;
   checkPlaceholders(card, issues);
   if (issues.length > 0) return { issues };

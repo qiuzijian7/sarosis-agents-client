@@ -35,6 +35,20 @@ suite('dshHarness / 视图必须停在客户端根路径（2026-10-23 主页被�
 		assert.ok(line.includes('[data-vssaros-wb-tabs]'),
 			'必须认页签面板的根标记（主页 / 工作台在屏时 composer 本来就不在 DOM）✗');
 		assert.ok(line.includes('[data-vssaros-wb-full]'), '必须认整页面板的根标记 ✗');
+		assert.ok(line.includes('[data-global-panel]'),
+			'必须认官方布局的全局面板锚点（设置 → 插件页在屏时 composer 本来就不在 DOM）✗');
+	});
+
+	test('①-b 存活探针必须认得全局面板（否则打开设置→插件 45s 后判白屏 ⇒ reload ⇒ 页面被复位）', () => {
+		const src = read();
+		const at = src.indexOf('const PAGE_ALIVE_PROBE');
+		assert.ok(at > 0, '找不到 PAGE_ALIVE_PROBE ✗');
+		const line = src.slice(at, src.indexOf('\n', at));
+		// 钉住 2026-12-10 真机链路里那两个关键词（注释不算，只读探针这一行）：
+		// 官方 AppFrame 在 activePanelId !== null 时挂 [data-global-panel]，`main` 是单选槽。
+		assert.ok(line.includes('[data-global-panel]'),
+			'插件页在屏时没有 composer，看门狗必须靠 [data-global-panel] 判定页面活着 ✗');
+		assert.ok(line.includes('[data-composer-card]'), '真白屏仍要能判出来（原有判据不能丢）✗');
 	});
 
 	// ★★ 2026-10-23（真机 3 轮才定位）：插件页在**客户端 iframe** 里渲染 ⇒ iframe 内部换页
