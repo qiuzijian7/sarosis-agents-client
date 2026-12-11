@@ -4,6 +4,7 @@ out-test/
 out-build/
 out-vscode/
 dist/
+.dist/
 distro/
 build/next/out/
 build/rspack/dist/
