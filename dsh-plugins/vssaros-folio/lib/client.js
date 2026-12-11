@@ -233,6 +233,24 @@ window.__ModuleLoader__.load({
 			}, [post]);
 
 			React.useEffect(() => {
+				const onClick = event => {
+					const button = event.target?.closest?.('[data-vssaros-folio-property-apply]');
+					if (!button) { return; }
+					const key = button.getAttribute('data-vssaros-folio-property-apply');
+					const field = document.querySelector('[data-vssaros-folio-property=' + key + ']');
+					if (!field || !field.value) { return; }
+					const current = stateRef.current;
+					if (!current.selection?.id || !current.tree) { return; }
+					const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: field.value });
+					if (!result.changed) { return; }
+					update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
+					post('draft', { text: result.text });
+				};
+				document.addEventListener('click', onClick, true);
+				return () => document.removeEventListener('click', onClick, true);
+			}, [post, update]);
+
+			React.useEffect(() => {
 				let disposed = false;
 				async function boot() {
 					try {
