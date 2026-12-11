@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
 		const slot = 'tool.call.toolview';
 		const creativeSlot = 'conversation.input.right';
 		const mediaApi = '/x/vssaros-bridge/api/media/';
-		const kinds = ['image', 'video', 'audio'];
+		const kindOrder = ['image', 'video', 'model3d', 'audio'];
 		const toolNames = [
 			'vssaros_images_generate', 'vssaros_images_batch', 'vssaros_images_edit',
 			'vssaros_images_edit_gif_frame',
@@ -48,7 +48,8 @@ window.__ModuleLoader__.load({
 				loading: 'Loading image {number}…',
 				imageFailed: 'Could not load image {number}.',
 				imageAlt: 'Generated image {number}',
-				creative: 'Create', creativeTitle: 'Creative models', image: 'Image', video: 'Video', audio: 'Audio',
+				creative: 'Create', creativeTitle: 'Creative models', image: 'Image', video: 'Video', model3d: '3D', audio: 'Audio',
+				unavailable: 'Not connected yet',
 				search: 'Search models…', current: 'Current: {model}', unset: 'No default selected',
 				loadingCatalog: 'Loading creative models…', missingCatalog: 'Creative models require a compatible VsSaros Bridge.',
 				catalogError: 'Could not load creative models.', saveError: 'Could not save the default model.',
@@ -107,7 +108,8 @@ window.__ModuleLoader__.load({
 				loading: '正在加载第 {number} 张图片…',
 				imageFailed: '无法加载第 {number} 张图片。',
 				imageAlt: '生成图片 {number}',
-				creative: '创作', creativeTitle: '创作模型', image: '图像', video: '视频', audio: '音频',
+				creative: '创作', creativeTitle: '创作模型', image: '图像', video: '视频', model3d: '3D', audio: '音频',
+				unavailable: '尚未接入生成参数',
 				search: '搜索模型…', current: '当前：{model}', unset: '尚未选择默认模型',
 				loadingCatalog: '正在读取创作模型…', missingCatalog: '创作模型需要兼容版本的 VsSaros Bridge。',
 				catalogError: '无法读取创作模型目录。', saveError: '无法保存默认模型。',
@@ -345,7 +347,15 @@ window.__ModuleLoader__.load({
 			return payload;
 		}
 
-		function catalogGroups(catalog, kind) {
+			function catalogKinds(catalog) {
+				const names = kindOrder.filter(key => typeof dictionaries.en[key] === 'string');
+				for (const key of Object.keys(catalog?.defaults ?? {})) {
+					if (!names.includes(key) && typeof dictionaries.en[key] === 'string') { names.push(key); }
+				}
+				return names;
+			}
+
+			function catalogGroups(catalog, kind) {
 			return (catalog?.providers ?? []).flatMap(provider => {
 				const list = provider?.kinds?.[kind];
 				if (typeof provider?.id !== 'string' || !Array.isArray(list)) { return []; }
@@ -474,6 +484,7 @@ window.__ModuleLoader__.load({
 				if (event.key === 'Escape' && anchor) { event.stopPropagation(); close(true); }
 			}
 
+			const kinds = catalogKinds(catalog);
 			const groups = catalogGroups(catalog, kind);
 			const current = catalog?.defaults[kind];
 			const isCurrent = (provider, model) => current?.provider === provider.id && current?.model === model.id;
@@ -484,11 +495,11 @@ window.__ModuleLoader__.load({
 			let shown = 0;
 			const modelGroups = status === 'ready' ? groups.map(({ provider, models }) => {
 				const hint = loginHint(provider);
-				const usable = hint ? [] : models.filter(model => model.routable === true);
+				const filtered = hint ? [] : models.filter(model => [provider.name, model.name, model.id].join(' ').toLowerCase().includes(needle));
+				const usable = filtered.filter(model => model.routable === true);
 				available += usable.length;
 				hidden += models.length - usable.length;
-				const filtered = usable.filter(model => [provider.name, model.name, model.id].join(' ').toLowerCase().includes(needle));
-				shown += filtered.length;
+				shown += usable.length;
 				return hint || filtered.length ? h('section', { key: provider.id, className: 'vssaros-create-options' },
 					!hint ? h('small', null, [provider.name || provider.id, provider.route].filter(Boolean).join(' · ')) : null,
 					hint ? h('small', null, t(hint)) : null,
@@ -498,11 +509,14 @@ window.__ModuleLoader__.load({
 							else { setNavigationFailed(true); }
 						} }, t('openModels')),
 						navigationFailed ? h('div', { role: 'alert' }, t('manualModels')) : null) : null,
-					filtered.map(model => h('button', {
-						key: model.id, type: 'button', className: 'vssaros-create-model', disabled: busy,
-						'aria-pressed': isCurrent(provider, model), onClick: () => void pick(provider, model),
-					}, h('span', null, model.name || model.id, h('small', null, [model.id, ...(Array.isArray(model.tags) ? model.tags : [])].join(' · '))),
-					Number.isFinite(model.price) ? h('small', null, `${model.price} ${model.unit || provider.unit || ''}`.trim()) : null))) : null;
+					usable.map(model => {
+						const row = [model.name || model.id, h('small', null, [model.id, ...(Array.isArray(model.tags) ? model.tags : [])].join(' · '))];
+						if (Number.isFinite(model.price)) { row.push(h('small', null, `${model.price} ${model.unit || provider.unit || ''}`.trim())); }
+						return h('button', {
+							key: model.id, type: 'button', className: 'vssaros-create-model', disabled: busy,
+							'aria-pressed': isCurrent(provider, model), onClick: () => void pick(provider, model),
+						}, h('span', null, ...row));
+					})) : null;
 			}) : null;
 			const loginOnly = available === 0 && groups.some(({ provider }) => loginHint(provider));
 

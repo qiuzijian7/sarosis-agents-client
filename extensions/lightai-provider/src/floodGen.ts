@@ -170,6 +170,8 @@ interface FloodModelDef {
 	api: string;
 	/** task_params 的静态部分 */
 	model: string;
+	/** 文生 3D 工作流名（无参考图时覆盖 model） */
+	text2genModel?: string;
 	/** 结果 result 里按序提取的键（支持前缀通配 'banana2img_*'） */
 	resultKeys: string[];
 	posterKeys?: string[];
@@ -209,6 +211,7 @@ export const FLOOD_MODELS: Record<string, FloodModelDef> = {
 	// ── 3D 模型 ──
 	'model_hunyuan_3_5': {
 		kind: 'model3d', service: 'hunyuan_3d_ieg', api: '3d_model_gen', model: 'hy-3d-v3.5-preview-image2gen-wf',
+		text2genModel: 'hy-3d-v3.5-preview-text2gen-wf',
 		resultKeys: ['data_0_glb_url'], posterKeys: ['data_0_image_url'], timeoutMs: 600_000, lightPoints: 5,
 	},
 	// ── 音频（TTS）──

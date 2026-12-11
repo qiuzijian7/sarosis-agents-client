@@ -71,13 +71,12 @@ export const KNOWN_MODELS = Object.freeze({
 	audio_speech_28: 'Speech 2.8',
 	seed_audio_1: 'Seed Audio 1',
 });
-const DEFAULT_LISTS = Object.freeze({
-	image: ['picture_banana_2', 'picture_gpt_image_2', 'picture_seedream_50', 'picture_midjourney_8_2'],
-	video: ['video_minimax_h3', 'video_hunyuan'],
-	model3d: ['model_hunyuan_3_5'],
-	audio: ['audio_speech_28', 'seed_audio_1'],
-});
-const KINDS = ['image', 'video', 'model3d', 'audio'];
+// Fallback lists derive from the generation route table: a model is listed only
+// when its generation parameters are defined. Discovery still appends every new
+// upstream model to its kind, so the catalog is never capped by these defaults.
+const KINDS = Object.freeze(['image', 'video', 'model3d', 'audio']);
+const DEFAULT_LISTS = Object.freeze(Object.fromEntries(KINDS.map(kind => [kind,
+	Object.keys(FLOOD_MODELS).filter(id => FLOOD_MODELS[id].kind === kind)])));
 
 /** 状态校验（`/api/user/check`）的结果缓存时长：设置页每次打开都查一次网络太频繁。 */
 const VALIDATE_TTL_MS = 10 * 60_000;
@@ -700,6 +699,10 @@ export function createLightAIService({ credentials, browser = () => undefined, f
 	 * （含路由表还不认识的 —— 界面要置灰并说明原因）+ 当前各类默认 + 该 provider 的状态。
 	 * ⚠ 只含 dsh 侧能生成的 provider（用户已定：不经 IDE）✓
 	 */
+	/** Only models with a known generation route can be selected or run. */
+	const usableModels = lists => Object.fromEntries(KINDS.map(kind => [kind,
+		(lists[kind] ?? []).filter(model => FLOOD_MODELS[model.id]?.kind === kind)]));
+
 	const catalog = async () => {
 		const st = await status();
 		const session = (await readJson(LIGHTAI_SESSION_REF)) ?? {};
@@ -721,12 +724,7 @@ export function createLightAIService({ credentials, browser = () => undefined, f
 					signedOutByUser: st.signedOutByUser === true,
 					...(st.error ? { error: String(st.error) } : {}),
 				},
-				kinds: {
-					image: lists.image ?? [],
-					video: lists.video ?? [],
-					model3d: lists.model3d ?? [],
-					audio: lists.audio ?? [],
-				},
+				kinds: usableModels(lists),
 			}],
 			defaults,
 			/** 用户显式选过哪些（界面用来区分"默认第一个"和"我选的"）。 */

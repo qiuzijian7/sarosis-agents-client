@@ -444,6 +444,18 @@ const fastSleep = () => new Promise(r => setTimeout(r, 1));
 }
 
 // ── ⑫ 接线（源码级）─────────────────────────────────────────────────────────
+// ── ⑪-b 创作目录只列能生成的模型 ──────────────────────────────────────────
+{
+	const creds = fakeCredentials({ [la.LIGHTAI_COOKIE_REF]: COOKIE, [la.LIGHTAI_SESSION_REF]: JSON.stringify({ userId: USER,
+		models: la.buildModelLists({ image: [], video: [], model3d: ['model_hunyuan_3_5', 'model_tripo', 'model_role_split'], audio: [], names: {} }) }) });
+	const svc = la.createLightAIService({ credentials: creds, fetchImpl: fakeLightAI() });
+	const out = await svc.catalog();
+	const ids = (out.providers[0].kinds.model3d ?? []).map(m => m.id);
+	if (JSON.stringify(ids) !== '["model_hunyuan_3_5"]') { fail(`⑪-b 目录应只保留有生成参数的 3D 模型：${JSON.stringify(ids)}`); }
+	if (!failed('⑪-b')) { ok('⑪-b 创作目录按生成参数定义过滤掉后处理/图像工具/未接入模型'); }
+}
+
+// ── ⑫ 接线（源码级）─────────────────────────────────────────────────────────
 {
 	if (!/case 'lightai\.status':/.test(indexSrc) || !/case 'lightai\.import':[\s\S]{0,400}lightai\.importSession\(\{ cookie: p\.cookie, userId: p\.userId \}\)/.test(indexSrc)) { fail("⑫ 桥插件没分发 lightai.status / lightai.import ✗"); }
 	if (!/ctx\.inject\?\.\(\['vssarosBrowser'\]/.test(indexSrc)) { fail('⑫ 桥插件没以**可选**方式取浏览器插件服务（硬依赖会让浏览器插件不在时整个桥插件 pending）✗'); }

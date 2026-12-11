@@ -9,6 +9,8 @@ import { BOT_IDENTITY_RECORD_TYPE, lastBotIdentityOf } from '../lib/core/botIden
 import { nativeInstallation, nativeMasterFixture, nativeMasterPermissions } from './native-master-fixture.mjs';
 
 const shared = 'vssaros-shared';
+const executorPreset = 'vssaros-master-exec';
+const expectColor = "hsl(197 45% 42%)";
 const sessionId = 'project.bot-01234567-89ab-4def-8123-0123456789ab';
 const deferred = () => Promise.withResolvers();
 
@@ -126,11 +128,15 @@ test('Master creates exactly the reserved session and waits for durable identity
 	assert.ok(!host.stored.has(sessionId));
 	assert.ok(!host.calls.includes('publish'));
 	finish.resolve();
-	assert.deepEqual(await creation, { botId: 'reviewer', agentPreset: shared, sessionId, writable: false });
+	assert.deepEqual(await creation, { botId: 'reviewer', agentPreset: shared, sessionId, writable: false,
+		skills: ['folio-ui'], capabilities: ['analysis'], executorPreset, persona: '', display: { name: 'Reviewer', color: expectColor } });
 	const durable = host.stored.get(sessionId);
 	assert.deepEqual(durable.events.map(e => e.type), [BOT_IDENTITY_RECORD_TYPE]);
 	assert.equal(lastBotIdentityOf(durable.events).botId, 'reviewer');
 	assert.equal(durable.header.cwd, host.cwd);
+	assert.equal(durable.header.agentPreset, executorPreset);
+	assert.equal(lastBotIdentityOf(durable.events).presetId, executorPreset);
+	assert.equal(lastBotIdentityOf(durable.events).name, 'Reviewer');
 	assert.ok(host.calls.indexOf('append') < host.calls.indexOf('mount'));
 	assert.ok(host.calls.indexOf('flush') < host.calls.indexOf('publish'));
 });
@@ -139,7 +145,8 @@ test('Master rechecks durable identity, current preset, current directory and cu
 	const host = await fixture(t);
 	const args = { botId: 'reviewer', cwd: host.cwd, sessionId };
 	await host.createMasterBotSession(args);
-	assert.deepEqual(await host.authorizeMasterBot(args), { botId: 'reviewer', agentPreset: shared, writable: false });
+	assert.deepEqual(await host.authorizeMasterBot(args), { botId: 'reviewer', agentPreset: shared, writable: false,
+		skills: ['folio-ui'], capabilities: ['analysis'], executorPreset, persona: '', display: { name: 'Reviewer', color: expectColor } });
 	await assert.rejects(host.authorizeMasterBot({ ...args, botId: 'writer' }), { code: 'MASTER_BOT_IDENTITY_MISMATCH' });
 	const row = host.live.get(sessionId);
 	row.events.push({ type: 'agent-preset/selected', data: { agentPreset: 'standard' } });
@@ -217,7 +224,7 @@ test('native DSH: preset setup sees durable Bot identity before publication and 
 			presets: {
 				resolve: async id => ({ id }),
 				async mount(_scope, id) {
-					assert.equal(id, shared);
+					assert.equal(id, executorPreset);
 					assert.equal(ctx.agents.get(sessionId), undefined);
 					const durable = await ctx.sessionPersistence.open(sessionId, 'read');
 					try { assert.equal(lastBotIdentityOf((await durable.read()).events)?.botId, bot.id); }
@@ -228,7 +235,8 @@ test('native DSH: preset setup sees durable Bot identity before publication and 
 		}),
 	});
 	const args = { botId: bot.id, cwd, sessionId };
-	assert.deepEqual(await port.createMasterBotSession(args), { botId: bot.id, sessionId, agentPreset: shared, writable: true });
+	assert.deepEqual(await port.createMasterBotSession(args), { botId: bot.id, sessionId, agentPreset: shared, writable: true,
+		skills: [], capabilities: [], executorPreset, persona: '', display: { name: 'Native Bot', color: 'hsl(345 45% 42%)' } });
 	assert.equal(mounted, true);
 	const agent = ctx.agents.get(sessionId);
 	assert.equal(agent.id, sessionId);
@@ -238,7 +246,8 @@ test('native DSH: preset setup sees durable Bot identity before publication and 
 	try {
 		assert.deepEqual(observed.events.filter(event => event.type === 'turn/start' || event.type === 'user/message'), []);
 	} finally { observed[Symbol.dispose](); }
-	assert.deepEqual(await port.authorizeMasterBot(args), { botId: bot.id, agentPreset: shared, writable: true });
+	assert.deepEqual(await port.authorizeMasterBot(args), { botId: bot.id, agentPreset: shared, writable: true,
+		skills: [], capabilities: [], executorPreset, persona: '', display: { name: 'Native Bot', color: 'hsl(345 45% 42%)' } });
 	await assert.rejects(port.createMasterBotSession(args), { code: 'MASTER_BOT_SESSION_EXISTS' });
 });
 
@@ -343,7 +352,9 @@ test('native DSH: production Master selects another matching Bot while the first
 	finally {
 		if (oldHome === undefined) { delete process.env.DSH_HOME; } else { process.env.DSH_HOME = oldHome; }
 	}
+	const systemTexts = [];
 	ctx.on('session/event', (_session, event) => {
+		if (event.type === 'system/message') systemTexts.push({ sid: _session.id, text: JSON.stringify(event.data?.message ?? event.data) });
 		if (event.type === 'tool/result' && event.data?.message?.toolCallId?.startsWith('master-native-report-')) { reports.set(_session.id, event); }
 	});
 	const { agent: leader } = await ctx.agents.create({ sessionId: 'native-master', meta: { cwd, agentPreset: master.MASTER_PRESET }, agentOptions: route });
@@ -367,10 +378,15 @@ test('native DSH: production Master selects another matching Bot while the first
 		assert.notEqual(receipt.to, second.to);
 		for (const member of members) {
 			assert.ok(member?.id.startsWith('project.bot-'));
+			assert.equal(member.session.header?.agentPreset, executorPreset, 'managed Bot keeps the master executor preset');
 			assert.equal(member.ctx.tools.get('master_report', member).name, 'master_report');
-			assert.equal(ctx.get('sandboxPolicy').resolve({ session: member.session }).mode, 'read-only');
+			assert.equal(ctx.get('sandboxPolicy').resolve({ session: member.session }).mode, 'workspace-write');
 		}
 		for (let i = 0; reports.size < 2 && i < 100; i++) { await delay(20); }
+		for (const member of members) {
+			assert.ok(systemTexts.some(p => p.sid === member.id && /Native Reviewer/.test(p.text) && /folio-ui/.test(p.text)),
+				'managed Bot persona and declarations reach the executor session');
+		}
 		assert.deepEqual(entered, [receipt.to, second.to]);
 		assert.equal(reports.size, 2, 'both workers entered their model runs before either could report');
 		for (const result of reports.values()) {

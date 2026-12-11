@@ -140,7 +140,7 @@ function leaks(value) {
 		const str = Object.fromEntries([...body.matchAll(/(\w+):\s*'([^']*)'/g)].map(m => [m[1], m[2]]));
 		const arr = Object.fromEntries([...body.matchAll(/(\w+):\s*\[([^\]]*)\]/g)].map(m => [m[1], [...m[2].matchAll(/'([^']*)'/g)].map(x => x[1])]));
 		const num = Object.fromEntries([...body.matchAll(/(timeoutMs|lightPoints):\s*([\d_.]+)/g)].map(m => [m[1], Number(m[2].replace(/_/g, ''))]));
-		for (const k of ['kind', 'service', 'api', 'apiEdits', 'model']) {
+		for (const k of ['kind', 'service', 'api', 'apiEdits', 'model', 'text2genModel']) {
 			if ((str[k] ?? undefined) !== (def[k] ?? undefined)) { fail(`① ${id}.${k}：扩展='${str[k]}' dsh='${def[k]}'`); }
 		}
 		for (const k of ['resultKeys', 'posterKeys']) {

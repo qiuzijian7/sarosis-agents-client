@@ -33,7 +33,7 @@ export const FLOOD_MODELS = Object.freeze({
 	video_minimax_h3: { kind: 'video', service: 'minimax', api: 'video_gen_v2', model: 'MiniMax-H3', resultKeys: ['url'], posterKeys: ['url_cover_url'], timeoutMs: 300_000, lightPoints: 3.2 },
 	video_hunyuan: { kind: 'video', service: 'hunyuan_video', api: 'video_gen', model: 'hunyuan-video-wan2.2-sft-game-i2v-1.0.0', resultKeys: ['videos_0_url'], posterKeys: ['videos_0_url_cover_url'], timeoutMs: 300_000, lightPoints: 3 },
 	// ── 3D 模型 ──
-	model_hunyuan_3_5: { kind: 'model3d', service: 'hunyuan_3d_ieg', api: '3d_model_gen', model: 'hy-3d-v3.5-preview-image2gen-wf', resultKeys: ['data_0_glb_url'], posterKeys: ['data_0_image_url'], timeoutMs: 600_000, lightPoints: 5 },
+	model_hunyuan_3_5: { kind: 'model3d', service: 'hunyuan_3d_ieg', api: '3d_model_gen', model: 'hy-3d-v3.5-preview-image2gen-wf', text2genModel: 'hy-3d-v3.5-preview-text2gen-wf', resultKeys: ['data_0_glb_url'], posterKeys: ['data_0_image_url'], timeoutMs: 600_000, lightPoints: 5 },
 	// ── 音频（TTS）──
 	audio_speech_28: { kind: 'audio', service: 'minimax', api: 't2a_v2', model: 'speech-2.8-hd', resultKeys: ['audio'], timeoutMs: 180_000, lightPoints: 1 },
 	seed_audio_1: { kind: 'audio', service: 'volces_ark_audio', api: 'audio_generate', model: 'seed-audio-1.0', resultKeys: ['url'], timeoutMs: 180_000, lightPoints: 1 },
@@ -148,10 +148,10 @@ export function buildTaskParams(modelId, params, imageUrl) {
 			const common = { enable_fbx_url: true, enable_pbr: p.enablePbr ?? false, strict_mode: false, face_count: faceCount };
 			let taskParams;
 			if (imageUrl) {
-				taskParams = { model: 'hy-3d-v3.5-preview-image2gen-wf', image_url: imageUrl, ...common };
+				taskParams = { model: def.model, image_url: imageUrl, ...common };
 			} else {
 				if (!p.prompt) { throw new Error('文生 3D 需要提示词，或提供参考图走图生 3D'); }
-				taskParams = { model: 'hy-3d-v3.5-preview-text2gen-wf', prompt: p.prompt, ...common };
+				taskParams = { model: def.text2genModel || def.model, prompt: p.prompt, ...common };
 			}
 			for (const k of Object.keys(taskParams)) { if (taskParams[k] === undefined) { delete taskParams[k]; } }
 			return { taskParams };

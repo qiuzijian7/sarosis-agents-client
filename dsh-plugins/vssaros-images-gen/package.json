@@ -1,6 +1,6 @@
 {
   "name": "vssaros-images-gen",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "scripts": { "build": "node scripts/build-media.mjs", "check:build": "node scripts/build-media.mjs --check" },
   "private": true,
   "description": "Generate, batch and edit images in VsSaros chat with your existing LightAI sign-in.",
