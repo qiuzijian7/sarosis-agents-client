@@ -17,8 +17,9 @@
 //     · 页面跑在 WebContentsView 里，外链图会被 CSP/网络分区拦（而且没有必要）；
 //     · `dangerouslySetInnerHTML` 在 Trusted Types 下会被拒（本仓 IDE 侧踩过同类坑）⇒ 一律 createElement。
 //
-// 纪律：只在带官方 chrome 的视图（`chatOnly === false` 或 surface=full）注册 —— 主窗口的 chat-only
-//   聊天框里根本没有侧栏，注册了也是空转（无害，但没必要）✓。
+// 纪律：**除纯聊天框（`surface=chat` + `chatOnly=true`）以外都注册** —— 远程 web 打开的
+//   dsh 原生 Web GUI 没有 `window.vssarosDsh` 桥（bridge={}），旧判据只认 full / chat 会把
+//   它排除 ⇒ 侧栏露出官方 `deepseek` 鱼形标 ✗。裸聊天框没有官方侧栏 ⇒ 仍不注册 ✓。
 window.__ModuleLoader__.load({
 	id: "@vssaros/dsh-chat-surface",
 	chunk: "client.brand.js",
@@ -193,11 +194,15 @@ window.__ModuleLoader__.load({
 		function install(ctx, shell) {
 			const bridge = (shell && shell.bridge) || {};
 			const state = (shell && shell.state) || {};
-			// 只给"带官方 chrome"的视图装（chat-only 的聊天框里没有官方侧栏）
-			const chrome = bridge.surface === "full"
-				|| (bridge.surface === "chat" && bridge.chatOnly === false);
+			// 页面 title 与侧栏槽无关 ⇒ **无条件**顶掉上游写死的 `<title>DeepSeek Harness</title>`：
+			// 无桥的远程 web、以及没有官方侧栏的纯聊天框都该显示产品名 ✓。
+			try { document.title = TITLE; } catch (e) { /* 非浏览器环境忽略 */ }
+			// 与 client.account.js 同口径：**除纯聊天框以外都装**（full / plugin-page / workbench /
+			// 无桥的远程 web / chat+chatOnly=false 都算 chrome）。旧判据只认 full / chat ⇒ 远程 web
+			// 的 bridge={} 被排除 ⇒ 左上角露出官方 deepseek 鱼形标 ✗（2026-12-11 用户报障）。
+			const chrome = bridge.surface !== "chat" || bridge.chatOnly === false;
 			if (!chrome) { return; }
-			// 幂等：两条装载路径可能都走到（PART_CHUNKS + 主包 hasOfficialChrome 那段 require.async），
+			// 幂等：无条件装载路径只此一条（ALWAYS_CHUNKS），但 apply 可能因 cordis 上下文重建重跑 ⇒
 			// 同一 single 槽注册两次会互相顶掉/报错（与 client.footer.js 同一个坑）✓。
 			if (state.brandInstalled) { return; }
 
@@ -209,9 +214,7 @@ window.__ModuleLoader__.load({
 				// 折叠态兜底（见 `CollapsedIdeEntry`）：宽态返回 null，不会重复出入口 ✓
 				ctx.slots.inject(SLOT_FOOTER, () => ctx.slots.register(
 					{ name: SLOT_FOOTER, id: "vssaros-ide-collapsed" }, CollapsedIdeEntry));
-				// 页面 title：上游 `<title>DeepSeek Harness</title>`（全窗窗口标题取它）⇒ 顶成本产品名 ✓
-			try { document.title = TITLE; } catch (e) { /* 非浏览器环境忽略 */ }
-			state.brandInstalled = true;
+				state.brandInstalled = true;
 			} catch (e) {
 				state.brandError = String((e && e.message) || e);
 			}

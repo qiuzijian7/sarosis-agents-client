@@ -33,7 +33,10 @@ async function call(endpoint, options = {}) {
 test('项目发现要求完整的 Folio 引擎与 UI 目录', async () => {
 	assert.equal((await inspectFolioProject(root)).ok, true);
 	assert.equal((await inspectFolioProject(path.join(root, 'missing'))).ok, false);
-	assert.deepEqual(candidateRoots(root), [root, 'F:' + path.sep + 'AIDemo_qiuzijian' + path.sep + 'AIDemo']);
+	assert.deepEqual(candidateRoots(root), [root]);
+	assert.deepEqual(candidateRoots(root, root), [root]);
+	assert.deepEqual(candidateRoots(root, path.join(root, 'other')), [root, path.join(root, 'other')]);
+	assert.ok(!candidateRoots(root).some(p => /AIDemo_qiuzijian/i.test(p)));
 	assert.equal((await resolveFolioProject(root, root)).root, root);
 	const state = (await call('/api/project')).json(); assert.equal(state.ok, true); assert.deepEqual(state.documents, ['UI/screens/existing.rml']);
 });

@@ -53,9 +53,8 @@ window.__ModuleLoader__.load({
 		//   ⚠ 第五轮：它**不在** PART_CHUNKS 里（那儿有"无桥就整批不装"的早退 ⇒ desktop 里不生效 ✗）
 		//   ⇒ 走上面那条**独立装载路径**（ALWAYS 部件）✓ ⇒ 这里不再列它。
 		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
-			// 侧栏品牌区换成 VsSaros 的 logo + 标题（2026-10-21 用户要求）。
-			// 槽：sidebar.brand.mark / sidebar.brand.name（都是 single，priority -10 顶掉官方那份）。
-			"./client.brand.js",
+			// 侧栏品牌区（client.brand.js）已移到 ALWAYS_CHUNKS：无桥的远程 web 也要换成 VsSaros，
+			// 且不许与 PART_CHUNKS 双装载（同 id 重复注册会抛错）。见守卫 ⑭-b。
 			// 工作流执行进度条（dock，2026-10-20）：消费 Host 的 `/x/workflow/api/run/status`。
 			// 没有 running 时组件自己 return null ⇒ dock 不占位 ✓。
 			"./client.workflowRun.js", "./client.msgImport.js",
@@ -568,8 +567,7 @@ window.__ModuleLoader__.load({
 						// vssaros dsh 聊天框 UI 中的工作区 UI 一致”。该部件对 shell 的依赖全是
 						// state/bridge + 可选的 menus/fitMenu（内部已判空 ✓）⇒ 轻量 shell 可用。
 						require.async("./client.workspace.js"),
-						// 品牌行包含「回到 IDE」入口，full 形态也要装。
-						require.async("./client.brand.js"),
+						// 品牌行已由 ALWAYS_CHUNKS 无条件装载（见 ⑭-b），此处不再重复 require。
 						require.async("./client.market.js"),
 					]))
 					.then((parts) => {
@@ -619,7 +617,7 @@ window.__ModuleLoader__.load({
 		//   本仓 approval 卡以 priority 0 遮蔽官方卡，却只在 PART_CHUNKS（要求 bridge.surface === 'chat'）
 		//   ⇒ Web GUI / desktop full 形态根本没装 ⇒ 官方卡独占 composer。改走无条件装载：
 		//   client.approval.js 自带 state.approvalCard 幂等，注册在 ctx.slots.inject 里按会话生效 ✓。
-		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js", "./client.forgeMarkers.js", "./client.approval.js"];
+		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js", "./client.forgeMarkers.js", "./client.approval.js", "./client.brand.js"];
 		// 账号是首屏常驻入口；走首批独立装载，不等 idle 或其它补充功能。
 		const DEFERRED_ALWAYS_SET = new Set(["./client.modelAccounts.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.channel.js", "./client.botHistory.js"]);
 		const DEFERRED_CHUNKS = ALWAYS_CHUNKS.filter(p => DEFERRED_ALWAYS_SET.has(p));
@@ -740,7 +738,7 @@ window.__ModuleLoader__.load({
 			//   install() 里注册官方右栏「群设置 / Bot 设置」页签类型并挂 window.__vssarosOpenRightXxx。
 			//   hero（bridge.sessionId 为空）只走 BLANK_SESSION_PARTS ⇒ 漏了它 ⇒ 两个承载面同时缺席。
 			//   放进这里后 rebind() 的 PART_CHUNKS.filter(…BLANK_SESSION_PARTS…) 自动去重，不会重复 install ✓。
-			const BLANK_SESSION_PARTS = ["./client.skin.js", "./client.workspace.js", "./client.hero.js", "./client.welcome.js", "./client.brand.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.conversationViews.js", "./client.worktreeChip.js"];
+			const BLANK_SESSION_PARTS = ["./client.skin.js", "./client.workspace.js", "./client.hero.js", "./client.welcome.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.conversationViews.js", "./client.worktreeChip.js"];
 			let restPartsInstalled = !!(bridge && bridge.sessionId);
 
 			// ── 会话绑定（含方案 5.15 的重绑）─────────────────────────────────

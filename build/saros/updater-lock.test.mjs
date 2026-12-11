@@ -124,8 +124,12 @@ test('native module preflight precedes deletion and opts into helper release onl
 	const part = installer.slice(installer.indexOf('UpdateReplacementFailed := True;'));
 	assert.ok(part.indexOf('WaitForUpdateNativeResources(False)') < part.indexOf("Log('Invoking inno_updater for background update')"));
 	assert.match(installer, /else if IsNotBackgroundUpdate\(\) and not WaitForUpdateNativeResources\(False\) then/);
-	const finish = issRoutine(installer, 'procedure FinishStaging');
+	// 用完整的 FinishStaging 段（issRoutine 只截到第一个 \nend;，会漏掉后续 BeforeInstall 逻辑）。
+	const finish = installer.slice(installer.indexOf('procedure FinishStaging'), installer.indexOf('function GetCustomSetupExitCode'));
 	assert.ok(finish.indexOf('WaitForStagedUpdateCommit()') < finish.indexOf('WaitForUpdateNativeResources(True)'));
+	assert.ok(finish.indexOf('StopVsSarosRuntimeProcesses(True)') > 0, '提交后的 FinishStaging 必须调用 helper 清理');
+	assert.ok(finish.indexOf('StopVsSarosRuntimeProcesses(True)') < finish.indexOf('WaitForUpdateNativeResources(True)'),
+		'staged 提交后必须先清掉托孤的本安装 helper，再做原生锁预检');
 	assert.ok(finish.indexOf("CheckForMutexes('{#AppMutex}')") < finish.indexOf('WaitForUpdateNativeResources(True)'));
 	assert.match(guard, /LoadStringFromFile\(LogPath, LogContents\)/);
 	assert.match(guard, /if ReleaseBundledCua then\s*Params := Params \+ ' -ReleaseBundledCua';/);
@@ -154,7 +158,9 @@ test('staging copies the entire payload before publishing ready and waits for ex
 	const finish = issRoutine(installer, 'procedure FinishStaging');
 	assert.ok(finish.indexOf('PublishStagedUpdateReady()') < finish.indexOf('WaitForStagedUpdateCommit()'));
 	assert.match(finish, /if not WaitForStagedUpdateCommit\(\) then[\s\S]*?CancelStagedInstall\(\);/);
-	assert.match(issRoutine(installer, 'function PrepareToInstall'), /if IsStagedUpdate\(\) then[\s\S]*?exit;[\s\S]*?StopVsSarosRuntimeProcesses\(\)/);
+	const prepare = issRoutine(installer, 'function PrepareToInstall');
+	assert.match(prepare, /if IsStagedUpdate\(\) then[\s\S]*?exit;[\s\S]*?StopVsSarosRuntimeProcesses\(True\)/,
+		'全新安装/后台更新也必须在锁预检前清掉托孤的本安装 helper');
 });
 
 test('staged authorization requires an observed owner exit and exact ASCII commit and rejects cancellation', () => {

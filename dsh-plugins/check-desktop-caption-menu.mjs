@@ -202,6 +202,17 @@ check('B 方案壳：logo / 版本号 / menu + caption 高度单一真源', () =
 	assert.ok(read(PRELOAD_AUX).includes('once(channel: string'), 'preload-aux 没有 once ⇒ 原生菜单回执永远收不到');
 });
 
+check('B 方案壳：分屏格子标题栏兜底 + DOM 自愈（安装版空条事故）', () => {
+	const html = read(DESKTOP_HTML);
+	for (const anchor of ['#root [data-vssaros-pane-head]', 'button[data-vssaros-pane-act]']) {
+		assert.ok(html.includes(anchor), `dshDesktop.html 缺分屏标题栏兜底样式 ${anchor}`);
+	}
+	const shell = read(DESKTOP_TS);
+	assert.ok(/querySelectorAll\('\[data-vssaros-pane-head\]'\)/.test(shell), '壳页必须有标题栏 DOM 自愈核对');
+	assert.ok(/checkPaneHeads/.test(shell) && /setInterval\(\(\) => \{ layout\(\); checkPaneHeads\(\); \}/.test(shell), '自愈必须并进 500ms 巡检（不能挂在有防抖的 layout 里）');
+	assert.ok(/paneHeadRetries/.test(shell) && /chrome\.update\(model\)/.test(shell), '自愈必须重放同一个 model 且有次数上限');
+});
+
 // ─── 执行 ──────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const c of checks) {
