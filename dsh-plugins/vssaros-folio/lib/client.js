@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
 		function fromBase64(text){const binary=atob(text||'');const bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes;}
 		function nodeAt(id){if(!tree)return null;const walk=node=>{if(node.id===id)return node;for(const child of node.children||[]){const found=walk(child);if(found)return found;}return null;};return walk(tree);}
 		function rectOf(id){const node=nodeAt(id);return node&&Array.isArray(node.rect)?node.rect:null;}
-		function drawSelection(){const rect=rectOf(selection);if(!rect){outline.style.display='none';for(const h of handles)h.style.display='none';return;}const r=[rect[0]+offset[0],rect[1]+offset[1],Math.max(8,rect[2]+offset[2]),Math.max(8,rect[3]+offset[3])];outline.style.display='block';outline.style.left=(r[0]*scale)+'px';outline.style.top=(r[1]*scale)+'px';outline.style.width=(r[2]*scale)+'px';outline.style.height=(r[3]*scale)+'px';for(const h of handles)h.style.display='block';}
+		function drawSelection(){const rect=rectOf(selection);if(!rect){outline.style.display='none';for(const h of handles)h.style.display='none';return;}const r=[rect[0]+offset[0],rect[1]+offset[1],Math.max(8,rect[2]+offset[2]),Math.max(8,rect[3]+offset[3])];outline.style.display='block';outline.style.left=r[0]+'px';outline.style.top=r[1]+'px';outline.style.width=r[2]+'px';outline.style.height=r[3]+'px';for(const h of handles)h.style.display='block';}
 		function refresh(){if(!engine||!engine.isOpen())return;engine.frame(performance.now()/1000);try{tree=JSON.parse(engine.tree());}catch(e){tree=null;drawSelection();return;}drawSelection();send('tree',{tree,selection,diagnostics:engine.diagnostics?JSON.parse(engine.diagnostics()):[]});}
 		function tick(){if(!frameStarted)return;try{refresh();}catch(e){fail('预览帧失败：'+(e&&e.message||e));}requestAnimationFrame(tick);}
 		function put(path,data,text){if(!module)return;const fs=module.FS;fs.mkdirTree(path.slice(0,path.lastIndexOf('/'))||'/');fs.writeFile(path,text?data:fromBase64(data));}
@@ -224,6 +224,11 @@ window.__ModuleLoader__.load({
 					frame.contentWindow.postMessage({ source: FRAME_CONTRACT.host, nonce: nonceRef.current, type, payload }, '*');
 				}
 			}, []);
+			const sendViewport = React.useCallback((fullscreen = false) => {
+				const frame = frameRef.current;
+				const rect = frame ? frame.getBoundingClientRect() : null;
+				post('viewport', { width: rect ? rect.width : window.innerWidth, height: rect ? rect.height : window.innerHeight, fullscreen });
+			}, [post]);
 			const openDocument = React.useCallback(async (path, text, mtimeMs, size) => {
 				const current = stateRef.current;
 				if (current.dirty && current.path !== path && !window.confirm('当前界面有未保存改动，切换后会丢失草稿。继续吗？')) { return; }
@@ -279,10 +284,10 @@ window.__ModuleLoader__.load({
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
-					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen }); return; }
+					if (data.type === 'viewport-request') { sendViewport(ui.canvasFullscreen); return; }
 					if (data.type === 'ping') {
 					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
-					post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen });
+					sendViewport(ui.canvasFullscreen);
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
@@ -375,8 +380,15 @@ window.__ModuleLoader__.load({
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
-			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen }), ui.canvasFullscreen ? 600 : 0);
+			const timer = window.setTimeout(() => sendViewport(ui.canvasFullscreen), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
+			React.useEffect(() => {
+				const frame = frameRef.current;
+				if (!frame || typeof ResizeObserver === 'undefined') { return; }
+				const observer = new ResizeObserver(() => sendViewport(ui.canvasFullscreen));
+				observer.observe(frame);
+				return () => observer.disconnect();
+			}, [sendViewport, ui.canvasFullscreen]);
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
 
 		const basename = value => String(value || '').split(/[\\/]/).pop();
