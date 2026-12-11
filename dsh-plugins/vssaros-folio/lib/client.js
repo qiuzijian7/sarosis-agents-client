@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
 		window.addEventListener('message',async event=>{
 		const data=event.data;if(!data||data.source!=='vssaros-folio-host'||data.nonce!==nonce)return;
 		const {type,payload}=data;try{
-		if(type==='viewport'){const w=typeof payload.width==='number'?payload.width:innerWidth,h=typeof payload.height==='number'?payload.height:innerHeight;scale=Math.max(.25,Math.min(4,Math.min((w-40)/width,(h-40)/height)));surface.style.transform='scale('+scale+')';surface.style.transformOrigin='top left';surface.style.left=Math.max(0,(w-width*scale)/2)+'px';surface.style.top=Math.max(0,(h-height*scale)/2)+'px';document.documentElement.style.background='#2a2a2a';document.body.style.background='#2a2a2a';drawSelection();}
+		if(type==='viewport'){const w=typeof payload.width==='number'?payload.width:innerWidth,h=typeof payload.height==='number'?payload.height:innerHeight;scale=Math.max(.25,Math.min(4,Math.min((w-40)/width,(h-40)/height)));surface.style.transform='scale('+scale+')';surface.style.transformOrigin='top left';surface.style.left=Math.max(0,(w-width*scale)/2)+'px';surface.style.top=Math.max(0,(h-height*scale)/2)+'px';const fc=document.getElementById('canvas');const bg=payload.fullscreen?'#161616':'#2a2a2a';document.documentElement.style.background=bg;document.body.style.background=bg;if(fc)fc.style.background=payload.fullscreen?'transparent':'';drawSelection();}
 		else if(type==='boot'){const script=document.createElement('script');script.textContent=payload.script;document.head.appendChild(script);const canvas=document.createElement('canvas');canvas.id='canvas';canvas.tabIndex=0;surface.appendChild(canvas);module=await createFolioEngine({canvas,locateFile:file=>file,wasmBinary:fromBase64(payload.wasm),print:()=>{},printErr:()=>{},preRun:[m=>{m.ENV.FOLIO_ROOT='/folio';}]});for(const asset of payload.assets||[])put(asset.wasm,asset.body,asset.text!==false);engine=new module.Engine();engine.setTransparent(true);send('ready',{version:module.version?module.version():''});send('viewport-request',{});}
 		else if(type==='open'){openDocument(payload.path,payload.text,payload.size);send('viewport-request',{});}
 		else if(type==='draft'){applyDraft(payload.text);}
@@ -257,10 +257,10 @@ window.__ModuleLoader__.load({
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
-					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight }); return; }
+					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen }); return; }
 					if (data.type === 'ping') {
 					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
-					post('viewport', { width: window.innerWidth, height: window.innerHeight });
+					post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen });
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
@@ -353,7 +353,7 @@ window.__ModuleLoader__.load({
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
-			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight }), ui.canvasFullscreen ? 600 : 0);
+			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen }), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
 
@@ -421,7 +421,7 @@ window.__ModuleLoader__.load({
 		};
 		const codePanel = h('textarea', { style: S.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' });
 		const canvasPanel = h('div', { style: S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
-		const fullscreenLayer = ui.canvasFullscreen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text }, 'data-vssaros-folio': 'fullscreen' }, h('div', { style: { ...S.topbar, flex: 'none' } }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')), h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas }, 'data-vssaros-folio': 'fullscreen-canvas' }, canvasPanel)) : null;
+		const fullscreenLayer = ui.canvasFullscreen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text }, 'data-vssaros-folio': 'fullscreen' }, h('div', { style: { ...S.topbar, flex: 'none' } }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')), h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: C.window }, 'data-vssaros-folio': 'fullscreen-canvas' }, canvasPanel)) : null;
 		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, fullscreenLayer,
 			h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
 				h('span', { style: S.brand }, 'Folio Studio'),
