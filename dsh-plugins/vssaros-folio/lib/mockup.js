@@ -26,6 +26,22 @@ export function effectDeclarations(effect) {
 	}
 	return out;
 }
+function cssValue(name, value) {
+	if (name === 'transition' || name === 'animation') {
+		return String(value).replace(/\b(cubic|back|elastic|bounce|linear|sine|quad|expo|circ)-(in|out|in-out)\b/gi, (_, f, d) => d === 'out' ? 'ease-out' : d === 'in' ? 'ease-in' : 'ease-in-out').replace(/\b\d+(?:\.\d+)?(ms|s)\b/g, (m, u) => u === 'ms' ? m : m);
+	}
+	return String(value);
+}
+export function previewCss(effect) {
+	const rules = effectDeclarations(effect);
+	const out = [];
+	for (const { name, value } of rules) {
+		if (name === 'animation' || name === 'transition' || name === 'transform' || name === 'opacity' || name === 'filter' || name === 'background-color' || name === 'color' || name === 'border-color') {
+			out.push(`\t#preview .folio-body *, #preview > * { ${name}: ${cssValue(name, value)}; }`);
+		}
+	}
+	return out.join('\n');
+}
 function cssOf(effect) {
 	const rules = effectDeclarations(effect);
 	if (!rules.length) { return ''; }
@@ -35,6 +51,7 @@ function htmlOf({ relative, text, effect, rules, token, mtimeMs, changeNote }) {
 	const body = (String(text).match(/<body[\s\S]*?>([\s\S]*)<\/body>/i) || [])[1] || '';
 	const style = (String(text).match(/<style[^>]*>([\s\S]*?)<\/style>/i) || [])[1] || '';
 	const effectCss = cssOf(effect);
+	const previewEffectCss = previewCss(effect);
 	const declarations = effectDeclarations(effect).map(({ name, value }) => `<li><code>${escapeHtml(name)}</code>: <code>${escapeHtml(value)}</code></li>`).join('');
 	return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Folio 特效 Mockup · ${escapeHtml(relative)}</title>
 <style>
@@ -50,9 +67,13 @@ button.ghost{background:#333}
 .folio-body *{cursor:default}
 .demo-target{display:inline-block;padding:8dp 16dp;background:#0e639c;color:#fff;border-radius:4px;margin:8dp;cursor:pointer}
 .demo-target:hover{filter:brightness(1.15)}
-.pulse{animation:mock-pulse 1.2s ease-in-out infinite}
+#preview.pulse, #preview.pulse > *, #preview.pulse .folio-body *{animation:mock-pulse 1.2s ease-in-out infinite}
 @keyframes mock-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.06);opacity:.85}}
-.off .demo-target{animation:none;transition:none;transform:none;opacity:1;filter:none}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes fade-out{from{opacity:1}to{opacity:0}}
+@keyframes slide-in{from{transform:translateX(-30px);opacity:0}to{transform:none;opacity:1}}
+.off #preview, .off #preview *{animation:none!important;transition:none!important;transform:none!important;opacity:1!important;filter:none!important}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .card{background:#1f1f1f;border:1px solid #3c3c3c;border-radius:6px;padding:14px}
 pre{white-space:pre-wrap;word-break:break-word;font:11px/1.5 ui-monospace,monospace;color:#ce9178;max-height:260px;overflow:auto;margin:0}
@@ -77,13 +98,13 @@ ul{margin:6px 0;padding-left:20px}li{margin:2px 0}
 </div><script>
 (() => {
 const stage = document.querySelector('.stage'), preview = document.getElementById('preview');
-const targets = preview.querySelectorAll('.demo-target');
-for (const el of targets) el.classList.add('pulse');
-let playing = true, before = false;
-document.getElementById('toggle').onclick = () => { playing = !playing; stage.classList.toggle('off', !playing); };
-document.getElementById('replay').onclick = () => { stage.classList.remove('off'); for (const el of targets) { el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); } };
-document.getElementById('compare').onclick = () => { before = !before; stage.classList.toggle('off', before); document.getElementById('compare').textContent = before ? '显示改后' : '显示改前'; };
-const s = document.createElement('style'); s.textContent = ${JSON.stringify(effectCss)}; document.head.appendChild(s);
+let playing = false, before = false;
+stage.classList.add('off');
+document.getElementById('toggle').textContent = '播放特效';
+document.getElementById('toggle').onclick = () => { playing = !playing; stage.classList.toggle('off', !playing); preview.classList.toggle('pulse', playing); document.getElementById('toggle').textContent = playing ? '暂停特效' : '播放特效'; };
+document.getElementById('replay').onclick = () => { playing = true; stage.classList.remove('off'); preview.classList.remove('pulse'); void preview.offsetWidth; preview.classList.add('pulse'); document.getElementById('toggle').textContent = '暂停特效'; };
+document.getElementById('compare').onclick = () => { before = !before; stage.classList.toggle('off', before); preview.classList.toggle('pulse', !before && playing); document.getElementById('compare').textContent = before ? '显示改后' : '显示改前'; };
+const s = document.createElement('style'); s.textContent = ${JSON.stringify(previewEffectCss)}; document.head.appendChild(s);
 })();
 </script></body></html>`;
 }

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { folioToolDefinition } from '../lib/folio-tools.js';
-import { tokenFor, effectDeclarations, EFFECT_RULES } from '../lib/mockup.js';
+import { tokenFor, effectDeclarations, EFFECT_RULES, writeMockup } from '../lib/mockup.js';
 let root, tool;
 before(async () => {
 	root = await fs.mkdtemp(path.join(os.tmpdir(), 'vssaros-folio-mockup-test-'));
@@ -31,10 +31,23 @@ test('mockup 生成 HTML 与 token，不写回 RML', async () => {
 	const out = JSON.parse(await call({ op: 'mockup', path: 'UI/screens/demo.rml', effect, changeNote: '按钮悬停放大' }));
 	assert.equal(out.ok, true); assert.equal(out.phase, 'mockup'); assert.match(out.token, /^folio-mockup-/);
 	const html = await fs.readFile(out.mockup, 'utf8');
+	assert.ok(html.includes(out.token));
 	assert.match(html, /Folio 交互特效 Mockup/); assert.match(html, /mock-pulse/); assert.match(html, /按钮悬停放大/);
 	assert.match(html, /transition/); assert.ok(out.rules.length >= 4);
 	assert.equal(await fs.readFile(path.join(root, 'UI/screens/demo.rml'), 'utf8'), before);
 	globalThis.__token = out.token; globalThis.__mockup = out.mockup;
+});
+test('生成器 HTML 有可播放动画与关键帧', async () => {
+	const dir = path.join(os.tmpdir(), 'vssaros-folio-mockup-html-test');
+	const made = await writeMockup({ outDir: dir, relative: 'UI/screens/x.rml', text: '<rml><head></head><body><div>A</div></body></rml>', effect: { animation: 'pulse 0.3s cubic-in-out', transition: 'transform 0.12s cubic-out' }, mtimeMs: 1 });
+	const html = await fs.readFile(made.file, 'utf8');
+	assert.match(html, /@keyframes pulse/);
+	assert.match(html, /#preview\.pulse/);
+	assert.match(html, /\.off #preview/);
+	assert.match(html, /animation: pulse/);
+	assert.match(html, /播放特效/);
+	assert.match(html, /#preview > \*/);
+	await fs.rm(dir, { recursive: true, force: true });
 });
 test('apply 无 token / 未同意 / effect 不一致都拒绝', async () => {
 	assert.match(await call({ op: 'apply', effect, approved: true }), /失败|token/);
@@ -44,12 +57,13 @@ test('apply 无 token / 未同意 / effect 不一致都拒绝', async () => {
 	assert.ok(!before.includes('folio-studio-effect'));
 });
 test('apply 带正确 token 且 approved=true 才写回特效规则', async () => {
-	const out = JSON.parse(await call({ op: 'apply', token: globalThis.__token, effect, approved: true }));
+	const m = JSON.parse(await call({ op: 'mockup', path: 'UI/screens/demo.rml', effect }));
+	const out = JSON.parse(await call({ op: 'apply', token: m.token, effect, approved: true }));
 	assert.equal(out.ok, true);
 	const text = await fs.readFile(path.join(root, 'UI/screens/demo.rml'), 'utf8');
 	assert.match(text, /\.folio-studio-effect/); assert.match(text, /transition: transform 0\.12s cubic-out/);
 	// token 用后即失效
-	assert.match(await call({ op: 'apply', token: globalThis.__token, effect, approved: true }), /失败|token/);
+	assert.match(await call({ op: 'apply', token: m.token, effect, approved: true }), /失败|token/);
 });
 test('mockup 后文件被改则 apply 拒绝', async () => {
 	const m = JSON.parse(await call({ op: 'mockup', path: 'UI/screens/demo.rml', effect }));
