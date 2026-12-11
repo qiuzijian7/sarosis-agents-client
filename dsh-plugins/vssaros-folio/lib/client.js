@@ -330,7 +330,7 @@ window.__ModuleLoader__.load({
 			treeId: { color: '#b8a8c8' },
 			treeText: { color: C.dim, marginLeft: '6px' },
 			canvas: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas, position: 'relative' },
-			frame: { border: 0, width: ui.canvasFullscreen ? '100vw' : state.size.width + 20, height: ui.canvasFullscreen ? 'calc(100vh - 38px)' : state.size.height + 20, display: 'block', background: C.canvas },
+			frame: () => ({ border: 0, width: ui.canvasFullscreen ? '100vw' : state.size.width + 20, height: ui.canvasFullscreen ? 'calc(100vh - 38px)' : state.size.height + 20, display: 'block', background: C.canvas }),
 			code: { width: '100%', height: '100%', minHeight: 0, resize: 'none', padding: '8px', background: C.panel, color: C.text, border: 0, fontFamily: C.mono, fontSize: '12px', lineHeight: 1.45, outline: 'none', userSelect: 'text' },
 			propertyRow: { display: 'flex', alignItems: 'center', height: '24px', gap: '6px', borderBottom: '1px solid ' + C.line },
 			propertyName: { width: '96px', color: C.dim, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -414,7 +414,7 @@ window.__ModuleLoader__.load({
 			return h('div', { style: S.panel }, 'No panel.');
 		};
 		const codePanel = h('textarea', { style: S.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' });
-		const canvasPanel = h('div', { style: S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') }, h('iframe', { ref: frameRef, style: S.frame, title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
+		const canvasPanel = h('div', { style: S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
 		const fullscreenLayer = ui.canvasFullscreen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text }, 'data-vssaros-folio': 'fullscreen' }, h('div', { style: { ...S.topbar, flex: 'none' } }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')), h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas }, 'data-vssaros-folio': 'fullscreen-canvas' }, canvasPanel)) : null;
 		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, fullscreenLayer,
 			h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
