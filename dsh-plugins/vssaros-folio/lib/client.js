@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
 				byId.set(node.id, element); if (OPAQUE.has(element.tag)) { return; }
 				const live = Array.isArray(node.children) ? node.children : []; let next = 0;
 				for (const child of element.children) {
-					if (attributeOf(child, 'data-for')) { continue; }
+					if (exports.attributeOf(child, 'data-for')) { continue; }
 					const candidate = live[next]; if (!candidate || candidate.tag !== child.tag) { return; } next++; walk(candidate, child);
 				}
 			};
@@ -144,7 +144,7 @@ window.__ModuleLoader__.load({
 		}
 		exports.setLayoutProperty = function setLayoutProperty(text, element, name, value) {
 			if (!LAYOUT_PROPERTIES.has(name) || !NUMBER_AND_UNIT.test(value)) { return null; }
-			const style = attributeOf(element, 'style');
+			const style = exports.attributeOf(element, 'style');
 			if (style && style.valueStart >= 0 && style.valueEnd > style.valueStart) {
 				const found = styleDeclarations(style.value).find(entry => entry.name === name);
 				if (found) { return { from: style.valueStart + found.from, to: style.valueStart + found.to, text: value }; }
