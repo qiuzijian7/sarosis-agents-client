@@ -158,15 +158,15 @@ window.__ModuleLoader__.load({
 			let out = text; for (const edit of sorted.reverse()) { out = out.slice(0, edit.from) + edit.text + out.slice(edit.to); } return out;
 		}
 		exports.layoutEdit = function layoutEdit(text, tree, id, properties) {
-			const document = parseRml(text); const element = mapTree(tree, document.body).get(id);
+			const document = exports.parseRml(text); const element = exports.mapTree(tree, document.body).get(id);
 			if (!element || !properties || typeof properties !== 'object') { return { text, changed: false, reason: 'unmapped' }; }
 			let current = text;
 			for (const [name, value] of Object.entries(properties)) {
 				if (!LAYOUT_PROPERTIES.has(name) || typeof value !== 'string') { return { text, changed: false, reason: 'property' }; }
-				const documentNow = parseRml(current); const target = documentNow.body ? mapTree(tree, documentNow.body).get(id) : null;
+				const documentNow = exports.parseRml(current); const target = documentNow.body ? exports.mapTree(tree, documentNow.body).get(id) : null;
 				if (!target) { return { text, changed: false, reason: 'remap' }; }
-				const edit = setLayoutProperty(current, target, name, value); if (!edit) { return { text, changed: false, reason: 'target' }; }
-				const next = applyLayoutEdits(current, [edit]); if (next === null) { return { text, changed: false, reason: 'edits' }; } current = next;
+				const edit = exports.setLayoutProperty(current, target, name, value); if (!edit) { return { text, changed: false, reason: 'target' }; }
+				const next = exports.applyLayoutEdits(current, [edit]); if (next === null) { return { text, changed: false, reason: 'edits' }; } current = next;
 			}
 			return { text: current, changed: current !== text };
 		}
