@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-11: 入口 rev 随本轮改动刷新（client.codebase.js）。
 // 2026-10-24 touch：client.codebase.js 经变异测试改写后置新（chunk 守卫按 mtime 判）。
 // 2026-10-24 touch：client.codebase.js：补 @container ⇒ 入口置新（chunk 守卫按 mtime 判）。
 // @vssaros/dsh-codebase — 客户端半（dsh web 的客户端插件；也是本仓**第一张工具卡**）。

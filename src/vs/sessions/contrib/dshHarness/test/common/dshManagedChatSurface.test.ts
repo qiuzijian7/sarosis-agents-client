@@ -115,6 +115,24 @@ suite('Managed chat-surface', () => {
 		assert.deepStrictEqual(await fs.readdir(join(profile, 'node_modules', '@vssaros')), ['dsh-chat-surface']);
 	});
 
+	test('converges a profile lockfile polluted with duplicate managed records', async () => {
+		await writeManifest(profile, spec);
+		await fs.writeFile(join(profile, rel), bytes);
+		const clean = lock(spec);
+		const duplicated = clean.replace(
+			"  '" + pkg + '@' + spec + "': {}",
+			"  '" + pkg + '@' + spec + "': {}\n  '" + pkg + '@' + spec + "': {}");
+		const polluted = duplicated.replace(
+			"  '" + pkg + '@' + spec + "':\n    resolution: {integrity: " + integrity + ', tarball: ' + spec + '}',
+			"  '" + pkg + '@' + spec + "':\n    resolution: {integrity: " + integrity + ', tarball: ' + spec + "}\n  '" + pkg + '@' + spec + "':\n    resolution: {integrity: " + integrity + ', tarball: ' + spec + '}');
+		await fs.writeFile(join(profile, 'pnpm-lock.yaml'), polluted);
+		const artifact = await readManagedChatSurface(seed);
+		assert.ok(artifact);
+		assert.strictEqual(await managedChatSurfaceMatches(profile, artifact), false);
+		assert.strictEqual(await reconcileManagedChatSurface(profile, artifact), true);
+		assert.strictEqual(await managedChatSurfaceMatches(profile, artifact), true);
+	});
+
 	test('rolls back metadata without rematerializing dependencies when lock resolution fails', async () => {
 		await writeManifest(profile, oldSpec);
 		await fs.writeFile(join(installed(profile), 'client.js'), 'old');

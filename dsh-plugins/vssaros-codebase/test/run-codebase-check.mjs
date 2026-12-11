@@ -7,7 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { languageOfFile } from '../lib/parser/extract.js';
-import { ADR_READ_ACTIONS, PORT_AUDIT, TOOL_NAMES, WRITE_TOOLS, portAuditOf } from '../lib/index.js';
+import { ADR_READ_ACTIONS, PORT_AUDIT, TOOL_NAMES, WRITE_TOOLS, pageConfigOf, portAuditOf } from '../lib/index.js';
+import { bindFoundation } from '../lib/foundationRef.js';
+import { relatedRootsOf, workspaceRootOf } from '../lib/store.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -82,6 +84,30 @@ console.log('── 端口审计 ──');
 	check('全部注册 ⇒ missing 为空', all.missing.length === 0, JSON.stringify(all.missing));
 	check('多注册的工具进 extra（不静默）', portAuditOf(['codebase_overview', 'not_a_tool']).extra.includes('not_a_tool'));
 	check('sourceTools 等于 PORT_AUDIT 条数', none.sourceTools === PORT_AUDIT.length, String(none.sourceTools));
+}
+
+console.log('── 工作台按会话工作区取图（2026-12-11）──');
+{
+	const base = { workspaceRoot: 'g:\\SarosWorkspace\\sarosis-agents-client', relatedRoots: ['g:\\SarosWorkspace\\Saros-agents-pocket'] };
+	const ctx = { get: name => name === 'workspaceRegistry' ? { list: () => [
+		{ id: 'ws-a', path: 'F:\\AIDemo_qiuzijian\\AIDemo' },
+		{ id: 'ws-b', path: 'g:\\SarosWorkspace\\Saros-agents-pocket' },
+	] } : null };
+	// 运行期全局上下文故意指向旧工作区 ⇒ 页面显式根必须赢 ✓
+	bindFoundation({ workspaceContext: () => ({ workspaceRoot: base.workspaceRoot, relatedRoots: [], windowId: 1, at: Date.now() }) });
+	const a = pageConfigOf(base, 'ws-a', ctx);
+	check('工作区 A ⇒ 用 A 的根', workspaceRootOf(a) === 'F:\\AIDemo_qiuzijian\\AIDemo', workspaceRootOf(a));
+	check('工作区 A ⇒ relatedRoots 权威为空', relatedRootsOf(a).length === 0);
+	const b = pageConfigOf(base, 'ws-b', ctx);
+	check('工作区 B ⇒ 用 B 的根', workspaceRootOf(b) === 'g:\\SarosWorkspace\\Saros-agents-pocket', workspaceRootOf(b));
+	const missing = pageConfigOf(base, 'ws-unknown', ctx);
+	check('未知工作区 ⇒ 不回落旧根', missing.pageWorkspaceMissing === true && workspaceRootOf(missing) === null, String(workspaceRootOf(missing)));
+	check('工具仍读原全局 config', workspaceRootOf(base) === base.workspaceRoot);
+	check('不带 workspaceId 的旧客户端 ⇒ 与从前一致', workspaceRootOf(pageConfigOf(base, null, ctx)) === base.workspaceRoot);
+	const panel = read('lib/client.codebase.js');
+	check('页面请求携带 workspaceId', /qs\.set\('workspaceId', ws\)/.test(panel));
+	check('图谱请求携带同一 workspaceId', (panel.match(/qs\.set\('workspaceId', ws\)/g) || []).length === 2);
+	check('页面读侧用 pageConfig', /const pageConfig = pageConfigOf\(config, url\.searchParams\.get\('workspaceId'\), ctx\)/.test(read('lib/index.js')));
 }
 
 console.log(`\n[codebase] ${pass} passing / ${fail} failing`);

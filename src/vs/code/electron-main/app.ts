@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { app, Details, GPUFeatureStatus, net, powerMonitor, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
+import { app, Details, GPUFeatureStatus, net, powerMonitor, protocol, session, Session, shell, systemPreferences, WebFrameMain } from 'electron';
 import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
 import { execFile, spawn, type ChildProcess } from 'child_process';
@@ -95,6 +95,7 @@ import { BrowserViewMainService, IBrowserViewMainService } from '../../platform/
 import { BrowserViewGroupMainService, IBrowserViewGroupMainService } from '../../platform/browserView/electron-main/browserViewGroupMainService.js';
 import { FeedbackWindowMainService } from '../../sessions/contrib/feedback/electron-main/feedbackWindowMainService.js';
 import { IFeedbackWindowService, ipcFeedbackWindowChannelName } from '../../sessions/contrib/feedback/common/feedbackWindow.js';
+import { buildFeedbackUrl } from '../../sessions/contrib/feedback/common/feedbackLink.js';
 import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
 import { IEnvironmentMainService } from '../../platform/environment/electron-main/environmentMainService.js';
 import { isLaunchedFromCli } from '../../platform/environment/node/argvHelper.js';
@@ -2010,6 +2011,11 @@ export class CodeApplication extends Disposable {
 		//   再走 `unload()`（要 renderer 回话）⇒ renderer 不回话时 `closed` 永不发生 ✗
 		//   （真机：13 秒内 22 条"关闭后退出应用"，一条 before-quit 都没有）。
 		const lifecycleMainService = accessor.get(ILifecycleMainService);
+		// ★ 2026-12-11：desktop-only 没有 workbench ⇒ `openFeedback` 到不了渲染层贡献点。
+		//   `accessor` 只在 startup 同步栈内有效 ⇒ 开窗服务与 product 字段必须在**构造前**取好，
+		//   放到 async 回调里会抛 "service accessor is only valid during the invocation of its target method"。
+		const feedbackWindowService = accessor.get(IFeedbackWindowService);
+		const feedbackProduct = `${this.productService.nameShort} ${this.productService.version}`;
 		const dshHarnessChannel = this._register(new DshHarnessChannel(
 			{
 				userDataPath: this.environmentMainService.userDataPath,
@@ -2021,6 +2027,17 @@ export class CodeApplication extends Disposable {
 				isQuitRequested: () => lifecycleMainService.quitRequested,
 				checkForUpdates: () => desktopUpdateController.checkForUpdates(),
 				desktopUpdates: desktopUpdateController,
+				// 与「帮助 → 意见反馈」同去处：主进程直接开产品内置反馈窗口（独立 BrowserWindow，保证看得见）。
+				openFeedback: async () => {
+					this.logService.info('[feedbackWindow] desktop 页面桥 openFeedback ⇒ 主进程直接开内置反馈窗口');
+					await feedbackWindowService.showLoading('正在准备反馈问卷…');
+					const url = buildFeedbackUrl({ 版本号: feedbackProduct, 平台: isWindows ? 'Win' : isMacintosh ? 'Mac' : undefined });
+					const result = await feedbackWindowService.openFeedbackWindow(url, []);
+					if (!result.ok) {
+						this.logService.warn(`[feedbackWindow] desktop 内置反馈窗口打开失败：${result.error ?? '未知原因'} ⇒ 退系统浏览器`);
+						await shell.openExternal(url);
+					}
+				},
 			},
 			accessor.get(IWindowsMainService),
 			accessor.get(IAuxiliaryWindowsMainService),

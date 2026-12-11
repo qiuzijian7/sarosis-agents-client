@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F61,Q10 -->
+<!-- deep-ptc:project-cards v1 next=R20,F61,Q15 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -172,7 +172,7 @@
 
 
 ## User requirements / 用户要求
-<!-- card id=requirements kind=requirements rev=14 updated=2026-12-10T03:02:28.107Z -->
+<!-- card id=requirements kind=requirements rev=19 updated=2026-12-11T06:33:35.642Z -->
 
 - **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。
 - **Q2** [done] Master 项目首次成功开张后须通过 followup 自动开始总管首轮，无需用户先发消息；已有总管和目录占用的拒绝分支不唤醒会话。
@@ -183,3 +183,8 @@
 - **Q7** [done] 随附 Deep PTC 仅在用户明确要求时生成结论：复用交付 Skill、HTML 文件交付和聊天卡片；正文含背景、解决方案、离线 Mermaid 设计框架和参考文献。仓库实现须隔离验证，不安装到当前运行宿主。
 - **Q8** [done] Master 登记执行成员仅在用户或总管明确要求时，于任务收尾交付含背景、解决方案、离线 Mermaid 流程图及参考文献的 HTML。附件和缩略卡只在执行会话展示；沿用既有回报、闸门与认领，改动只在仓库及隔离环境验证。
 - **Q9** [done] 会话顶部「在应用中打开 → VsSaros」打开该菜单所属会话的工作区；优先复用匹配的 IDE 窗口，无匹配时新开，不聚焦无关工作区；左上角 IDE 快捷入口保持原行为。
+- **Q10** [done] 插件管理页签须随包安装：官方 @deepseek-ai/dsh-client-ui-plugin-manager（settings.section 注册者）必须完整随 dsh-runtime 分发，dev 与正式包都不得依赖用户外部安装；构建期自愈与发布守卫共同保证。
+- **Q11** [done] 官方插件页的「已安装」等页签须随包可用：@deepseek-ai/dsh-client-ui-connectors（plugins.tab 贡献者）必须随种子安装并登记进 bundles；构建期与发布守卫防止再次丢失。
+- **Q12** [done] VsSaros 自建「官方插件」页也须有「已安装/连接器」页签：与官方 plugins 面板同款页签栏，已安装视图沿用内置配置/实验性分区，连接器视图读 Host listBundles 真源。
+- **Q13** dev 与安装包共用仓库根 profile-seed 的官方实验 bundle 默认口径；prepack、增量种子、发布守卫、首启覆盖守卫须对账同一清单，防止 dev 新装时与正式包漂移。
+- **Q14** 时间线（@deepseek-ai/dsh-timeline）作为产品默认开启的实验性插件，与 Forge/会话搜索/语音输入一同列入官方实验 bundle 单一真源，并随 profile-seed 分发；dev 与安装包共用该口径。

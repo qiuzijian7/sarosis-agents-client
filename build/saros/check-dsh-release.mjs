@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 // 与 prepack 共用的裁剪清单（仓库内纯数据模块，不引入 node_modules 依赖 ✓）
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
 import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, assertSeedImagesGenInactive, validateChatSurfaceSeed } from './seed-package.mjs';
+import { OFFICIAL_EXPERIMENTAL_BUNDLES, assertOfficialExperimentalBundles } from './official-experimental-bundles.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGINS_DIR = path.join(ROOT, 'dsh-plugins');
@@ -60,6 +61,81 @@ const problems = [];
 const notes = [];
 const problem = (msg) => problems.push(msg);
 const note = (msg) => notes.push(msg);
+
+/**
+ * 随包安装的官方客户端 UI 包：设置页的「插件管理」页签由其中
+ * `@deepseek-ai/dsh-client-ui-plugin-manager` 的 `settings.section` 注册。
+ * 它不是 profile bundle，而是 `@deepseek-ai/dsh-web-app` 声明、npm 装进
+ * `<runtime>/node_modules` 的依赖；缺 package.json / main 时 Cordis 只报
+ * `ui-plugin-manager … failed to import`，设置页静默少一页（用户无法自行重装）。
+ */
+const REQUIRED_RUNTIME_CLIENT_PACKAGES = [
+	'@deepseek-ai/dsh-client-ui-plugin-manager',
+];
+
+/** 官方插件页页签栏的必备贡献者：`plugins.tab` 槽注册者，缺它连「已安装」都不渲染。 */
+const REQUIRED_PLUGIN_TAB_BUNDLE = '@deepseek-ai/dsh-client-ui-connectors';
+
+function checkPluginTabBundle(runtimeDir, label) {
+	const profile = path.join(runtimeDir, 'profile-seed', 'profiles', 'vssaros');
+	const manifest = readJson(path.join(profile, 'package.json'));
+	if (!manifest || !Array.isArray(manifest.dsh?.profile?.bundles)) {
+		return;   // 没有种子 / 合成夹具：由 --require-runtime / seed marker 那条守卫负责
+	}
+	const installed = readJson(path.join(profile, 'node_modules', ...REQUIRED_PLUGIN_TAB_BUNDLE.split('/'), 'package.json'));
+	if (!installed) {
+		problem(`${label} 种子缺少 ${REQUIRED_PLUGIN_TAB_BUNDLE}（plugins.tab 贡献者）⇒ 官方插件页不会显示「已安装」等页签；跑 node build/prepack-dsh-runtime.mjs 随包安装`);
+		return;
+	}
+	if (!Array.isArray(manifest.dsh?.profile?.bundles) || !manifest.dsh.profile.bundles.includes(REQUIRED_PLUGIN_TAB_BUNDLE)) {
+		problem(`${label} 种子的 bundles 未登记 ${REQUIRED_PLUGIN_TAB_BUNDLE} ⇒ 包在但不装配，页签仍不出现`);
+		return;
+	}
+	note(`${label} 插件页页签贡献者 ${REQUIRED_PLUGIN_TAB_BUNDLE} 已随包安装 ✓`);
+}
+
+/** 官方实验 bundle 的默认装配必须与安装包种子同一口径（dev 与打包版共用这份种子）。 */
+function checkOfficialExperimentalBundles(runtimeDir, label) {
+	const manifest = readJson(path.join(runtimeDir, 'profile-seed', 'profiles', 'vssaros', 'package.json'));
+	if (!manifest || !Array.isArray(manifest.dsh?.profile?.bundles)) {
+		return;   // 没有种子 / 合成夹具：由 --require-runtime / seed marker 那条守卫负责
+	}
+	try {
+		assertOfficialExperimentalBundles(manifest.dsh?.profile?.bundles);
+		note(`${label} 官方实验 bundle 默认装配与安装包一致（${OFFICIAL_EXPERIMENTAL_BUNDLES.length} 项）✓`);
+	} catch (error) {
+		problem(`${label}：${String(error?.message ?? error)} —— 重新生成 profile-seed`);
+	}
+}
+
+function checkRuntimeClientPackages(runtimeDir, label) {
+	const nodeModules = path.join(runtimeDir, 'node_modules');
+	if (!fs.existsSync(nodeModules)) {
+		return;
+	}
+	// 真源：`@deepseek-ai/dsh-web-app` 的 dependencies 与 cordis.patch.yml 的 ui-plugin-manager 行。
+	// 没有 web-app 的目录（如发布守卫自己的合成夹具）不是完整运行时 ⇒ 跳过，不假报。
+	const webApp = readJson(path.join(nodeModules, '@deepseek-ai', 'dsh-web-app', 'package.json'));
+	if (!webApp || typeof webApp.dependencies !== 'object') {
+		note(`${label} 未安装 @deepseek-ai/dsh-web-app ⇒ 跳过官方客户端 UI 包检查（非完整运行时）`);
+		return;
+	}
+	for (const name of REQUIRED_RUNTIME_CLIENT_PACKAGES) {
+		if (!webApp.dependencies[name]) {
+			continue;   // 该版本官方 web-app 不再声明它 ⇒ 无页签可丢
+		}
+		const dir = path.join(nodeModules, ...name.split('/'));
+		const pkg = readJson(path.join(dir, 'package.json'));
+		const main = typeof pkg?.main === 'string' && pkg.main ? pkg.main : 'lib/index.js';
+		const entry = path.join(dir, main.replace(/^\.\//, ''));
+		if (!pkg) {
+			problem(`${label} 缺少 ${name}/package.json ⇒ ui-plugin-manager 行会 failed to import，设置页没有「插件管理」页签；跑 node build/prepack-dsh-runtime.mjs 从同版本种子随包补齐`);
+		} else if (!fs.existsSync(entry)) {
+			problem(`${label} 的 ${name} 缺入口 ${main} ⇒ 设置页没有「插件管理」页签；跑 node build/prepack-dsh-runtime.mjs 从同版本种子随包补齐`);
+		}
+	}
+	note(`${label} 官方客户端 UI 包完整性检查完成（${REQUIRED_RUNTIME_CLIENT_PACKAGES.length} 项）`);
+}
 
 const git = (...args) => {
 	try {
@@ -190,6 +266,8 @@ if (bundledRuntime && compat) {
 if (bundledRuntime && (REQUIRE_RUNTIME || fs.existsSync(path.join(ROOT, 'dsh-runtime', bundledRuntime, 'profile-seed')))) {
 	await checkChatSurfaceSeed(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地', bundledRuntime);
 	checkImagesGenSeed(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地');
+	checkPluginTabBundle(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地');
+	checkOfficialExperimentalBundles(path.join(ROOT, 'dsh-runtime', bundledRuntime), '本地');
 }
 
 // ── ②bis 重型可选项：**只按裁剪清单检查**（清单是唯一真源）────────────────────
@@ -281,6 +359,7 @@ const scanHeavy = (nodeModulesDir, label, isProfileSeed = false) => {
 if (bundledRuntime) {
 	const rt = path.join(ROOT, 'dsh-runtime', bundledRuntime);
 	const rtModules = path.join(rt, 'node_modules');
+	checkRuntimeClientPackages(rt, `运行时 dsh-runtime/${bundledRuntime}`);
 	scanHeavy(rtModules, `运行时 dsh-runtime/${bundledRuntime}`);
 	scanDanglingLinks(rtModules, `运行时 dsh-runtime/${bundledRuntime}`);
 	const seedProfiles = path.join(rt, 'profile-seed', 'profiles');
@@ -529,6 +608,9 @@ if (DIST) {
 		if (bundledRuntime) {
 			await checkChatSurfaceSeed(path.join(runtimeDir, bundledRuntime), '产物', bundledRuntime);
 			checkImagesGenSeed(path.join(runtimeDir, bundledRuntime), '产物');
+			checkPluginTabBundle(path.join(runtimeDir, bundledRuntime), '产物');
+			checkOfficialExperimentalBundles(path.join(runtimeDir, bundledRuntime), '产物');
+			checkRuntimeClientPackages(path.join(runtimeDir, bundledRuntime), `产物 dsh-runtime/${bundledRuntime}`);
 			// 产物层面再扫一遍重型可选项 + 悬空链接（运行时 + 随包种子）
 			const distModules = path.join(runtimeDir, bundledRuntime, 'node_modules');
 			scanHeavy(distModules, '产物运行时');

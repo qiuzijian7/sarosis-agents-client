@@ -42,6 +42,8 @@ import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approv
 import { patchDshSkillMenu } from './saros/patch-dsh-skill-menu.mjs';
 import { patchDshChatFileLinks } from './saros/patch-dsh-chat-file-links.mjs';
 import { patchDshModelEffort } from './saros/patch-dsh-model-effort.mjs';
+import { patchDshPluginTabs } from './saros/patch-dsh-plugin-tabs.mjs';
+import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './saros/official-experimental-bundles.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UNSCOPED_VENDORED = new Set(UNSCOPED_SEED_PLUGINS);
@@ -74,9 +76,10 @@ const OFFICIAL_BUNDLES = [
 	'dsh-web-app',
 	'dsh-experimental-session-search',
 	'dsh-experimental-voice-input-bundle',
+	'dsh-experimental-forge-bundle',
+	'dsh-timeline',
 	// ⚠ `dsh-experimental-schedule-bundle` 不属首启必装：2026-10-31 起已明确**不再安装**
 	// （与自建 `vssaros-scheduler` 抢同一个 `schedule` 服务键），不能放进这张对账清单。
-	'dsh-experimental-forge-bundle',
 	'dsh-experimental-forge',
 	'dsh-experimental-forge-github',
 	'dsh-experimental-forge-session',
@@ -84,7 +87,91 @@ const OFFICIAL_BUNDLES = [
 	'dsh-experimental-worktree',
 	'dsh-skill-office',
 	'dsh-tool-workspace-dependencies',
+	// 官方插件页的 `plugins.tab` 贡献者：缺它时 PluginManagerPage 的 `tabs.length > 0`
+	// 不成立 ⇒ 连固定的「已安装」页签都不渲染（2026-12-11 dev 现场）。它随 runtime 分发，
+	// 但官方把它列在 MORE_BUNDLES（默认不装）⇒ 由我们显式随包安装。
+	'dsh-client-ui-connectors',
 ];
+
+/** 构建期把「默认装配的官方实验 bundle」钉死，防止种子与发布产物漂移。 */
+assertOfficialExperimentalNames(OFFICIAL_BUNDLES);
+assertOfficialExperimentalBundles(OFFICIAL_BUNDLES.map(name => '@deepseek-ai/' + name));
+
+/**
+ * 随包安装的官方 **客户端 UI 包**（不是 bundle，也不在 profile 的 `dsh.profile.bundles` 里）。
+ *
+ * `@deepseek-ai/dsh-web-app/cordis.patch.yml` 会把它们逐个挂进 Loader；其中
+ * `@deepseek-ai/dsh-client-ui-plugin-manager` 用 `settings.section` 注册设置页的
+ * 「插件管理」页签（id=plugins, order=15）。它们由 npm 作为 web-app 的依赖装进
+ * `<runtime>/node_modules`，**不由插件管理器单独安装**，所以一旦运行时目录被裁剪/污染，
+ * 用户没有可点的「重新安装」入口：日志只剩 `ui-plugin-manager … failed to import`，设置页
+ * 静默少一页（2026-12-11 dev 现场）。同版本的 profile 种子里有 pnpm 装出的完整副本，
+ * 可作为离线、零网络的自愈来源 —— 这正是「随包安装」的落点。
+ */
+const REQUIRED_RUNTIME_CLIENT_PACKAGES = [
+	'@deepseek-ai/dsh-client-ui-plugin-manager',
+];
+
+/** 判定一个 npm 包是否具备被 Node/Cordis 解析的最小形态。 */
+function clientPackageFiles(packageDir) {
+	const pkg = existsSync(join(packageDir, 'package.json'))
+		? JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
+		: undefined;
+	const main = typeof pkg?.main === 'string' && pkg.main ? pkg.main : 'lib/index.js';
+	const entry = join(packageDir, main.replace(/^\.\//, ''));
+	return { pkg, entry, ok: !!pkg && existsSync(entry) };
+}
+
+/**
+ * 从同版本的 profile 种子补齐运行时客户端包的缺失文件（只补、不覆盖、不删）。
+ * 返回是否补过文件；没有种子或已经完整时是 no-op。
+ */
+function repairRuntimeClientPackages(runtimeDir, label = 'runtime') {
+	const seedModules = join(runtimeDir, 'profile-seed', 'profiles', 'vssaros', 'node_modules');
+	if (!existsSync(seedModules)) {
+		return false;
+	}
+	let repaired = false;
+	for (const name of REQUIRED_RUNTIME_CLIENT_PACKAGES) {
+		const target = join(runtimeDir, 'node_modules', ...name.split('/'));
+		const source = join(seedModules, ...name.split('/'));
+		const before = clientPackageFiles(target);
+		const seed = clientPackageFiles(source);
+		if (before.ok && seed.ok) {
+			continue;
+		}
+		if (!seed.ok) {
+			console.log(`[prepack-dsh] ⚠ ${label}: 种子里的 ${name} 也不完整，无法自愈（缺 package.json 或 ${seed.pkg?.main ?? 'lib/index.js'}）`);
+			continue;
+		}
+		mkdirSync(target, { recursive: true });
+		let files = 0;
+		const copyMissing = (from, to, rel = '') => {
+			for (const entry of readdirSync(from, { withFileTypes: true })) {
+				const src = join(from, entry.name);
+				const dst = join(to, entry.name);
+				const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+				if (entry.isDirectory()) {
+					copyMissing(src, dst, childRel);
+				} else if (!existsSync(dst)) {
+					mkdirSync(dirname(dst), { recursive: true });
+					// 只补缺失文件：目标已有的文件一律不动（保留构建期补丁/用户态）。
+					writeFileSync(dst, readFileSync(src));
+					files++;
+				}
+			}
+		};
+		copyMissing(source, target);
+		const after = clientPackageFiles(target);
+		if (!after.ok) {
+			console.log(`[prepack-dsh] ⚠ ${label}: 补齐 ${files} 个文件后 ${name} 仍不可解析（${after.pkg?.main ?? 'lib/index.js'} 缺失）`);
+			continue;
+		}
+		repaired = true;
+		console.log(`[prepack-dsh] ${label}: 随包修复 ${name}（补 ${files} 个文件，来源 profile-seed）`);
+	}
+	return repaired;
+}
 const bin = join(target, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 const force = process.argv.includes('--force');
 
@@ -242,6 +329,7 @@ function ensurePnpm() {
 
 if (existsSync(bin) && !force) {
 	prune(target); // 已有安装也补跑裁剪（幂等），保证旧产物升级裁剪清单后不用重装
+	repairRuntimeClientPackages(target); // 随包自带官方 UI 客户端包：残缺时从同版本种子补齐
 	// ★ 2026-10-28：**目录在 ≠ 版本对**。2026-10-28 本机现场：`dsh-runtime/0.2.1-rc.2/` 里的引擎
 	//   自报 `0.2.1-alpha.3`（上游 rc.2 包里的引擎版本串没跟上）⇒ 它自带的官方插件声明 rc.2、
 	//   引擎却是 alpha.3 ⇒ 每次装插件都被「版本闸门」拦（"to accept the risk…"）⇒ 种子建不出来。
@@ -258,6 +346,7 @@ if (existsSync(bin) && !force) {
 		patchDshSkillMenu(target);
 		patchDshChatFileLinks(target);
 		patchDshModelEffort(target);
+		patchDshPluginTabs(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
 		process.exit(0);
@@ -301,7 +390,9 @@ patchDshFullAccessApproval(target);
 patchDshSkillMenu(target);
 patchDshChatFileLinks(target);
 patchDshModelEffort(target);
+patchDshPluginTabs(target);
 prune(target);
+repairRuntimeClientPackages(target);
 console.log(`[prepack-dsh] done: dsh ${actual} ready at ${target} (${Math.round(dirSize(target) / 1024 / 1024)} MB)`);
 
 // ─── profile 种子（真正消掉首启等待）──────────────────────────────────────

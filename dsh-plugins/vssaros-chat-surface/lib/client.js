@@ -1,3 +1,8 @@
+// CHUNK_BUILD_STAMP 2026-12-11: 两处侧栏隐藏实现都排除官方插件页页头（修复重启后页签又消失；client.workbenchNav.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-11: 侧栏隐藏行不得误伤官方插件页页头（保住「已安装/连接器」页签；client.workbenchNav.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-11：账号菜单「意见反馈」缺桥/桥失败时开同一份问卷并明确提示（修「点击意见反馈没有反应」；client.account.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-11：官方会话行 chunk 装载失败时不再永久显示「正在加载官方会话行…」，改成就地兜底行 + 错误原因 + 重试（client.workspaces.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-11：常驻页头 grid/动作区 flex 加 inline 兜底 + 样式按内容幂等替换（修装机版 Hero 三枚按钮左上角竖排；client.conversationHeader.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-10：会话行执行中转圈动画独立兜底，旋转官方 loader 的 rotor（client.sessionRow.js / sessionRow.module.css）。
 // CHUNK_BUILD_STAMP 2026-12-10：会话菜单定向打开对应的 VsSaros IDE 工作区。
 // CHUNK_BUILD_STAMP 2026-12-08：同一会话的 Forge 重连和工作树待探测不移除输入框标签。
@@ -577,6 +582,10 @@ window.__ModuleLoader__.load({
 					.catch((e) => {
 						const msg = String((e && e.message) || e);
 						state.partErrors = Object.assign({}, state.partErrors, { "full-surface-parts": msg });
+						if (!state.officialSessionRow) {
+							state.sessionRowError = msg;
+							notifySessionRowError();
+						}
 						// ★ 2026-10-29：不许静默（见 loadParts 里那段注释）—— full 形态这批含 workbenchNav/workspace/workspaces
 						try { console.error("[vssaros] chunk 装载失败（full-surface-parts）：" + msg); } catch { /* 无 console */ }
 					});
@@ -1779,7 +1788,27 @@ window.__ModuleLoader__.load({
 			// 在 apply 里 await 会把整段皮肤卡在非活跃期（实测写成 async apply → ctx.uiWorkspace 等
 			// 一律报 "inactive context"，且 apply 的 promise 悬挂会让插件一直不激活）。
 			// 装载失败只记 partErrors，不影响聊天本身。
-			const loadParts = (files) => Promise.all(files.map((file) => Promise.resolve()
+			/**
+			 * 会话行 chunk 失败时不能停在「正在加载官方会话行…」：那行占位只在 install 派事件时消失，
+			 * 而失败的 chunk 永远不会派。⇒ 把错误写进 state 并广播，让工作区侧栏立刻切到本地兜底行；
+			 * state.sessionRowRetry 给用户一次「重试装载」的机会（require.async 成功即 install → 派 ready 事件）。
+			 */
+		const notifySessionRowError = () => {
+			try { window.dispatchEvent(new window.Event("vssaros-official-session-row-error")); } catch { /* 无 window.Event ⇒ 下次渲染也读 state */ }
+		};
+		state.sessionRowRetry = async () => {
+			if (state.officialSessionRow) { return; }
+			try {
+				const part = await require.async("./client.sessionRow.js");
+				if (part && typeof part.install === "function") { part.install(ctx, shell); }
+				delete state.sessionRowError;
+				if (state.partErrors) { delete state.partErrors["./client.sessionRow.js"]; }
+			} catch (e) {
+				state.sessionRowError = String((e && e.message) || e);
+				notifySessionRowError();
+			}
+		};
+		const loadParts = (files) => Promise.all(files.map((file) => Promise.resolve()
 				.then(() => require.async(file))
 				.then((part) => {
 					if (file === "./client.skin.js" && part && typeof part.install === "function") {
@@ -1795,6 +1824,10 @@ window.__ModuleLoader__.load({
 				.catch((e) => {
 					const msg = String((e && e.message) || e);
 					state.partErrors = Object.assign({}, state.partErrors, { [file]: msg });
+					if (file === "./client.sessionRow.js") {
+						state.sessionRowError = msg;
+						notifySessionRowError();
+					}
 					// ★★ 2026-10-29（真机：桌面窗口侧栏「🏠 主页」那一行消失，而**日志里一条线索都没有**）：
 					//   chunk 装载失败原来**只写 state.partErrors**（页面内部字段）⇒ 既不 console、也不进宿主自证
 					//   ⇒ 表现就是"某个部件悄悄不装、日志干干净净"✗✗（`client.workbenchNav.js` 就是这条路上的一员）。

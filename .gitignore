@@ -403,3 +403,9 @@ dsh-plugins/vssaros-memory/.memory-test-home-*/
 docs/chat-image-card-comparison.html
 # update-protocol 回归失败时残留的临时目录（mkdtemp 风格，不入库）
 build/saros/update-server/.update-test-*/
+
+# game-item-ui 本地素材/生成脚本与产物（不入库）
+/game-item-ui/
+
+# 本地探针临时图片（不入库）
+/.ptc-alpha-probe.png

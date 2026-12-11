@@ -571,6 +571,21 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	if (!header.includes('data-vssaros-conversation-header-actions') || !header.includes('vssaros.conversation.header.actions')) {
 		problems.push('缺少常驻页头分屏动作区');
 	}
+	// ★ 2026-12-11（装机版报障：三枚页头动作在会话栏左上角竖排）：
+	//   仅靠注入的全局 <style> 摆布局，装机版归档同步 / HMR 清样式后 <header> 退化成 block ⇒ 竖排。
+	//   inline 的 grid/flex 与按内容幂等的样式注入必须由生成脚本与产物同时保证。
+	const buildScript = fs.readFileSync(path.join(PLUGIN_DIR, 'scripts', 'build-conversation-header.mjs'), 'utf8');
+	if (!/display: \"grid\", gridTemplateColumns/.test(buildScript)
+		|| !/display: \"flex\", alignItems: \"center\"/.test(buildScript)) {
+		problems.push('常驻页头必须 inline 指定 grid 与动作区 flex（否则装机版样式缺席会竖排）✗');
+	}
+	if (!header.includes('previousHeaderStyle') || !header.includes('previousHeaderStyle.textContent=headerStyle.textContent')
+		|| header.includes('if(!document.head.querySelector("[data-vssaros-conversation-header-style]"))')) {
+		problems.push('页头样式必须按内容幂等替换旧/空 <style> 占位，不许只按属性判存在 ✗');
+	}
+	if (!buildScript.includes('profile-seed/profiles/vssaros/node_modules')) {
+		problems.push('页头生成脚本必须能解析种子里的 clsx（否则 --check 失败、产物无法重产）✗');
+	}
 	const always = (/const ALWAYS_CHUNKS = \[([\s\S]*?)\];/.exec(clientSrc) || [])[1] || '';
 	const parts = (/const PART_CHUNKS = \[([\s\S]*?)\];/.exec(clientSrc) || [])[1] || '';
 	if (!always.includes('./client.conversationHeader.js') || parts.includes('./client.conversationHeader.js')) {
@@ -3860,6 +3875,60 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	}
 }
 
+// ── ⑭-c 官方会话行装载失败不许永久占位（2026-12-11 装机版报障）─────────────────────────
+//   「正在加载官方会话行…」只在 install() 派 ready 事件时消失；chunk 装载失败 ⇒ 事件永不派 ⇒ 永久占位。
+//   钉住：失败要写 state.sessionRowError + 广播、给重试入口，工作区侧栏要有可选可打开的兜底行。
+{
+	const main = fs.readFileSync(path.join(LIB, 'client.js'), 'utf8');
+	const ws = fs.readFileSync(path.join(LIB, 'client.workspaces.js'), 'utf8');
+	for (const [needle, why] of [
+		['state.sessionRowRetry = async () =>', '必须有可调用的会话行重试装载入口'],
+		['vssaros-official-session-row-error', '装载失败必须广播，不能只写 partErrors'],
+		['state.partErrors = Object.assign({}, state.partErrors, { "full-surface-parts": msg });', 'full 形态整批失败必须记错误'],
+	]) {
+		if (!main.includes(needle)) { problems.push('client.js: ' + why + ' ✗（会退回永久占位）'); }
+	}
+	if (!/if \(!state\.officialSessionRow\) \{\s*state\.sessionRowError = msg;\s*notifySessionRowError\(\);/.test(main)) {
+		problems.push('client.js: full 形态必须写会话行错误并广播 ✗（会退回永久占位）');
+	}
+	for (const [needle, why] of [
+		['vssaros-official-session-row-error', 'Browser 必须订阅失败事件'],
+		['"data-vssaros-session-row-fallback": failed ? "error" : "loading"', '必须有可判定的兜底行状态'],
+		['"data-vssaros-session-row-retry": s.id', '失败行必须给重试按钮'],
+		['onClick: onOpen', '兜底行必须仍可打开会话'],
+		['keyRowProps("sessions", s.id, onOpen', '兜底行必须保留键盘导航挂钩'],
+	]) {
+		if (!ws.includes(needle)) { problems.push('client.workspaces.js: ' + why + ' ✗（会退回永久占位）'); }
+	}
+	if (ws.includes('return react.createElement("div", { key: s.id, role: "status" }, "正在加载官方会话行…")')) {
+		problems.push('client.workspaces.js: 旧的永久占位行仍在 ✗');
+	}
+	if (!problems.some((p) => /官方会话行装载失败|永久占位/.test(p))) {
+		notes.push('官方会话行装载失败：错误原因 + 本地兜底行 + 重试入口，不再永久占位');
+	}
+}
+// ── ⑭-b 「意见反馈」不许再做死按钮（2026-12-11 用户报「点击意见反馈没有反应」）──────────
+//   菜单项的桥 `openFeedback` 是**单向 invoke**：宿主若不在 / 命令未注册 / trusted sender 拒绝，
+//   页面只会拿到一个 rejected promise；旧写法对非账号动作只 `.catch()` 且不给任何提示 ⇒ 死按钮。
+//   钉住：缺桥与 rejection 都要有用户可见的兜底（开同一份问卷 + 明确提示），不许静默。
+{
+	const src = fs.readFileSync(path.join(LIB, 'client.account.js'), 'utf8');
+	for (const [needle, why] of [
+		['function feedbackFallback(', '缺桥调用失败的统一兜底函数'],
+		['FEEDBACK_FORM_URL', '兜底问卷地址（与 IDE 侧同一份飞书问卷）'],
+		['if (action === "openFeedback") { feedbackFallback(); }', '桥方法缺席时也必须走兜底，不能只提示'],
+		['if (action === "openFeedback") { feedbackFallback(e); return; }', 'rejected promise 也必须走兜底，不许静默 catch'],
+	]) {
+		if (!src.includes(needle)) { problems.push(`client.account.js: ${why} ✗（意见反馈会退回"点了没反应"）`); }
+	}
+	if (src.includes('"当前宿主不支持「意见反馈」（需要页面桥 18）"')) {
+		problems.push('client.account.js: 旧文案只提示不支持而没有兜底入口，已退回死按钮形态 ✗');
+	}
+	if (!problems.some((p) => /feedbackFallback|意见反馈/.test(p))) {
+		notes.push('账号菜单「意见反馈」：缺桥 / 桥调用失败都开同一份问卷并明确提示，不再静默');
+	}
+}
+
 // ── ⑮ 侧栏「插件」行必须被藏掉，但**只藏行**（2026-10-24 用户："移除插件 item"）──────────
 //   官方 `dsh-client-ui-plugin-manager` 无条件往 `sidebar.panellist` 注册 `{ id:'plugins', order:0 }`，
 //   源码里没有任何配置开关 ⇒ 只能 DOM 层隐藏；而且侧栏每次切面板都会重渲染 ⇒ 必须观察 + 重贴。
@@ -3902,9 +3971,15 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 		if (!/"Automation tasks"/.test(nav)) {
 			problems.push('client.workbenchNav.js: 必须覆盖官方 schedules 行的英文文案 "Automation tasks" ✗');
 		}
-		if (!/const hideOfficialRows =/.test(nav)) {
-			problems.push('client.workbenchNav.js: 必须有结构性宽匹配（属性 / 短文本 / 整行上溯）✗');
-		}
+	if (!/const hideOfficialRows =/.test(nav)) {
+		problems.push('client.workbenchNav.js: 必须有结构性宽匹配（属性 / 短文本 / 整行上溯）✗');
+	}
+	// ★ 2026-12-11 真机：sidebarRoot() 回退到 body 时，宽匹配把官方插件页页头
+	//   [data-plugin-bar]（含「已安装/连接器」页签）也隐藏了 ⇒ 必须显式排除官方面板。
+	const guardRe = /closest\("\[data-plugin-bar\],\[data-plugin-panel\],\[data-global-panel\]"\)/g;
+	if ((nav.match(guardRe) ?? []).length < 2) {
+		problems.push('client.workbenchNav.js: 两处 hide 实现（hideNode + hideOfficialSidebarRows.hide）都必须排除 [data-plugin-bar]/[data-plugin-panel]/[data-global-panel]（否则插件页页签被整块隐藏 ✗）');
+	}
 	}
 	if (!/const ensureObserver =/.test(nav) || !/DOMContentLoaded/.test(nav)) {
 		problems.push('client.workbenchNav.js: 观察器与生命周期必须能在首帧 body 未就绪后自愈 ✗');

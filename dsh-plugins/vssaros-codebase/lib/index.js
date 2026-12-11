@@ -63,6 +63,34 @@ export const inject = ['tools'];
 
 const ROUTE_PREFIX = '/x/codebase';
 
+/** 页面请求的工作区根上限（防畸形入参把整页响应撑爆）。 */
+const PAGE_WORKSPACE_ID_MAX = 200;
+
+/**
+ * ★ 2026-12-11：工作台按**当前选中会话所属工作区**展示代码库。
+ *
+ * 客户端传 `workspaceId`（官方 `workspaces.list` 的 id），这里只认 `workspaceRegistry` 里
+ * 真登记过的那条：用它的 `path` 覆盖 `workspaceRoot`，并显式清空 `relatedRoots`，
+ * 保证「图来自 A、你以为在 B」不会发生 ✗。返回的是**局部 config**（只给本次页面请求用），
+ * 工具 / 保鲜 watcher 仍读原来的全局 config ⇒ 其它页面与既有行为不受影响 ✓。
+ *
+ * 没有 workspaceId（老客户端 / 探针 / 注册表缺席）⇒ 逐字回落到原 config，既有行为不变 ✓。
+ */
+export function pageConfigOf(config, workspaceId, ctx) {
+	const registry = (() => { try { return ctx?.get?.('workspaceRegistry') ?? null; } catch { return null; } })();
+	const items = (() => { try { return registry?.list?.() ?? []; } catch { return []; } })();
+	const wanted = typeof workspaceId === 'string' ? workspaceId.trim().slice(0, PAGE_WORKSPACE_ID_MAX) : '';
+	const found = wanted ? items.find(item => item?.id === wanted) : undefined;
+	if (wanted && !found) {
+		return { ...config, workspaceRoot: '', relatedRoots: [], workspaceId: wanted, pageWorkspaceMissing: true };
+	}
+	const root = typeof found?.path === 'string' ? found.path.trim() : '';
+	// ★ 显式给了 workspaceId 却解析不出根 ⇒ 该工作区「还没有图谱」的空态，绝不回落到旧根 ✗。
+	//   `pageWorkspaceMissing` 让页面能说出是哪个工作区没图；不给 workspaceId（老客户端）才回落 config。
+	if (!root) { return wanted ? { ...config, workspaceRoot: '', relatedRoots: [], workspaceId: wanted, pageWorkspaceMissing: true } : config; }
+	return { ...config, workspaceRoot: root, relatedRoots: [], workspaceId: found.id, pageWorkspaceRoot: root };
+}
+
 const WEB_ROUTE_OWNERS_KEY = Symbol.for('vssaros.webRouteOwners');
 /** 双 plane 挂载时同一 prefix 只注册一次；effect 撤销时释放，HMR 仍可重新注册。 */
 function registerPageRouteOnce(page, route) {
@@ -2982,6 +3010,8 @@ export function apply(ctx, config = {}) {
 			state.releaseIndexHold?.();
 			try {
 				const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+				// ★ 工作台传当前会话所属 workspaceId ⇒ 本节只按该工作区的根取图（工具 / watcher 不受影响 ✓）。
+				const pageConfig = pageConfigOf(config, url.searchParams.get('workspaceId'), ctx);
 				if (url.pathname === `${ROUTE_PREFIX}/api/open`) {
 					// 「在编辑器打开」：只经反向通道请求 IDE 能力 openFile（**已实现**的能力：工作区校验、
 					// 存在性检查、默认不抢焦点都由执行端负责）。没有桥 / 没有 IDE 时给可读错误，不静默成功。
@@ -3049,7 +3079,7 @@ export function apply(ctx, config = {}) {
 						...got,
 						ms: Date.now() - started,
 						// 资产从哪来的**一并回传**（"用错资产"是这一类功能最贵的静默错 ✓）
-						describe: describeParser(config),
+						describe: describeParser(pageConfig),
 					}));
 					return;
 				}
@@ -3059,7 +3089,7 @@ export function apply(ctx, config = {}) {
 					// （开一条不设闸的写端点 = 结构上绕过审批 ✓，那正是本仓 R1 要防的事 ✓）。
 					// ⚠ 保鲜状态也要带上（P4）—— 页面里有、接口里没有，会让"接口是机器可读的那一份"这句话不成立 ✗
 					//（p3-42 第一版就是靠这条差异抓到的：接口缺 `watch` ⇒ 探针读到 undefined ✓）
-					const status = await shadowStatus(config);
+					const status = await shadowStatus(pageConfig);
 					res.writeHead(status.ok ? 200 : 503, JSON_HEADERS);
 					res.end(JSON.stringify({ ...status, watch: watchStateOf() }));
 					return;
@@ -3083,13 +3113,13 @@ export function apply(ctx, config = {}) {
 						res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
 						res.end(JSON.stringify(body));
 					};
-					const light = await readOverview(config);
+					const light = await readOverview(pageConfig);
 					const why = light.error ?? (light.missing ? `还没有图谱：${light.missing}` : undefined);
 					if (why) {
 						writeGraph({ ok: true, available: false, why, label });
 						return;
 					}
-					const loaded = await loadGraph(config);
+					const loaded = await loadGraph(pageConfig);
 					if (loaded.error) {
 						writeGraph({ ok: true, available: false, why: loaded.error, label });
 						return;
@@ -3131,7 +3161,14 @@ export function apply(ctx, config = {}) {
 				const shapeText = (url.searchParams.get('shape') ?? '').trim().slice(0, 120);
 				const wantsShape = !!shapeText;
 				const wantsDeep = wantsGraphView || wantsShape || url.searchParams.get('deep') === '1' || !!query || Number.isFinite(nodeId);
-				const overview = await readOverview(config);
+				let overview = await readOverview(pageConfig);
+				// ★ 目标工作区没有图谱 / 注册表里查不到该 id ⇒ 显示**这个工作区**的空态，绝不回落旧根 ✗。
+				//   `pageWorkspaceMissing` 也覆盖 `readOverview` 报「未配置 workspaceRoot」的那种空根。
+				if (pageConfig.pageWorkspaceMissing || (pageConfig.pageWorkspaceRoot && (overview.error || overview.missing))) {
+					const root = String(pageConfig.pageWorkspaceRoot ?? '');
+					const label = root || `工作区 ${String(pageConfig.workspaceId ?? '')}（未登记）`;
+					overview = { workspaceRoot: root, dir: root ? `${root}/.codebase-memory` : '', files: {}, missing: `${label}/.codebase-memory` };
+				}
 				const toolsRegistered = TOOL_NAMES.filter(tool => !!state.tools?.get(tool)).join(',') || '(未注册)';
 				// ★ 侧栏版（`?surface=sideview`，宿主在**侧栏**承载时注入）：**摘要 + 入口**，且**坚持轻路径** ✓
 				//   重活（129MB 解压 / 检索 / 依赖）全在编辑区那版 —— 这正是"侧栏点了没反应"的根治：
@@ -3141,8 +3178,8 @@ export function apply(ctx, config = {}) {
 					res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
 					res.end(renderSideview({
 						overview,
-						parser: describeParser(config),
-						index: { ...(await shadowStatus(config)), watch: watchStateOf() },
+						parser: describeParser(pageConfig),
+						index: { ...(await shadowStatus(pageConfig)), watch: watchStateOf() },
 						toolsRegistered,
 					}));
 					return;
@@ -3153,7 +3190,7 @@ export function apply(ctx, config = {}) {
 				let loadedGraph;   // 图浏览页要它（**只活在这一个请求里** ✓ 不往别处存 ✗）
 				let loadError;
 				if (wantsDeep && !overview.error && !overview.missing) {
-					const loaded = await loadGraph(config);
+					const loaded = await loadGraph(pageConfig);
 					if (loaded.error) {
 						deep = { error: loaded.error };
 						loadError = loaded.error;
@@ -3209,8 +3246,8 @@ export function apply(ctx, config = {}) {
 						query,
 						results,
 						toolsRegistered,
-						parser: describeParser(config),
-						index: { ...(await shadowStatus(config)), watch: watchStateOf() },
+						parser: describeParser(pageConfig),
+						index: { ...(await shadowStatus(pageConfig)), watch: watchStateOf() },
 					}));
 					return;
 				}
@@ -3239,10 +3276,10 @@ export function apply(ctx, config = {}) {
 					results,
 					deps,
 					// 一张图可能覆盖**多个**根（`config.relatedRoots`）⇒ 工作台的 Projects 段要能列出来 ✓
-					relatedRoots: relatedRootsOf(config),
+					relatedRoots: relatedRootsOf(pageConfig),
 					toolsRegistered: `${toolsRegistered}${deep?.error ? ` · 全量图加载失败：${deep.error}` : ''}`,
-					parser: describeParser(config),
-					index: { ...(await shadowStatus(config)), watch: watchStateOf() },
+					parser: describeParser(pageConfig),
+					index: { ...(await shadowStatus(pageConfig)), watch: watchStateOf() },
 				};
 				if (url.pathname === `${ROUTE_PREFIX}/api/page`) {
 					res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });

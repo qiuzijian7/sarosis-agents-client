@@ -24,7 +24,10 @@ const result = await build({
 	bundle: true, write: false, format: 'cjs', platform: 'browser', target: 'es2022',
 	jsx: 'automatic', minify: false, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, legalComments: 'inline',
 	external: ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/*', '@deepseek-ai/dsh-client-ui-primitives'],
-	nodePaths: [resolve(plugin, 'node_modules'), modules],
+	// ★ 2026-12-11：官方 ConversationHeader.tsx 依赖 clsx；随包 runtime 的 node_modules 是
+	//   pnpm 隔离布局、根下没有 hoisted clsx，只有 profile-seed 的 hoisted node_modules 有。
+	//   与 build-session-row.mjs 同口径补上种子路径 ⇒ --check 能真重产出产物（缺 clsx 时直接失败）。
+	nodePaths: [resolve(plugin, 'node_modules'), modules, resolve(plugin, '../../dsh-runtime', bundled, 'profile-seed/profiles/vssaros/node_modules')],
 	alias: { '@vssaros/official-conversation-header': resolve(upstream, 'src/client/skeleton/ConversationHeader.tsx') },
 	define: { __DSH_CONVERSATION_HEADER_VERSION__: JSON.stringify(bundled), 'process.env.NODE_ENV': '"production"' },
 	plugins: [{
@@ -32,10 +35,14 @@ const result = await build({
 		setup(builder) {
 			builder.onLoad({ filter: /[\\/]ConversationHeader\.tsx$/ }, args => {
 				let source = readFileSync(args.path, 'utf8');
-				source = replaceOnce(source, 'data-window-drag>', 'data-window-drag data-vssaros-conversation-header="" style={{ gridTemplateColumns: "auto minmax(0, 1fr) auto" }}>');
+				// ★ 2026-12-11（装机版报障：三枚页头动作在会话栏左上角竖排）：布局关键规则必须 inline。
+				//   注入的 <style> 由 client-modules 管理，装机版归档同步 / HMR 清样式后它可能被摘掉；
+				//   那时 <header> 没有 display:grid 就退化成 block ⇒ 三个子 div 自上而下堆叠。
+				//   inline 的 grid + 第三列 Flex 保证「右上角水平排布」不依赖全局样式表是否还在。
+				source = replaceOnce(source, 'data-window-drag>', 'data-window-drag data-vssaros-conversation-header="" style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto" }}>');
 				source = replaceOnce(source, "renderSlot('conversation.header.leading'", "renderSlot('vssaros.conversation.header.leading'");
 				source = replaceOnce(source, "renderSlot('conversation.session.header'", "renderSlot('vssaros.conversation.session.header'");
-				source = replaceOnce(source, '    </header>', `      <div className={css.residentActions} data-vssaros-conversation-header-actions="">
+				source = replaceOnce(source, '    </header>', `      <div className={css.residentActions} data-vssaros-conversation-header-actions="" style={{ gridColumn: 3, gridRow: 1, display: "flex", alignItems: "center", gap: 8, minHeight: 30, marginLeft: 8, marginRight: -16, WebkitAppRegion: "no-drag" }}>
         {renderSlot('vssaros.conversation.header.actions', {})}
         {sessionId !== undefined && <div className={css.residentCorner} data-vssaros-conversation-header-bottom="">
           {renderSlot('vssaros.conversation.header.bottom', {})}
@@ -69,8 +76,13 @@ const result = await build({
 });
 const js = result.outputFiles.find(file => file.path.endsWith('.js')).text;
 const css = result.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '';
-const artifact = `/* Generated from dsh ${bundled}; run npm run build:conversation-header in @vssaros/dsh-chat-surface. */\nwindow.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},chunk:"client.conversationHeader.js",factory:(require)=>{\nvar module={exports:{}};var exports=module.exports;\nconst headerStyle=document.createElement("style");headerStyle.dataset.vssarosConversationHeader=${JSON.stringify(bundled)};headerStyle.textContent=${JSON.stringify(css)};if(!document.head.querySelector("[data-vssaros-conversation-header-style]")){headerStyle.setAttribute("data-vssaros-conversation-header-style","");document.head.appendChild(headerStyle);}\n${js}\nreturn module.exports;}});\n`;
+// ★ 2026-12-11：样式注入必须按**内容**幂等，不能只按属性占位判存在。
+//   装机版归档同步 / HMR 重建图时可能留下一个空的或旧版本的同名 <style>；
+//   旧写法 `if(!document.head.querySelector(...))` 会直接跳过 ⇒ 全局 CSS Modules 永远回不来。
+//   现在内容不同就原地替换 textContent（同名节点只留一个），保证每次装载都以本 chunk 的 CSS 为准。
+const styleGuard = `const headerStyle=document.createElement("style");headerStyle.dataset.vssarosConversationHeader=${JSON.stringify(bundled)};headerStyle.textContent=${JSON.stringify(css)};headerStyle.setAttribute("data-vssaros-conversation-header-style","");const previousHeaderStyle=document.head.querySelector("[data-vssaros-conversation-header-style]");if(previousHeaderStyle){if(previousHeaderStyle.textContent!==headerStyle.textContent){previousHeaderStyle.textContent=headerStyle.textContent;}let staleHeaderStyle;while((staleHeaderStyle=document.head.querySelector("[data-vssaros-conversation-header-style]:not([data-vssaros-header-style-primary])"))!==null){if(staleHeaderStyle===previousHeaderStyle){previousHeaderStyle.setAttribute("data-vssaros-header-style-primary","");}else{staleHeaderStyle.remove();}}}else{document.head.appendChild(headerStyle);}`;
+const artifact = `/* Generated from dsh ${bundled}; run npm run build:conversation-header in @vssaros/dsh-chat-surface. */\nwindow.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},chunk:"client.conversationHeader.js",factory:(require)=>{\nvar module={exports:{}};var exports=module.exports;\n${styleGuard}\n${js}\nreturn module.exports;}});\n`;
 if (process.argv.includes('--check')) {
-	if (readFileSync(outfile, 'utf8') !== artifact) { throw new Error('client.conversationHeader.js is stale; rebuild the resident conversation header'); }
+	if (readFileSync(outfile, 'utf8').replaceAll('\r\n', '\n') !== artifact) { throw new Error('client.conversationHeader.js is stale; rebuild the resident conversation header'); }
 } else { writeFileSync(outfile, artifact); }
 console.log(`Resident conversation header ${bundled}: ${process.argv.includes('--check') ? 'verified' : 'built'}`);

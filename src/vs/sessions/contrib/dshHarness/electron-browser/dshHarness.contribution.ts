@@ -1653,9 +1653,18 @@ class DshPageCommandContribution extends Disposable implements IWorkbenchContrib
 				//   · ⚠ 也不走 BrowserView：它绑的是 IDE 主窗口，而"只显示 desktop"时主窗口是隐藏的
 				//     ⇒ 用户在 dsh 里点反馈会"点了没反应"。独立窗口才保证看得见。
 				this._logService.info('[dshHarness] page openFeedback ⇒ 交给 IDE 命令 workbench.action.openFeedbackForm（内置反馈窗口）');
+				// ★ 2026-12-11（用户报「点击意见反馈没有反应」）：命令未注册 / 通道异常时，
+				//   页面桥是单向的（invoke 只回 true）⇒ 这里的失败页面看不见，旧写法又只吞异常 ⇒ 死按钮。
+				//   现在失败一律：① 落日志 ② 给一条可见通知 ③ 退到系统浏览器问卷（绝不阻断反馈）。
 				void Promise.resolve(this._commands.executeCommand('workbench.action.openFeedbackForm')).catch(err => {
-					this._logService.warn('[dshHarness] 打开内置反馈窗口失败 ⇒ 退回系统浏览器', err);
-					void Promise.resolve(this._nativeHostService.openExternal(DSH_FEEDBACK_URL)).catch(() => undefined);
+					const reason = String((err as Error)?.message ?? err);
+					this._logService.warn('[dshHarness] 打开内置反馈窗口失败 ⇒ 退回系统浏览器：' + reason, err);
+					this._notifications.warn(localize('dshHarness.page.feedbackFallback', "没能打开内置反馈窗口，已改用系统浏览器打开反馈问卷：{0}", reason));
+					void Promise.resolve(this._nativeHostService.openExternal(DSH_FEEDBACK_URL)).catch(openErr => {
+						const openReason = String((openErr as Error)?.message ?? openErr);
+						this._logService.warn('[dshHarness] 系统浏览器打开反馈问卷也失败：' + openReason, openErr);
+						this._notifications.error(localize('dshHarness.page.feedbackFailed', "反馈问卷也没能打开，请手动访问：{0}", DSH_FEEDBACK_URL));
+					});
 				});
 				return;
 			// ★ 2026-10-23（桥 `18 → 19`）：desktop 窗口侧栏底部那行「更新」。

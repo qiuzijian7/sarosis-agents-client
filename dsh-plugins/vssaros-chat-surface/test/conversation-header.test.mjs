@@ -241,3 +241,52 @@ test('常驻动作样式采用 Flex，入口源码不再含测量、轮询或全
 	const source = readFileSync(new URL('../src/conversationHeader.js', import.meta.url), 'utf8');
 	assert.ok(!/getBoundingClientRect|querySelector|setInterval|position:\s*['"](?:absolute|fixed)/.test(source));
 });
+
+test('装机版样式缺席也不许退化成左上角竖排：页头与动作区自带 inline 布局', async () => {
+	const f = fixture(); f.install();
+	try {
+		await f.show('session-inline');
+		const header = f.mount.querySelector('header[data-vssaros-conversation-header]');
+		const actions = f.mount.querySelector('[data-vssaros-conversation-header-actions]');
+		assert.ok(header, '补丁页头必须带 data-vssaros-conversation-header');
+		assert.strictEqual(header.style.display, 'grid', '页头必须 inline 指定 grid（否则全局样式丢失后变 block 竖排 ✗）');
+		assert.strictEqual(header.style.gridTemplateColumns, 'auto minmax(0, 1fr) auto');
+		assert.ok(actions, '动作区必须存在');
+		assert.strictEqual(actions.style.gridColumn, '3');
+		assert.strictEqual(actions.style.gridRow, '1');
+		assert.strictEqual(actions.style.display, 'flex', '动作区必须 inline 指定 flex（右上角水平排布 ✗）');
+		assert.strictEqual(actions.style.alignItems, 'center');
+		assert.strictEqual(actions.style.gap, '8px');
+	} finally { await f.close(); }
+});
+
+test('同名 <style> 占位或旧内容会被本次 chunk 的 CSS 幂等修复', () => {
+	const src = readFileSync(new URL('../lib/client.conversationHeader.js', import.meta.url), 'utf8');
+	const style = document.querySelector('[data-vssaros-conversation-header-style]');
+	const css = style.textContent;
+	const clone = (value) => {
+		const node = document.createElement('style');
+		node.setAttribute('data-vssaros-conversation-header-style', '');
+		node.textContent = value;
+		document.head.appendChild(node);
+		return node;
+	};
+	const stale = clone('.obsolete{}');
+	const duplicate = clone('.duplicate{}');
+	style.textContent = '.stale-header{}';
+	try {
+		// __ModuleLoader__.load 只捕获定义；样式注入发生在 factory 里 ⇒ 必须显式跑一次。
+		new Function('window', 'document', src)(window, document);
+		definition.factory(name => {
+			if (name === 'react') { return React; }
+			if (name === 'react/jsx-runtime') { return jsx; }
+			throw new Error(`Unexpected shared module: ${name}`);
+		});
+		assert.strictEqual(document.querySelectorAll('[data-vssaros-conversation-header-style]').length, 1, '同名样式节点只许留一个');
+		assert.strictEqual(style.textContent, css, '旧/空样式占位必须被本 chunk 的 CSS 覆盖');
+		assert.strictEqual(stale.isConnected, false);
+		assert.strictEqual(duplicate.isConnected, false);
+	} finally {
+		stale.remove(); duplicate.remove();
+	}
+});

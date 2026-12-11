@@ -29,6 +29,34 @@ window.__ModuleLoader__.load({
 		const { useState, useEffect, useCallback, useMemo, useRef } = react;
 
 		const API = '/x/codebase/api';
+		/**
+		 * ★ 2026-12-11：工作台按**当前选中会话所属工作区**展示代码库。
+		 *
+		 * 口径沿用 `vssaros-chat-surface/lib/client.workspaces.js` 的 `readOfficialCurrent` /
+		 * `workspaceIdOfSession`：官方 `uiWorkspace.selection` 是当前会话的唯一真源，
+		 * `workspaces.list` 的 `items[].sessionIds` 是归属真源。没有会话 / 没有归属时返回空串，
+		 * Host 侧据注册表解析（**不猜、不回落到启动覆盖层里的旧根** ✓）。
+		 */
+		function workspaceIdOf(ctx) {
+			try {
+				const uw = ctx && ctx.uiWorkspace;
+				const snap = uw && uw.selection && typeof uw.selection.getSnapshot === 'function'
+					? uw.selection.getSnapshot() : null;
+				const sessionId = snap && typeof snap.sessionId === 'string' ? snap.sessionId : '';
+				if (!sessionId) { return ''; }
+				const ws = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined;
+				const items = ws && ws.list && typeof ws.list.getSnapshot === 'function'
+					? ws.list.getSnapshot().items : null;
+				for (const item of Array.isArray(items) ? items : []) {
+					if (item && Array.isArray(item.sessionIds) && item.sessionIds.indexOf(sessionId) >= 0) {
+						return typeof item.workspaceId === 'string' ? item.workspaceId : '';
+					}
+				}
+			} catch { /* 服务缺席 / 官方字段改名 ⇒ 交给 Host 的注册表兜底 */ }
+			return '';
+		}
+
+		let pageCtx = null;
 		// ⚠ **没有** `ROUTE` 常量了（2026-10-23）：原来那两条指向 `/x/codebase/?view=graph` 的链接在工作台里
 		//   **点了没反应**（工作台跑在 dsh 客户端 SPA 里 ⇒ 换整页；且查询串不在宿主入口白名单里 ✗）⇒
 		//   图谱浏览已搬进本组件（`/api/graph`），不再需要跳 SSR 页 ✓。
@@ -47,6 +75,8 @@ window.__ModuleLoader__.load({
 
 		async function loadPage(params) {
 			const qs = new URLSearchParams();
+			const ws = workspaceIdOf(pageCtx);
+			if (ws) { qs.set('workspaceId', ws); }
 			if (params && params.q) { qs.set('q', params.q); }
 			if (params && params.file) { qs.set('file', params.file); }
 			if (params && params.shape) { qs.set('shape', params.shape); }
@@ -207,7 +237,8 @@ window.__ModuleLoader__.load({
 			return Math.round(hours / 24) + ' 天';
 		};
 
-		function CodebasePanel() {
+		function CodebasePanel(props) {
+			pageCtx = props && props.service ? props.service.ctx : pageCtx;
 			const [view, setView] = useState({ status: 'loading', data: null, error: '' });
 			const [q, setQ] = useState('');
 			const [file, setFile] = useState('');
@@ -280,6 +311,16 @@ window.__ModuleLoader__.load({
 				}
 			}, []);
 			useEffect(() => { void load({}); }, [load]);
+			// ★ 2026-12-11：**切换会话/工作区**后代码库要跟着换（官方 selection 是真源，
+			//   与 client.workspaces.js 的订阅同款）。旧宿主没有 selection ⇒ 退化成只在打开/刷新时取数 ✓。
+			useEffect(() => {
+				let off = null;
+				try {
+					const sel = pageCtx && pageCtx.uiWorkspace && pageCtx.uiWorkspace.selection;
+					if (sel && typeof sel.subscribe === 'function') { off = sel.subscribe(() => { void load({}); }); }
+				} catch { /* 官方字段改名 ⇒ 不订阅，不报错 */ }
+				return () => { try { if (typeof off === 'function') { off(); } } catch { /* 已释放 */ } };
+			}, [load]);
 			// 图谱页面里按 ESC 回总览（整页视图没有浏览器后退可用 ⇒ 给一个习惯出口 ✓）
 			useEffect(() => {
 				if (!graphPage) { return undefined; }
@@ -324,6 +365,8 @@ window.__ModuleLoader__.load({
 				setGv(v => Object.assign({}, v, { status: 'loading', error: '', label: String(label || ''), node: node === undefined || node === null ? '' : String(node) }));
 				try {
 					const qs = new URLSearchParams();
+					const ws = workspaceIdOf(pageCtx);
+					if (ws) { qs.set('workspaceId', ws); }
 					if (label) { qs.set('label', String(label)); }
 					if (node !== undefined && node !== null && node !== '') { qs.set('node', String(node)); }
 					const suffix = qs.toString() ? '?' + qs.toString() : '';
@@ -986,6 +1029,7 @@ window.__ModuleLoader__.load({
 `;
 
 		function install(ctx) {
+			pageCtx = ctx;
 			ctx.effect(() => {
 				if (document.getElementById(STYLE_ID)) { return undefined; }
 				const el = document.createElement('style');
@@ -1003,6 +1047,7 @@ window.__ModuleLoader__.load({
 		exports.install = install;
 		exports.apply = install;
 		exports.inject = [];
+		exports.__workspaceIdOf = workspaceIdOf;
 		// 纯函数导出：布局可以在进程内被自证（jsdom 挂载只验"画出来了"，布局质量要单独断言 ✓）
 		exports.__layoutForce = layoutForce;
 		return module.exports;
