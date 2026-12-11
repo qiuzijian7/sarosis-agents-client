@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
 		else if(type==='draft'){applyDraft(payload.text);}
 		else if(type==='zoom'){scale=Math.max(.25,Math.min(2,Number(payload.scale)||1));surface.style.transform='scale('+scale+')';drawSelection();}
 		else if(type==='fullscreen'){const box=payload.rect||{width:innerWidth,height:innerHeight};scale=Math.max(.25,Math.min(4,Math.min((box.width-40)/width,(box.height-40)/height)));surface.style.transform='scale('+scale+')';surface.style.transformOrigin='top left';surface.style.left=Math.max(0,(box.width-width*scale)/2)+'px';surface.style.top=Math.max(0,(box.height-height*scale)/2)+'px';document.documentElement.style.background='#2a2a2a';document.body.style.background='#2a2a2a';drawSelection();}
-		else if(type==='mode'){mode=payload.mode==='play'?'play':'edit';if(mode==='play'){drag=null;offset=[0,0,0,0];selection=null;drawSelection();send('selection',{id:null,rect:null,inspection:null});}else{if(engine&&engine.canvas)engine.canvas.focus();}}
+		else if(type==='mode'){mode=payload.mode==='play'?'play':'edit';if(mode==='play'){drag=null;offset=[0,0,0,0];selection=null;drawSelection();send('selection',{id:null,rect:null,inspection:null});}else{if(engine&&engine.canvas)engine.canvas.focus();if(document.getElementById('canvas'))document.getElementById('canvas').focus();}}
 		else if(type==='select'){selection=payload.id||null;offset=[0,0,0,0];drawSelection();let inspection=null;if(selection){inspection=JSON.parse(engine.inspect(selection,JSON.stringify(['position','left','top','width','height','margin','padding'])));}send('selection',{id:selection,rect:rectOf(selection),inspection,tree});}
 		else if(type==='dispose'){frameStarted=false;if(engine)engine.close();}
 		}catch(e){fail('初始化或操作失败：'+(e&&e.message||e));}
@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({
 		function onMove(event){if(!drag||mode!=='edit')return;if(!(event.buttons&1))return onUp();const [x,y]=point(event);const dx=x-drag.x,dy=y-drag.y;if(drag.kind==='move')offset=[dx,dy,0,0];else offset=[0,0,drag.handle!=='s'?dx:0,drag.handle!=='e'?dy:0];drawSelection();}
 		function onUp(){const active=drag;const snapshot=offset.slice();drag=null;offset=[0,0,0,0];window.removeEventListener('mousemove',onMove);window.removeEventListener('mouseup',onUp);if(active&&(active.kind==='resize'||active.kind==='move'))sendLayout(active,snapshot);drawSelection();}
 		for(const h of handles)h.addEventListener('mousedown',event=>{if(mode!=='edit'||event.button!==0||!selection)return;event.stopPropagation();event.preventDefault();const [x,y]=point(event);beginDrag({kind:'resize',handle:h.getAttribute('data-handle'),x,y});});
-		surface.addEventListener('pointerdown',event=>{if(mode!=='edit')return;const [x,y]=point(event);selectAt(x,y);const rect=rectOf(selection);if(!rect)return;beginDrag({kind:'move',x,y});surface.setPointerCapture(event.pointerId);});
+		surface.addEventListener('pointerdown',event=>{const [x,y]=point(event);if(mode!=='edit'){if(engine&&engine.isOpen()){try{const ids=JSON.parse(engine.hitTest(x,y));const hit=ids.find(id=>id&&id!=='')??null;let inspection=null;if(hit){inspection=JSON.parse(engine.inspect(hit,JSON.stringify(['position','left','top','width','height','margin','padding'])));}send('selection',{id:hit,rect:rectOf(hit),inspection,tree,mode:'play'});}catch(e){}}return;}selectAt(x,y);const rect=rectOf(selection);if(!rect)return;beginDrag({kind:'move',x,y});surface.setPointerCapture(event.pointerId);});
 		frameStarted=true;send('ping',{});send('viewport-request',{});requestAnimationFrame(tick);
 		})();
 		</script></body></html>`;
@@ -290,7 +290,7 @@ window.__ModuleLoader__.load({
 						else if (current.documents[0]) { void openDocument(current.documents[0]).catch(error => update({ message: String(error.message || error) })); }
 					} else if (data.type === 'selection') {
 						update({ selection: payload, tree: payload.tree || stateRef.current.tree });
-						if (payload.id && ui.mode === 'edit') { setUi(current => ({ ...current, rightBottom: 'Properties' })); }
+						if (payload.id && (ui.mode === 'edit' || payload.mode === 'play')) { setUi(current => ({ ...current, rightBottom: 'Properties' })); }
 					} else if (data.type === 'tree') {
 						update({ tree: payload.tree, diagnostics: payload.diagnostics || [] });
 					} else if (data.type === 'layout') {
