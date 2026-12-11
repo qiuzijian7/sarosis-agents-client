@@ -35,3 +35,11 @@
 - 右栏可能被同时挂到多个槽位，新增全局单例包装：只渲染一份主编辑器与一个 iframe，重复槽位显示占位。
 - Dev 真机核对：chunk rev `33d097db6c6d`；1 个 designer、1 个 iframe、12 个页签、源码 724 字符、Outline 4 行；WASM canvas 1280×720 且 `createFolioEngine` 为函数；源码 `Start Layout → Start Studio` 后保存按钮点亮并成功写回。截图见 `docs/folio-studio-replica.png`。
 - 9 项定向回归与 `node --check` 通过；本轮未跑 `compile-check-ts-native`/`valid-layers-check`（仅改 CommonJS 客户端 chunk，隔离工作树工具链仍缺依赖）。
+
+## Canvas 全屏显示（2026-12-11）
+
+- 顶栏新增 `⛶ Fullscreen` 按钮；进入后用 `position:fixed; inset:0` 覆盖层只显示 Canvas 与 Edit/Play 控件，提供 `⤡ Exit Fullscreen` 退出。
+- 全屏时 Canvas iframe 仍只有 1 个，普通布局的 Canvas 位置显示占位；退出后恢复完整 Studio 布局。
+- iframe 新增 `fullscreen` 消息，按视口尺寸等比缩放 surface；父页在进入/退出及 iframe ready 后补发缩放状态。
+- Dev 真机核对：chunk rev `c5be3a009aca`；全屏层、退出按钮、1 个 iframe、1280×720 WASM canvas 与 `createFolioEngine` 均正常；退出后 preview 恢复。截图 `docs/folio-canvas-fullscreen.png`。
+- 9 项定向回归与 `node --check` 通过；本轮未跑 compile-check-ts-native/valid-layers-check。
