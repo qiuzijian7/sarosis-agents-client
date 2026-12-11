@@ -712,18 +712,25 @@ test('seed cache invalidates on entry JS changes even when plugin version is unc
 		'new seed marker must persist the fingerprints used by the cache check');
 });
 
-test('Feishu SDK vendor is generated before the prepack seed archive', () => {
+test('gitignored plugin artifacts are generated before the prepack seed archive', () => {
 	const ps = fs.readFileSync(path.join(ROOT, '.ci/scripts/package-vscode.ps1'), 'utf8');
 	const strip = fs.readFileSync(path.join(ROOT, 'build/saros/strip-before-pack.mjs'), 'utf8');
-	const vendorCall = ps.indexOf('node scripts/vendor-lark-sdk.mjs');
 	const prepack = ps.indexOf('node build/prepack-dsh-runtime.mjs');
 	const checkSeed = ps.indexOf('pack-optimization.mjs --check-seed');
-	assert.ok(vendorCall > 0, 'package-vscode.ps1 must generate the vendored SDK');
 	assert.ok(prepack > 0 && checkSeed > prepack, 'seed is archived and checked before packaging');
-	assert.ok(vendorCall < prepack,
-		'vendor JS must exist before seed archiving, otherwise the seed copy lacks the 22 entry files and --check-seed fails');
-	assert.match(ps, /lib\/adapters\/vendor\/deps\/ws\/index\.js/, 'use the same sentinel as strip-before-pack');
-	assert.match(strip, /const sentinel = 'deps\/ws\/index\.js'/, 'strip-before-pack keeps its own sentinel');
+	// Both generators below produce gitignored JS inside a seed plugin's entry directory.
+	// If they run after strip-before-pack (as they historically did), the seed copy lacks
+	// those files and --check-seed reports them as "missing in seed" (Build #401/#403/#404).
+	for (const [call, sentinel] of [
+		['node scripts/vendor-lark-sdk.mjs', /lib\/adapters\/vendor\/deps\/ws\/index\.js/],
+		['node dsh-plugins/vssaros-dashboard/vendor/build.mjs', /vssaros-dashboard\/lib\/app\/dist\/dashboard-app\.js/],
+	]) {
+		assert.ok(ps.indexOf(call) > 0, `package-vscode.ps1 must run ${call}`);
+		assert.ok(ps.indexOf(call) < prepack, `${call} must precede the seed archive`);
+		assert.match(ps, sentinel, `use the same sentinel as strip-before-pack for ${call}`);
+	}
+	assert.match(strip, /const sentinel = 'deps\/ws\/index\.js'/, 'strip-before-pack keeps its Feishu sentinel');
+	assert.match(strip, /dashboard-app\.js/, 'strip-before-pack keeps its dashboard artifact list');
 });
 
 test('seed entry diff names every kind of drift using the fingerprint snapshot scope', t => {

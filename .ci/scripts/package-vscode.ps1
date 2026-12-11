@@ -40,6 +40,20 @@ if (-not (Test-Path -LiteralPath $larkVendorSentinel)) {
     }
 }
 
+# 同一时序问题的第二处（Build #404）：dashboard 主页前端 lib/app/dist/ 被 `dist/` 忽略，
+#   strip-before-pack.mjs 后期才跑 vendor/build.mjs 补出 dashboard-app.js ⇒ seed 副本缺这个入口 JS。
+#   与上面的 Feishu SDK 一样，必须在 prepack 归档前生成。
+$dashboardSentinel = 'dsh-plugins/vssaros-dashboard/lib/app/dist/dashboard-app.js'
+if (-not (Test-Path -LiteralPath $dashboardSentinel)) {
+    Write-Host "Building dashboard frontend before prepack (seed entry fingerprint must include it)"
+    node dsh-plugins/vssaros-dashboard/vendor/build.mjs
+    if ($LASTEXITCODE -ne 0) { Write-Error "dashboard frontend build failed with exit $LASTEXITCODE"; exit 1 }
+    if (-not (Test-Path -LiteralPath $dashboardSentinel)) {
+        Write-Error "Dashboard frontend sentinel missing after build: $dashboardSentinel"
+        exit 1
+    }
+}
+
 Write-Host "Prepacking bundled dsh runtime"
 node build/prepack-dsh-runtime.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "prepack-dsh-runtime failed"; exit 1 }
