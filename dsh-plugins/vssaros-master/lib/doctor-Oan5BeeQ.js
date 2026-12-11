@@ -2438,7 +2438,7 @@ var Core = class {
 	async createBotMember({ id, botId, cwd, caller, at, agentPreset, requirements }) {
 		const created = await this.port.createMasterBotSession({ sessionId: id, botId, cwd });
 		if (created?.sessionId !== id || created.botId !== botId || created.agentPreset !== agentPreset) throw new ToolInputError("Bot 会话身份或预设不匹配，未派活");
-		const title = `Bot ${botId} · ${id.slice(-8)}`;
+		const title = `总管执行会话 · ${id.slice(-8)}`;
 		this.store.tx(() => {
 			this.store.upsertSession({ id, role: "exec", title, cwd, handbook: null, created_at: at });
 			this.store.setMeta(`member-bot:${id}`, botId);

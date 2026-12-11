@@ -33,7 +33,7 @@ const MATRIX = {
   'vssaros-workflow': ['workflow_list', 'workflow_get', 'workflow_update', 'workflow_engine_status'],
   'vssaros-dashboard': ['dashboard_session', 'dashboard_sessions'],
   'vssaros-skills': ['skill_manage', 'skill_search'],
-  'vssaros-media': ['media_list', 'media_stats', 'image_generate', 'video_generate', 'text_to_speech', 'vision_analyze', 'video_analyze', 'extract_video_frames'],  // 重构 4：生成三件套 + 视觉/视频分析（2026-10-16 起不再是全只读）
+  'vssaros-media': ['media_list', 'media_stats', 'image_generate', 'video_generate', 'text_to_speech', 'vision_analyze', 'video_analyze', 'extract_video_frames', 'generate_3d'],  // 重构 4：生成三件套 + 视觉/视频分析 + 聊天内 3D 预览
   'vssaros-agents': ['agent_list', 'agent_message', 'agent_open_session'],
   'vssaros-browser': ['browser'],
   'vssaros-unreal': ['unreal_health', 'unreal_exec', 'unreal_build', 'unreal_dump', 'unreal_find_asset', 'unreal_wait', 'unreal_help'],

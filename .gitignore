@@ -409,3 +409,5 @@ build/saros/update-server/.update-test-*/
 
 # 本地探针临时图片（不入库）
 /.ptc-alpha-probe.png
+docs/plans/dev-apply-patch-bot-proof.png
+docs/plans/dev-generic-executor-title-proof.png

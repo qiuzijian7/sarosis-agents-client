@@ -137,6 +137,8 @@ test("automatic selection requires all declared skills and capabilities, not the
   ]);
   const receipt = await f.dispatch("L1210-3", { botRequirements: reviewRequirements });
   assert.equal(receipt.botId, "reviewer");
+  assert.doesNotMatch(f.store.getSession(receipt.to).title, /reviewer|Bot /, 'session title must not contain the Bot name');
+  assert.equal(f.core.botOf(receipt.to), 'reviewer', 'Bot identity remains in metadata');
   assert.equal(f.created[0].botId, "reviewer");
   assert.deepEqual(receipt.botSelection.skills, ["folio-ui"]);
   assert.deepEqual(receipt.botSelection.capabilities, ["analysis"]);
