@@ -9,7 +9,6 @@ const ROUTE_PREFIX = '/x/folio';
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const TEXT_UTF8 = new Set(['.rml', '.rcss', '.json', '.svg', '.js', '.terms', '.fsm']);
 const WEB_ROUTE_OWNERS_KEY = Symbol.for('vssaros.webRouteOwners');
-const FOLIO_PROJECT_PATH = 'F:/AIDemo_qiuzijian/AIDemo';
 export async function inspectFolioProject(input) {
 	const root = normalizeRoot(input); if (!root) { return { ok: false, error: '项目根目录无效' }; }
 	const checks = [['UI', 'dir'], ['Plugins/Folio', 'dir'], [ENGINE_SCRIPT, 'file'], [ENGINE_WASM, 'file'], ['Plugins/Folio/rcss/folio.rcss', 'file'], ['Plugins/Folio/rcss/lib/lib.rml', 'file'], ['Plugins/Folio/fonts', 'dir']];
@@ -18,13 +17,13 @@ export async function inspectFolioProject(input) {
 	}
 	return { ok: true, root };
 }
-export function candidateRoots(cwd) {
-	const out = []; for (const value of [cwd, FOLIO_PROJECT_PATH]) { const root = normalizeRoot(value); if (root && !out.includes(root)) { out.push(root); } } return out;
+export function candidateRoots(cwd, requested) {
+	const out = []; for (const value of [cwd, requested]) { const root = normalizeRoot(value); if (root && !out.includes(root)) { out.push(root); } } return out;
 }
 export async function resolveFolioProject(cwd, requested) {
-	const candidates = requested ? [requested] : candidateRoots(cwd);
+	const candidates = candidateRoots(cwd, requested);
 	for (const candidate of candidates) { const checked = await inspectFolioProject(candidate); if (checked.ok) { return checked; } }
-	return { ok: false, error: '未找到带 Folio Studio 渲染器的项目；请使用 AIDemo 项目或带 Plugins/Folio 的工作区' };
+	return { ok: false, error: '未找到带 Folio Studio 渲染器的项目；请使用带 Plugins/Folio 的工作区或显式指定项目根' };
 }
 function absoluteOf(root, relative) {
 	const safe = safeRelative(relative); if (!safe || !isAllowedPrefix(safe)) { return null; }

@@ -55,6 +55,17 @@
 		#caption .menu-btn:hover, #caption .menu-btn[aria-expanded="true"] { background: rgba(128, 128, 128, .22); }
 		#open-ide { position: absolute; right: 146px; top: 0; width: 46px; height: var(--dsh-caption-h); border: 0; background: transparent; color: #cccccc; font: inherit; font-size: 12px; cursor: default; z-index: 3; pointer-events: auto; -webkit-app-region: no-drag; }
 		#open-ide:hover { background: rgba(255, 255, 255, 0.1); }
+		/* 分屏格子标题栏：B 方案轻壳不加载 workbench CSS ⇒ --vscode-* 主题 token 与 codicon 字体都不在。
+		   chrome 用内联样式画出的 [data-vssaros-pane-head] / [data-vssaros-pane-act] 必须靠这里的兜底
+		   才能显出文字与 ⇥⇩□× 按钮（安装包里曾出现「32px 深色空条」事故）。 */
+		#root [data-vssaros-pane-head] { background: #1b1c20; color: #e7e8ea; font: 12px "Segoe UI", system-ui, sans-serif; }
+		#root [data-vssaros-pane-head] > span { color: inherit; }
+		#root [data-vssaros-pane-head] > button[data-vssaros-pane-act] {
+			display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+			padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer;
+			font: 14px "Segoe UI Symbol", "Segoe UI", system-ui, sans-serif; opacity: .75; pointer-events: auto;
+		}
+		#root [data-vssaros-pane-head] > button[data-vssaros-pane-act]:hover { opacity: 1; background: rgba(128,128,128,.2); }
 	</style>
 </head>
 <body>

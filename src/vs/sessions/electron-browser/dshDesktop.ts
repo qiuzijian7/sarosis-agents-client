@@ -24,6 +24,7 @@ import { BOOT_STAGES, BOOT_STUCK_HINT_MS, BootTimeline, formatDuration, type Boo
 import type { DshPageEvent } from '../contrib/dshHarness/common/dshPageBridgeProtocol.js';
 import { buildArrangedTree, canSplitRect, computeMainColumnWidth, computePaneGeometry, dockSplitLeaf, equalizeSplitNodeAt, equalizeSplitSizes, holeViewRect, insertSplitLeafBeside, moveSplitLeaf, pickSplitTarget, ratioForMainWidth, removeSplitLeaf, resizeSplitDivider, splitLeaves, swapSplitLeaves, type DshDropTarget, type DshDropZone, type DshSplitNode, type IDshSplitRect } from '../contrib/dshHarness/common/dshSplitLayout.js';
 import { DESKTOP_PANE_HEAD_H, DshDesktopSplitChrome, type IDshChromePane } from '../contrib/dshHarness/electron-browser/dshDesktopSplitChrome.js';
+import type { IDshChromeModel } from '../contrib/dshHarness/electron-browser/dshDesktopSplitChrome.js';
 
 const SPLIT_GAP = 8;
 const MIN_CHAT_WIDTH = 200;
@@ -371,6 +372,20 @@ async function main(): Promise<void> {
 	});
 
 	let lastLayoutKey = '';
+	let paneHeadRetries = 0;
+	let lastChromeModel: IDshChromeModel | undefined;
+	/** 标题栏 DOM 自愈：原生视图盖在 DOM 上，缺一个就只剩一条空深色条（安装版现场）。
+	 *  ⚠ 不能挂在 layout() 里 —— 它有 lastLayoutKey 防抖，几何不变时直接 return，
+	 *  首帧或外部原因丢 DOM 后永远不会再有机会；故并入已有的 500ms 巡检，正常路径只读一次 DOM。 */
+	const checkPaneHeads = () => {
+		const model = lastChromeModel;
+		if (!model || model.panes.length === 0 || paneHeadRetries >= 3) { return; }
+		const drawn = root.querySelectorAll('[data-vssaros-pane-head]').length;
+		if (drawn >= model.panes.length) { return; }
+		paneHeadRetries++;
+		log(`[dshDesktopOnly] pane head missing: panes=${model.panes.length} drawn=${drawn} retry=${paneHeadRetries}`);
+		chrome.update(model);
+	};
 	let tree: DshSplitNode | undefined;
 	let ratio = 0.5;
 	let maxId: string | undefined;
@@ -433,9 +448,11 @@ async function main(): Promise<void> {
 			setVisible(id, !!rect);
 			panes.push({ id, title: titles.get(id) ?? localize('dsh.desktop.chatPane', "聊天"), meta: '', geo });
 		}
-		chrome.update({ origin: main, zoom, main,
+		const model: IDshChromeModel = { origin: main, zoom, main,
 			mainDivider: tree ? { x: main.x + main.width, y: main.y, width: SPLIT_GAP, height: main.height } : undefined,
-			panes, dividers: geometry ? geometry.dividers : [], maxId, count: leaves().length, maxCount: DSH_DESKTOP_SPLIT_LIMIT, narrowTip: undefined });
+			panes, dividers: geometry ? geometry.dividers : [], maxId, count: leaves().length, maxCount: DSH_DESKTOP_SPLIT_LIMIT, narrowTip: undefined };
+		chrome.update(model);
+		lastChromeModel = model;
 	};
 	const noRoom = () => chrome.toast(localize('dsh.desktop.noSplitRoom', "空间不足，无法拆分窗格。"), false);
 	const fits = (candidate: DshSplitNode) => {
@@ -610,7 +627,7 @@ async function main(): Promise<void> {
 	const observer = new ResizeObserver(layout);
 	observer.observe(root);
 	window.addEventListener('resize', layout);
-	const layoutTimer = window.setInterval(layout, 500);
+	const layoutTimer = window.setInterval(() => { layout(); checkPaneHeads(); }, 500);
 	window.addEventListener('focus', focusView);
 	window.addEventListener('beforeunload', () => {
 		disposed = true;

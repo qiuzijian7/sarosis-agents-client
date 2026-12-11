@@ -129,6 +129,53 @@ function autoFixture(t, bots, overrides = {}) {
   });
 }
 
+test('explicit busy recipient is rerouted to another active ordinary member', async t => {
+  const f = setup(t, {
+    async listMasterBots() { return []; },
+    async authorizeMasterBot() { throw new Error('no bots'); },
+    async createMasterBotSession() { throw new Error('no bots'); }
+  });
+  const first = 'test.ui-1'; const second = 'test.ui-2';
+  f.store.upsertSession({ id: first, role: 'exec', title: 'UI 1', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  f.store.upsertSession({ id: second, role: 'exec', title: 'UI 2', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  await f.dispatch('L1211-1', { to: first, claims: ['out/a'] });
+  const receipt = await f.dispatch('L1211-2', { to: first, claims: ['out/b'] });
+  assert.equal(receipt.to, second, 'a busy explicit recipient must not queue');
+  assert.equal(f.store.getTask('L1211-2').owner, second);
+});
+test('busy explicit recipient spawns a new ordinary member when nobody is idle', async t => {
+  const ordinaryCreated = [];
+  const f = setup(t, {
+    async listMasterBots() { return []; },
+    async authorizeMasterBot() { throw new Error('no bots'); },
+    async createMasterBotSession() { throw new Error('no bots'); },
+    async ensureSession(input) { ordinaryCreated.push(input); }
+  });
+  const first = 'test.ui-1';
+  f.store.upsertSession({ id: first, role: 'exec', title: 'UI 1', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  await f.dispatch('L1211-3', { to: first, claims: ['out/a'] });
+  const receipt = await f.dispatch('L1211-4', { to: first, claims: ['out/b'] });
+  assert.notEqual(receipt.to, first);
+  assert.equal(f.store.getSession(receipt.to)?.role, 'exec');
+  assert.equal(ordinaryCreated.length, 1);
+  assert.equal(ordinaryCreated[0].id, receipt.to);
+});
+
+test('queue_if_busy and existing-task resume keep the original recipient', async t => {
+  const f = setup(t, {
+    async listMasterBots() { return []; },
+    async authorizeMasterBot() { throw new Error('no bots'); },
+    async createMasterBotSession() { throw new Error('no bots'); }
+  });
+  const first = 'test.ui-1'; const second = 'test.ui-2';
+  f.store.upsertSession({ id: first, role: 'exec', title: 'UI 1', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  f.store.upsertSession({ id: second, role: 'exec', title: 'UI 2', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  await f.dispatch('L1211-5', { to: first, claims: ['out/a'] });
+  const queued = await f.dispatch('L1211-6', { to: first, queue_if_busy: true, claims: ['out/b'] });
+  assert.equal(queued.to, first);
+  const resumed = await f.dispatch('L1211-5', { claims: ['out/a'] });
+  assert.equal(resumed.to, first);
+});
 test("automatic selection requires all declared skills and capabilities, not the Bot name", async t => {
   const f = autoFixture(t, [
     { botId: "folio-ui", name: "folio-ui analysis", skills: ["folio-ui-extra"], capabilities: ["analysis"], writable: true },

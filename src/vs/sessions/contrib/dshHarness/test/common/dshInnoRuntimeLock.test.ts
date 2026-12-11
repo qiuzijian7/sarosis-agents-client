@@ -55,7 +55,7 @@ suite('升级安装不许被 detached dsh Host 锁住原生模块', () => {
 
 		const prepare = iss.indexOf('function PrepareToInstall');
 		assert.ok(prepare > 0, '找不到 PrepareToInstall');
-		const call = iss.indexOf('StopVsSarosRuntimeProcesses();', prepare);
+		const call = iss.indexOf('StopVsSarosRuntimeProcesses(True);', prepare);
 		const gate = iss.indexOf('if IsNotBackgroundUpdate()', prepare);
 		assert.ok(call > prepare, 'PrepareToInstall 必须调用运行时进程清理');
 		assert.ok(gate < 0 || call < gate, '后台自动更新也要清理，不能只在非后台分支执行');
@@ -67,6 +67,10 @@ suite('升级安装不许被 detached dsh Host 锁住原生模块', () => {
 			'*.node 必须单独带 restartreplace（被 detached Host 占用时的唯一兜底）');
 		assert.match(iss, /Source:\s*"resources\\app\\dsh-runtime\\\*"[^\r\n]*Excludes:\s*"\*\.node"/,
 			'批量行必须排除 *.node，否则同一文件被两条行重复安装');
+		assert.match(iss, /function StopVsSarosRuntimeProcesses\(ReleaseBundledHelpers: Boolean\): Boolean;/,
+			'清理函数必须能区分「释放自家 helper」与仅清 detached Host');
+		assert.match(iss, /Params := Params \+ ' -ReleaseBundledHelpers';/,
+			'helper 清理必须把开关传给脚本');
 	});
 
 	test('后台更新只清理 dsh Host，保留主客户端以显示重启提示', () => {
@@ -75,11 +79,16 @@ suite('升级安装不许被 detached dsh Host 锁住原生模块', () => {
 		const fnEnd = iss.indexOf('function StopTunnelOtherProcesses', fnStart);
 		assert.ok(fnStart > 0 && fnEnd > fnStart, '找不到清理函数边界');
 		const fn = iss.slice(fnStart, fnEnd);
-		assert.match(fn, /if IsBackgroundUpdate\(\) then[\s\S]{0,220}-BackgroundUpdate/, '后台更新必须传 -BackgroundUpdate');
+		assert.match(fn, /if IsBackgroundUpdate\(\) or ReleaseBundledHelpers then[\s\S]{0,220}-BackgroundUpdate/, '后台更新/提交后清理必须传 -BackgroundUpdate');
 
 		const script = read(SCRIPT);
-		assert.match(script, /param\(\[switch\]\$BackgroundUpdate\)/, '清理脚本必须接收后台更新开关');
+		assert.match(script, /\[switch\]\$ReleaseBundledHelpers/, '清理脚本必须接收「释放自家 helper」开关');
 		assert.match(script, /\$script:BackgroundUpdateEnabled -and \$isApp/, '后台更新必须跳过主客户端进程');
+		assert.match(script, /\$isBundledHelper = \$script:ReleaseBundledHelpersEnabled[\s\S]{0,600}dsh-cua-windows\\\.exe\$'/,
+			'helper 识别必须限定本安装目录的 dsh-runtime 镜像路径（不误杀第三方同名 exe）');
+		assert.match(script, /\$names \+= 'dsh-cua-windows\.exe'/, 'helper 清理必须枚举 helper 进程');
+		assert.ok(!/\$script:ReleaseBundledHelpersEnabled\) \{ \$script:BackgroundUpdateEnabled = \$true \}/.test(script),
+			'helper 清理不许与后台开关耦合（全新安装也要清 helper，但不能改主客户端语义）');
 		assert.match(script, /mode=background/, 'dry-run 要能识别后台模式');
 	});
 

@@ -2538,6 +2538,12 @@ var Core = class {
 		if (botId && (authorized?.botId !== botId || !authorized.agentPreset)) throw new ToolInputError("无法确认 Bot 身份或预设，未派活");
 		if (requirements && !matchesBotRequirements(authorized, requirements)) throw new ToolInputError("Bot 的授权或声明已变化；未派活");
 		let spawnBot = false;
+		if (requested && !cur && !botId && a.queue_if_busy !== true && this.botMemberBusy(to)) {
+			const root = this.opts.projectRoot;
+			const idle = this.store.listSessions().find(row => row.role === "exec" && row.status === "active" && row.cwd === root && row.id !== to && !this.botOf(row.id) && !this.botMemberBusy(row.id));
+			to = idle?.id ?? `${this.memberPrefix}${NAME.test(title) ? title.toLowerCase() : 'exec'}-${randomUUID().slice(0, 8)}`;
+			if (!idle) await this.spawn({ name: to.slice(this.memberPrefix.length), title: `${title} · ${to.slice(-8)}`, cwd: root }, caller);
+		}
 		if (!to) {
 			for (const row of this.store.listSessions()) {
 				if (row.role !== "exec" || row.status !== "active" || row.cwd !== root || this.botOf(row.id) !== botId || this.botMemberBusy(row.id)) continue;

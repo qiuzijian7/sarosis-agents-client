@@ -1581,7 +1581,7 @@ var
 // ⇒ 必须在这里主动清一次。失败不阻断安装：*.node 那条 Files 行带 restartreplace，
 //   会把被占用的原生模块排到重启后替换（用户看到「需要重启完成安装」而不是错误框）。
 //   ⚠ 主 Files 行的 restartreplace 已 Excludes 掉 dsh-runtime，兜不到 koffi.node。
-function StopVsSarosRuntimeProcesses(): Boolean;
+function StopVsSarosRuntimeProcesses(ReleaseBundledHelpers: Boolean): Boolean;
 var
 	ScriptPath: String;
 	Params: String;
@@ -1594,9 +1594,16 @@ begin
 		Params := '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + AddQuotes(ScriptPath);
 		// 后台更新必须保留主客户端进程：安装完还要由它显示「重启」提示。
 		// 只让脚本结束 detached dsh Host / node 子进程；主程序交给用户点击重启时退出。
-		if IsBackgroundUpdate() then
+		if IsBackgroundUpdate() or ReleaseBundledHelpers then
 		begin
 			Params := Params + ' -BackgroundUpdate';
+		end;
+		// ★ 2026-12-11（真机：托孤的 CUA shared server 锁住 native DLL ⇒ 预检拒绝替换）：
+		//   staged 提交路径与全新安装/后台更新路径都要清自家 helper；
+		//   只按镜像路径精确匹配，不碰用户会话里的主客户端或第三方同名进程。
+		if ReleaseBundledHelpers then
+		begin
+			Params := Params + ' -ReleaseBundledHelpers';
 		end;
 		if ShellExec('', 'powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
 		begin
@@ -1686,7 +1693,7 @@ begin
 
   // 文件替换前清理占用者：后台更新只结束 detached dsh Host，手动安装才结束残留主程序。
   // 后台更新保留主客户端，否则安装完无法由客户端弹出「重启」提示。
-  StopVsSarosRuntimeProcesses();
+  StopVsSarosRuntimeProcesses(True);
 
   if IsNotBackgroundUpdate() then
     StopTunnelServiceIfNeeded();
@@ -2133,6 +2140,9 @@ begin
     exit;
   end;
   StopTunnelServiceIfNeeded();
+  // 提交已确认且应用已退出：清掉从 Host 进程树脱离的自家 helper 后再做锁预检，
+  // 否则 Restart Manager 会因它们加载的 DLL 拒绝替换（第三方占用者仍由预检兜底）。
+  StopVsSarosRuntimeProcesses(True);
   if not WaitForUpdateArchiveUnlock() or not WaitForUpdateNativeResources(True) then begin
     Log('Application files are still in use, could not be checked, or update was cancelled.');
     // No live application files have been replaced. Reopen after setup rolls back.

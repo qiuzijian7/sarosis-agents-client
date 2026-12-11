@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-folio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "VsSaros built-in Folio sidebar editor: create, edit, preview and adjust RML/RCSS without launching Unreal Engine.",
   "private": true,
   "type": "module",
