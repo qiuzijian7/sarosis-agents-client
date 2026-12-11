@@ -1,12 +1,16 @@
 // @vssaros/dsh-folio — agent 工具：不打开编辑器，直接编辑 UI 并验收。
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { blankDocument, ASSET_LIMITS, documentName, documentSize, ENGINE_SCRIPT, ENGINE_WASM, isAllowedPrefix, isAssetPath, isDocumentPath, newDocumentPath, safeRelative, wasmPathOf } from './folio-files.js';
 import { layoutEdit } from './rml-layout.js';
+import { writeMockup, effectDeclarations, EFFECT_RULES } from './mockup.js';
 import { resolveFolioProject } from './index.js';
 
 const TEXT_UTF8 = new Set(['.rml', '.rcss', '.json', '.svg', '.js', '.terms', '.fsm']);
 const HEADLESS_NONCE = 'vssaros-folio-headless';
+const PENDING_MOCKUPS = new Map();
+const MOCKUP_OUT = path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), 'vssaros-folio-mockups');
 const HEADLESS_EXPRESSION = '(async () => { try { const b = window.__folioBoot; if (typeof createFolioEngine !== "function") return JSON.stringify({ ok: false, stage: "script", error: "createFolioEngine 未定义" }); const canvas = document.createElement("canvas"); canvas.width = 1280; canvas.height = 720; document.body.appendChild(canvas); let m; try { m = await createFolioEngine({ canvas, locateFile: f => f, wasmBinary: Uint8Array.from(atob(b.wasm), c => c.charCodeAt(0)), print: () => {}, printErr: () => {}, preRun: [x => { x.ENV.FOLIO_ROOT = "/folio"; }] }); } catch (error) { return JSON.stringify({ ok: false, stage: "createFolioEngine", error: String(error && error.message || error) }); } const fs = m.FS; for (const a of b.assets) { const p = a.wasm.slice(0, a.wasm.lastIndexOf("/")); try { fs.mkdirTree(p); } catch {} try { fs.writeFile(a.wasm, a.text ? a.body : Uint8Array.from(atob(a.body), c => c.charCodeAt(0))); } catch (error) { return JSON.stringify({ ok: false, stage: "asset:" + a.wasm, error: String(error && error.message || error) }); } } const docPath = b.document.path.startsWith("UI/") ? "/project/" + b.document.path : "/folio/" + b.document.path; try { fs.writeFile(docPath, b.document.text); } catch (error) { return JSON.stringify({ ok: false, stage: "document", error: String(error && error.message || error) }); } let e; try { e = new m.Engine(); } catch (error) { return JSON.stringify({ ok: false, stage: "Engine", error: String(error && error.message || error) }); } e.setTransparent(true); let opened; try { opened = e.open(JSON.stringify({ root: b.document.path.startsWith("UI/") ? "/project" : "/folio", document: docPath, width: 1280, height: 720 })); } catch (error) { return JSON.stringify({ ok: false, stage: "open", error: String(error && error.message || error) }); } if (!opened) { return JSON.stringify({ ok: false, stage: "open", error: "engine.open 失败", diagnostics: JSON.parse(e.diagnostics()) }); } e.frame(0); window.__folioEngine = e; const shot = () => { if (!e.screenshot) return null; const p = "/tmp/folio-headless.png"; if (!e.screenshot(p)) return null; const bytes = fs.readFile(p); let s = ""; for (const byte of bytes) s += String.fromCharCode(byte); return btoa(s); }; const out = { ok: true }; for (const [k, fn] of [["tree", () => JSON.parse(e.tree())], ["diagnostics", () => JSON.parse(e.diagnostics())], ["checks", () => e.checks ? JSON.parse(e.checks()) : []], ["hit", () => e.hitTest(60, 60)], ["screenshot", shot]]) { try { out[k] = fn(); } catch (error) { out[k] = { error: String(error && error.message || error) }; } } return JSON.stringify(out); } catch (error) { return JSON.stringify({ ok: false, stage: "outer", error: String(error && error.message || error), name: error && error.name }); } })()';
 
 function absoluteOf(root, relative) {
@@ -92,11 +96,11 @@ async function headlessRender(root, relative) {
 export function folioToolDefinition(config = {}) {
 	return {
 		name: 'folio_studio',
-		description: 'Operate the Folio UI workbench headlessly (no editor window needed). Ops: list (RML documents), read (RML text), write (replace RML text), create (new RML), layout (edit layout properties of an element by tree id), verify (render the RML with the bundled Folio engine in a hidden iframe and report tree/diagnostics/checks/screenshot for style and function acceptance). Style acceptance with vision_pixel_diff is available after vision_activate.',
+		description: 'Interaction effects: call mockup FIRST (interactive HTML mockup + token, does NOT write the RML), show it to the user, and only after approval call apply with that token. Operate the Folio UI workbench headlessly (no editor window needed). Ops: list (RML documents), read (RML text), write (replace RML text), create (new RML), layout (edit layout properties of an element by tree id), verify (render the RML with the bundled Folio engine in a hidden iframe and report tree/diagnostics/checks/screenshot for style and function acceptance). Style acceptance with vision_pixel_diff is available after vision_activate.',
 		parameters: {
 			type: 'object',
 			properties: {
-				op: { type: 'string', enum: ['list', 'read', 'write', 'create', 'layout', 'verify'], description: '操作类型' },
+				op: { type: 'string', enum: ['list', 'read', 'write', 'create', 'layout', 'verify', 'mockup', 'apply'], description: '操作类型；设计交互特效必须先 mockup 再 apply' },
 				cwd: { type: 'string', description: '会话工作目录（用于定位 Folio 项目；缺省回退 AIDemo）' },
 				projectRoot: { type: 'string', description: '显式指定 Folio 项目根' },
 				path: { type: 'string', description: 'RML 相对路径，如 UI/screens/demo.rml' },
@@ -106,6 +110,10 @@ export function folioToolDefinition(config = {}) {
 				id: { type: 'string', description: 'layout 用：引擎 tree 节点 id，如 0/1' },
 				properties: { type: 'object', description: 'layout 用：left/top/width/height 到带单位值的映射', additionalProperties: { type: 'string' } },
 				tree: { type: 'object', description: 'layout 用：引擎 tree() 的 JSON（缺省用 verify 现取）', additionalProperties: true },
+				effect: { type: 'object', description: 'mockup/apply 用：交互特效的 RCSS 声明', additionalProperties: { type: 'string' } },
+				changeNote: { type: 'string', description: 'mockup 用：改动说明' },
+				token: { type: 'string', description: 'apply 用：mockup 返回的确认凭证' },
+				approved: { type: 'boolean', description: 'apply 用：用户已同意 mockup 效果后置 true' },
 			},
 			required: ['op'],
 			additionalProperties: false,
@@ -119,6 +127,15 @@ export function folioToolDefinition(config = {}) {
 		},
 	};
 }
+function effectText(text, effect) {
+	const declarations = effectDeclarations(effect).map(({ name, value }) => `\t\t${name}: ${value};`).join('\n');
+	if (!declarations) { return text; }
+	const rule = `\t.folio-studio-effect {\n${declarations}\n\t}`;
+	const open = /(<style[^>]*>)([\s\S]*?)(<\/style>)/i.exec(text);
+	if (open) { return text.slice(0, open.index + open[1].length) + open[2] + '\n' + rule + '\n' + text.slice(open.index + open[1].length + open[2].length); }
+	return text.replace(/<\/head>/i, '\t<style>\n' + rule + '\n\t</style>\n</head>');
+}
+
 async function runOp(args, config) {
 	const op = args.op; const root = await projectOf(args, config);
 	if (op === 'list') { return { ok: true, root, documents: await listDocuments(root) }; }
@@ -130,6 +147,25 @@ async function runOp(args, config) {
 		await fs.mkdir(path.dirname(absolute), { recursive: true });
 		try { await fs.writeFile(absolute, text, { encoding: 'utf8', flag: 'wx' }); } catch (error) { if (error?.code === 'EEXIST') { throw new Error('同名界面已存在'); } throw error; }
 		const stat = await fs.stat(absolute); return { ok: true, path: relative, text, mtimeMs: stat.mtimeMs };
+	}
+	if (op === 'mockup') {
+		const relative = safeRelative(args.path); if (!relative || !isDocumentPath(relative)) { throw new Error('文档路径无效'); }
+		const loaded = await readBounded(root, relative, ASSET_LIMITS.maxDocumentBytes); const text = loaded.bytes.toString('utf8');
+		const effect = args.effect ?? {}; if (!effectDeclarations(effect).length) { throw new Error('请提供 effect 声明（至少一条 RCSS 特效声明）'); }
+		const made = await writeMockup({ outDir: MOCKUP_OUT, relative, text, effect, mtimeMs: loaded.mtimeMs, changeNote: args.changeNote });
+		PENDING_MOCKUPS.set(made.token, { root, path: relative, text, mtimeMs: loaded.mtimeMs, effect, file: made.file });
+		return { ok: true, phase: 'mockup', path: relative, token: made.token, mockup: made.file, bytes: made.bytes, rules: EFFECT_RULES, message: '已生成可交互 HTML mockup，请向用户展示并等待同意；同意后用 apply op 携带此 token 与 approved=true 执行写回。' };
+	}
+	if (op === 'apply') {
+		const pending = PENDING_MOCKUPS.get(args.token);
+		if (!pending) { throw new Error('无效或已过期的 mockup token，请先调用 mockup'); }
+		if (args.approved !== true) { throw new Error('用户尚未同意：请展示 mockup 并确认后再以 approved=true 调用 apply'); }
+		if (JSON.stringify(pending.effect) !== JSON.stringify(args.effect ?? {})) { throw new Error('apply 的 effect 与 mockup 阶段不一致，请重新 mockup'); }
+		const loaded = await readBounded(pending.root, pending.path, ASSET_LIMITS.maxDocumentBytes);
+		if (loaded.bytes.toString('utf8') !== pending.text || Math.abs(loaded.mtimeMs - pending.mtimeMs) > 1) { PENDING_MOCKUPS.delete(args.token); throw new Error('文件在 mockup 之后被修改，请重新 mockup'); }
+		const text = effectText(pending.text, pending.effect);
+		PENDING_MOCKUPS.delete(args.token);
+		return await runOp({ ...args, op: 'write', path: pending.path, text, expectedMtimeMs: pending.mtimeMs }, config);
 	}
 	if (op === 'verify') {
 		const relative = safeRelative(args.path); if (!relative || !isDocumentPath(relative)) { throw new Error('文档路径无效'); }

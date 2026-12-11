@@ -9,7 +9,8 @@
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
-    "./folio-tools": "./lib/folio-tools.js"
+    "./folio-tools": "./lib/folio-tools.js",
+    "./mockup": "./lib/mockup.js"
   },
   "files": [
     "lib/index.js",
@@ -18,6 +19,7 @@
     "lib/rml-layout.js",
     "lib/frame.html.js",
     "lib/folio-tools.js",
+    "lib/mockup.js",
     "cordis.patch.yml",
     "README.md"
   ],

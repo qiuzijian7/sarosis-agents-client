@@ -21,6 +21,8 @@ VsSaros 内置 Folio 右侧栏编辑器。
 | `create` | 新建 RML（`blankDocument`，不覆盖同名） | `folio-files.js` `blankDocument`/`newDocumentPath` |
 | `layout` | 按引擎 tree id 精确写回 left/top/width/height | `rml-layout.js` `layoutEdit` |
 | `verify` | 无头渲染并返回 tree/diagnostics/checks/hitTest/PNG 截图 base64 | `lib/folio-tools.js` `headlessRender` |
+| `mockup` | 交互特效：生成可交互 HTML 效果页 + token，**不写 RML** | `lib/mockup.js` `writeMockup` |
+| `apply` | 同意后携 token + `approved=true` 才写回特效 RCSS | `lib/folio-tools.js` 两阶段门禁 |
 
 `verify` 通过 CDP 在 Dev 页面挂隐藏 iframe，用项目自带 `folio_engine.wasm` 渲染，不打开编辑器、不启动 UnrealEditor。
 样式像素验收由 `dsh-vision-router` 的 `vision_activate` → `vision_pixel_diff` 完成；功能验收看 `diagnostics`（I-DATA-*）、`checks`（W-A11Y-*）、`hit`（命中链）。
@@ -42,3 +44,7 @@ VsSaros 内置 Folio 右侧栏编辑器。
 - `shell/main.ts`：32 个 `ipcMain.handle`（read-file/write-file/list-tree/watch/reveal 等）。
 - `app/src/panels/Canvas.tsx`：`sizeAxis`/`shift` 与拖拽写回；`app/src/edit/commands.ts`：`shiftLength`/`dpRatio`。
 - `dream-mcp` 当前项目 AIDemo 无 `DreamMCP.json` 清单 ⇒ 无 Folio 插件工具；`unreal-official-mcp` 提供 100+ toolset（UMG/Slate/FileSystem/SceneCapture 等），与右栏编辑器无关。
+
+## 交互特效 mockup 门禁
+
+设计交互特效时必须两阶段：`mockup`（生成自包含 HTML：结构还原 + CSS 近似演示 transition/animation、播放/暂停/改前改后切换、RCSS 声明、folio-ui 合规提示、确认凭证）→ 向用户展示 → 用户同意后 `apply`（`token` 绑定目标文件+内容哈希+mtime，须 `approved=true` 且 effect 与 mockup 一致，文件被外部改动则失效）。`write`/`layout` 等普通编辑不经门禁。
