@@ -253,7 +253,7 @@ window.__ModuleLoader__.load({
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
 					if (data.type === 'ping') {
-					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
+					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: stateRef.current.size.width + 20, height: stateRef.current.size.height + 20 } }); }
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
@@ -346,7 +346,8 @@ window.__ModuleLoader__.load({
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
-			post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: state.size.width + 20, height: state.size.height + 20 } });
+			const timer = window.setTimeout(() => post('fullscreen', { rect: ui.canvasFullscreen ? { width: window.innerWidth, height: window.innerHeight } : { width: state.size.width + 20, height: state.size.height + 20 } }), ui.canvasFullscreen ? 600 : 0);
+			return () => window.clearTimeout(timer);
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
 
 		const basename = value => String(value || '').split(/[\\/]/).pop();
