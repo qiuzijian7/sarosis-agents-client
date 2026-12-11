@@ -18,6 +18,7 @@ import { ElectronIPCMainProcessService } from '../../platform/ipc/electron-brows
 import { localize } from '../../nls.js';
 import { webFrame } from '../../base/parts/sandbox/electron-browser/globals.js';
 import { DSH_DESKTOP_CAPTION_H, DSH_DESKTOP_SPLIT_LIMIT, DSH_HARNESS_CHANNEL, DshHarnessChannelCommand, DshHarnessChannelEvent, IDshHostStatus, IDshViewBounds } from '../contrib/dshHarness/common/dshHarness.js';
+import type { IDshViewInfo } from '../contrib/dshHarness/common/dshHarness.js';
 import { desktopMenuLabel, desktopMenuNames, dshDesktopMenuTemplate, type DshDesktopMenuAction, type DshDesktopMenuCommand, type DshDesktopMenuName } from '../contrib/dshHarness/common/dshDesktopMenu.js';
 import { ensureDesktopHostRunning } from '../contrib/dshHarness/common/dshDesktopSessionStart.js';
 import { BOOT_STAGES, BOOT_STUCK_HINT_MS, BootTimeline, formatDuration, type BootStageId, type IBootStageView } from '../contrib/dshHarness/common/dshBootTimeline.js';
@@ -380,11 +381,32 @@ async function main(): Promise<void> {
 	const checkPaneHeads = () => {
 		const model = lastChromeModel;
 		if (!model || model.panes.length === 0 || paneHeadRetries >= 3) { return; }
-		const drawn = root.querySelectorAll('[data-vssaros-pane-head]').length;
-		if (drawn >= model.panes.length) { return; }
+		const heads = Array.from(root.querySelectorAll<HTMLElement>('[data-vssaros-pane-head]'));
+		// DOM 数量够也可能仍是「空深色条」：head 被建成 display:none / 0 尺寸 / 透明，或内联样式没生效。
+		const drawn = heads.filter(head => {
+			const cs = getComputedStyle(head);
+			return cs.display !== 'none' && head.getBoundingClientRect().height > 0 && cs.visibility !== 'hidden';
+		}).length;
+		if (drawn >= model.panes.length && heads.every(head => head.querySelector('[data-vssaros-pane-act]'))) { return; }
 		paneHeadRetries++;
-		log(`[dshDesktopOnly] pane head missing: panes=${model.panes.length} drawn=${drawn} retry=${paneHeadRetries}`);
+		log(`[dshDesktopOnly] pane head missing: panes=${model.panes.length} drawn=${drawn} heads=${heads.length} retry=${paneHeadRetries}`);
 		chrome.update(model);
+	};
+	/** ★ 安装版现场（v2.2.26457 实测）：壳页 `chrome.update` 收到 `panes: []`、标题栏 DOM 全无，
+	 *  但主进程已有 `dsh-desktop-pane-${windowId}-...` 视图 ⇒ 本地 `tree` 与真实视图脱节。
+	 *  500ms 巡检里用 `ListViews` 反查一次，缺谁补进 `tree` 再 `layout()`，让 chrome 画出标题栏。
+	 *  只在本地树为空且远端有 pane 时动手，正常路径只是一次 IPC；`paneHeadRetries` 共用上限防抖。 */
+	const reconcilePanes = async () => {
+		if (disposed || adding || !viewVisible || tree || paneHeadRetries >= 3) { return; }
+		const prefix = `dsh-desktop-pane-${windowId}-`;
+		const views = await channel.call<IDshViewInfo[]>(DshHarnessChannelCommand.ListViews).catch(() => undefined);
+		const orphan = views?.find(v => v.ownerWindowId === windowId && v.viewId.startsWith(prefix));
+		if (!orphan || tree || disposed) { return; }
+		paneHeadRetries++;
+		log(`[dshDesktopOnly] orphan pane ${orphan.viewId}: rebuilding tree from ListViews`);
+		tree = { type: 'leaf', viewId: orphan.viewId };
+		lastLayoutKey = '';
+		layout();
 	};
 	let tree: DshSplitNode | undefined;
 	let ratio = 0.5;
@@ -627,7 +649,7 @@ async function main(): Promise<void> {
 	const observer = new ResizeObserver(layout);
 	observer.observe(root);
 	window.addEventListener('resize', layout);
-	const layoutTimer = window.setInterval(() => { layout(); checkPaneHeads(); }, 500);
+	const layoutTimer = window.setInterval(() => { layout(); checkPaneHeads(); void reconcilePanes(); }, 500);
 	window.addEventListener('focus', focusView);
 	window.addEventListener('beforeunload', () => {
 		disposed = true;

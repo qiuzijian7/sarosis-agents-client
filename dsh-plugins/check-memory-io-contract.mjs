@@ -39,6 +39,7 @@ const LABELS = {
   tabStripsMetadata: '检索链：记忆 Tab 展示剥离 [id:] / [summary:] 元数据',
   onCheckChain: '本守卫已登记在 check:dsh-plugins 链上',
   qualityGate: '记录链：机械候选/工具回执原文不得进注入轨（有门禁 + 测试钉住）',
+  enqueueGate: '记录链：机械候选/超长文本入队前即被拒（有门禁 + 测试钉住）',
   candidateNoKey: '记录链：后台候选默认不升级为 key 建议',
   losslessOutput: '记录链：memory 工具返回值归一为 lossless JSON（replayed:undefined 不再泄漏）',
 }
@@ -60,6 +61,8 @@ function verdict(src) {
     qualityGate: /qualityVerdictForSuggestion/.test(src.review)
       && /MAX_APPROVE_BATCH/.test(src.quality)
       && /机械候选原文被拦且留在队列/.test(src.qualityTest),
+    enqueueGate: /enqueueVerdictForSuggestion/.test(src.review)
+      && /机械候选被拒且不落队列/.test(src.qualityTest),
     candidateNoKey: /target: 'observation'/.test(src.candidates)
       && /promoteToSuggestions = false/.test(src.candidates)
       && /默认只记录观察，不把工具回执提成确认建议/.test(src.qualityTest),
@@ -76,6 +79,7 @@ const MUTATIONS = [
   { key: 'tabStripsMetadata', file: 'tab', from: 'stripEntrySummary(trimmed)', to: 'trimmed' },
   { key: 'onCheckChain', file: 'pkg', from: 'check-memory-io-contract.mjs', to: '__guard_removed__' },
   { key: 'qualityGate', file: 'review', from: 'qualityVerdictForSuggestion', to: '__quality_gate_removed__' },
+  { key: 'enqueueGate', file: 'review', from: 'enqueueVerdictForSuggestion', to: '__enqueue_gate_removed__' },
   { key: 'candidateNoKey', file: 'candidates', from: "target: 'observation'", to: "target: 'key'" },
   { key: 'losslessOutput', file: 'index', from: 'toLosslessJsonValue(result)', to: 'result' },
 ]

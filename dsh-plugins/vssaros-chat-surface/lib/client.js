@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-11: 品牌 chunk 提到 ALWAYS_CHUNKS 无条件装载，无桥的远程 web 也换 VsSaros logo/title（client.brand.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 两处侧栏隐藏实现都排除官方插件页页头（修复重启后页签又消失；client.workbenchNav.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 侧栏隐藏行不得误伤官方插件页页头（保住「已安装/连接器」页签；client.workbenchNav.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11：账号菜单「意见反馈」缺桥/桥失败时开同一份问卷并明确提示（修「点击意见反馈没有反应」；client.account.js）；入口 rev 随改动刷新。
@@ -53,6 +54,7 @@ window.__ModuleLoader__.load({
 		//   ⚠ 第五轮：它**不在** PART_CHUNKS 里（那儿有"无桥就整批不装"的早退 ⇒ desktop 里不生效 ✗）
 		//   ⇒ 走上面那条**独立装载路径**（ALWAYS 部件）✓ ⇒ 这里不再列它。
 		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
+			// 品牌行只走 ALWAYS_CHUNKS（无条件装载）；见守卫 ⑭-b。
 			// 侧栏品牌区（client.brand.js）已移到 ALWAYS_CHUNKS：无桥的远程 web 也要换成 VsSaros，
 			// 且不许与 PART_CHUNKS 双装载（同 id 重复注册会抛错）。见守卫 ⑭-b。
 			// 工作流执行进度条（dock，2026-10-20）：消费 Host 的 `/x/workflow/api/run/status`。
@@ -617,6 +619,9 @@ window.__ModuleLoader__.load({
 		//   本仓 approval 卡以 priority 0 遮蔽官方卡，却只在 PART_CHUNKS（要求 bridge.surface === 'chat'）
 		//   ⇒ Web GUI / desktop full 形态根本没装 ⇒ 官方卡独占 composer。改走无条件装载：
 		//   client.approval.js 自带 state.approvalCard 幂等，注册在 ctx.slots.inject 里按会话生效 ✓。
+		// 品牌行（client.brand.js）必须**无条件装载**：远程 web 打开的 dsh 原生 Web GUI 没有
+		// window.vssarosDsh 桥，PART_CHUNKS（要求 surface=chat/full）根本走不到 ⇒ 官方 deepseek 品牌露出 ✗。
+		// 与账号行同解：ALWAYS_CHUNKS + chunk 内「除纯聊天框以外都装」的 chrome 判据。
 		const ALWAYS_CHUNKS = ["./client.interactionRecovery.js", "./client.submissionControls.js", "./client.promptTransport.js", "./client.preset.js", "./client.botEntry.js", "./client.modelAccounts.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.account.js", "./client.channel.js", "./client.openInAppMenu.js", "./client.hideBridgePing.js", "./client.botHistory.js", "./client.conversationHeader.js", "./client.dependencies.js", "./client.createProject.js", "./client.forgeMarkers.js", "./client.approval.js", "./client.brand.js"];
 		// 账号是首屏常驻入口；走首批独立装载，不等 idle 或其它补充功能。
 		const DEFERRED_ALWAYS_SET = new Set(["./client.modelAccounts.js", "./client.upgrade.js", "./client.appUpdate.js", "./client.channel.js", "./client.botHistory.js"]);
@@ -725,8 +730,8 @@ window.__ModuleLoader__.load({
 			//   · `client.workspace.js` —— hero 上官方那条扁平根列表必须被我们的主从两栏面板顶掉
 			//   · `client.hero.js` / `client.welcome.js` —— 首屏换皮
 			// 其余部件要会话事实（roster / 人格 / 待办…），等首次重绑拿到真会话 id 再补装一次。
-			// ★ 2026-10-21 再补 `client.brand.js`：品牌行（logo + 标题）在**空白会话屏也在渲染**，
-			//   不装它的话"桌面窗口没拿到会话 id"时左上角又回到官方的鱼形标 + deepseek ✗。
+			// ★ 2026-12-11：`client.brand.js` 已移到 ALWAYS_CHUNKS（无条件装载），空白会话屏、
+			//   full / plugin-page / 无桥的远程 web 都覆盖 ⇒ 不再挂在这份 hero 清单里 ✓。
 			// ★ 2026-10-27 补 `client.workspaces.js`（用户截图：窗口模式下侧栏工作区是**官方平铺列表**、
 			//   没有多根单条目）：它注册 `sidebar.workspaces`（priority -10）遮蔽官方 WorkspaceBrowser，
 			//   只读 workspaces/sessions 快照、**完全不依赖会话**。漏了它的后果正是本次报障 ——

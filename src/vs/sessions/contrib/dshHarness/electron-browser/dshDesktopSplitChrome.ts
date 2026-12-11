@@ -136,7 +136,11 @@ export class DshDesktopSplitChrome {
 		const oy = model.origin.y;
 		const live = new Set(model.panes.map(p => p.id));
 		for (const [id, els] of this._heads) {
-			if (!live.has(id)) { els.root.remove(); this._heads.delete(id); }
+			// 内容被外部清空/破坏时不能只靠 update() 盖样式：丢掉这份缓存，下面 _ensureHead 会重建整条标题栏。
+			if (!live.has(id) || !els.root.querySelector('[data-vssaros-pane-act]')) {
+				els.root.remove();
+				this._heads.delete(id);
+			}
 		}
 		for (const p of model.panes) {
 			const els = this._ensureHead(p.id);

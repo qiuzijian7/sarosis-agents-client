@@ -3875,6 +3875,95 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	}
 }
 
+// ── ⑭-b 品牌行必须在**无桥的远程 web** 生效（2026-12-11 用户报「web 远程打开 vssaros，logo 显示 deepseek」）──
+//   两层根因：① `client.brand.js` 只在 PART_CHUNKS / full 分支里 require ⇒ 远程 web 的
+//   `surfaceAllowsUiParts` 早退之后根本不装载；② chunk 内的 `chrome` 判据只认 full / chat。
+//   ⇒ 与 ⑭（账号行）同解：只走 ALWAYS_CHUNKS 无条件装载 + 判据放宽为「除纯聊天框以外都装」；
+//   `document.title` 与侧栏槽无关 ⇒ 无条件顶掉上游 `<title>DeepSeek Harness</title>`。
+//   这条守卫是**行为级**的：真装载 chunk 后，用无桥 shell / 纯聊天框 shell 各跑一次 install，
+//   从 `slots.register` 的入参和 document.title 上验收（不猜源码写法 ✓）。
+{
+	const readSrc = (rel) => fs.readFileSync(path.join(LIB, rel), 'utf8');
+	const strip = (s) => String(s).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+	const entry = strip(readSrc('client.js'));
+	const brand = strip(readSrc('client.brand.js'));
+
+	// ① 无条件装载：只走 ALWAYS_CHUNKS，不许再留在 PART / BLANK / full 分支（双装载会重复注册）
+	const alwaysAt = entry.indexOf('const ALWAYS_CHUNKS = [');
+	if (alwaysAt < 0) {
+		problems.push('client.js: 找不到 ALWAYS_CHUNKS（品牌行无处无条件装载）✗');
+	} else {
+		const line = entry.slice(alwaysAt, entry.indexOf('];', alwaysAt));
+		if (!line.includes('"./client.brand.js"')) {
+			problems.push('client.js: `client.brand.js` 必须在 ALWAYS_CHUNKS 里（否则无桥的远程 web 不装 ⇒ 露出官方 deepseek 鱼形标 ✗）');
+		}
+	}
+	for (const [at, label] of [['const PART_CHUNKS = [', 'PART_CHUNKS'], ['const BLANK_SESSION_PARTS = [', 'BLANK_SESSION_PARTS']]) {
+		const pos = entry.indexOf(at);
+		if (pos < 0) { continue; }
+		if (entry.slice(pos, entry.indexOf('];', pos)).includes('"./client.brand.js"')) {
+			problems.push(`client.js: \`client.brand.js\` 不许留在 ${label}（已进 ALWAYS ⇒ 再留一处就是双装载 ✗）`);
+		}
+	}
+	if (/require\.async\("\.\/client\.brand\.js"\)/.test(entry)) {
+		problems.push('client.js: full 分支不许再 require client.brand.js（已由 ALWAYS_CHUNKS 无条件装载 ⇒ 双装载 ✗）');
+	}
+
+	// ② chrome 判据：除纯聊天框以外都要装；旧判据（只认 full / chat）不许复活
+	if (!brand.includes('const chrome = bridge.surface !== "chat" || bridge.chatOnly === false;')) {
+		problems.push('client.brand.js: chrome 判据必须是「除 surface=chat && chatOnly 以外都装」（只认 full / chat ⇒ 无桥远程 web 被排除 ✗）');
+	}
+	if (/const chrome = bridge\.surface === "full" \|\| \(bridge\.surface === "chat" && bridge\.chatOnly === false\);/.test(brand)) {
+		problems.push('client.brand.js: 旧判据（只认 full / chat）又回来了 ⇒ 远程 web 又会被排除 ✗');
+	}
+
+	// ③ 行为断言：真装载 chunk，两个 shell 各跑一次 install
+	const brandDoc = makeDocumentStub();
+	const brandWin = makeWindowStub(brandDoc);
+	let brandMod = null;
+	try { brandMod = loadChunk('client.brand.js', brandDoc, brandWin); }
+	catch (e) { problems.push('client.brand.js: 装载失败 — ' + String((e && e.message) || e)); }
+	if (brandMod) {
+		const runInstall = (bridge) => {
+			const doc = makeDocumentStub();
+			doc.title = 'DeepSeek Harness';
+			const registered = [];
+			const ctx = {
+				slots: {
+					inject: (slot, fn) => { registered.push({ slot, entry: fn() }); return { dispose() { } }; },
+					register: (opts) => ({ opts, dispose() { } }),
+				},
+			};
+			// loadChunk 把 document 作为形参注入 chunk 源码 ⇒ 这里换一份 doc 后要重新装载，
+			// 才能断言「这次 install 真的写了 document.title」（不是拿装载期的全局 doc）。
+			const mod = loadChunk('client.brand.js', doc, makeWindowStub(doc));
+			mod.exports.install(ctx, { bridge, state: {} });
+			const ids = registered.map(r => r.entry && r.entry.opts && r.entry.opts.id).filter(Boolean);
+			return { ids, title: doc.title };
+		};
+		const remoteWeb = runInstall({});
+		if (!remoteWeb.ids.includes('vssaros-brand-mark') || !remoteWeb.ids.includes('vssaros-brand-name')) {
+			problems.push('client.brand.js: 无桥 shell（远程 web）必须注册 mark/name 两个品牌槽 ⇒ 否则 logo 仍是官方 deepseek ✗');
+		}
+		if (remoteWeb.title !== 'VsSaros') {
+			problems.push('client.brand.js: 无桥 shell 的 document.title 必须改写成 VsSaros（实际 ' + remoteWeb.title + '）✗');
+		}
+		const chatOnly = runInstall({ surface: 'chat', chatOnly: true });
+		if (chatOnly.ids.length) {
+			problems.push('client.brand.js: 纯聊天框（chatOnly=true）没有官方侧栏 ⇒ 不许注册品牌槽 ✗');
+		}
+		if (chatOnly.title !== 'VsSaros') {
+			problems.push('client.brand.js: 纯聊天框也该改写 document.title（与侧栏槽无关）✗');
+		}
+		const desktop = runInstall({ surface: 'chat', chatOnly: false });
+		if (!desktop.ids.includes('vssaros-brand-name') || !desktop.ids.includes('vssaros-ide-collapsed')) {
+			problems.push('client.brand.js: 桌面窗口（chatOnly=false）必须保留品牌行与折叠态 IDE 入口（Q9/F56）✗');
+		}
+	}
+	if (!problems.some((p) => /ALWAYS_CHUNKS|client\.brand|chrome 判据|无桥 shell|纯聊天框|桌面窗口/.test(p))) {
+		notes.push('品牌行：ALWAYS_CHUNKS 无条件装载 + 除纯聊天框外都注册 + title 无条件改写（无桥远程 web 行为断言通过）');
+	}
+}
 // ── ⑭-c 官方会话行装载失败不许永久占位（2026-12-11 装机版报障）─────────────────────────
 //   「正在加载官方会话行…」只在 install() 派 ready 事件时消失；chunk 装载失败 ⇒ 事件永不派 ⇒ 永久占位。
 //   钉住：失败要写 state.sessionRowError + 广播、给重试入口，工作区侧栏要有可选可打开的兜底行。

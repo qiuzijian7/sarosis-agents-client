@@ -123,6 +123,38 @@ function formatTime(iso) {
   return date.toLocaleString();
 }
 var isEn = () => typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("en");
+var SUGGESTION_MAX_CHARS = 1200;
+var MECHANICAL_KINDS = ["verification-completed", "failure-recovered", "task-completed", "user-correction"];
+var RAW_BLOCK_PATTERNS = [
+  /^\s*[{[]\s*(?:"|\{|\d|true\b|false\b|null\b)/,
+  /^```/,
+  /<system-reminder>/i,
+  /\bexit[_-]?code\b/i,
+  /\bstdout\b|\bstderr\b/i,
+  /^#{1,3}\s/m,
+  /^\s*[-*]\s/m,
+  /\b(?:at|file):\s*\S+\.(?:js|ts|mjs|json|md):\d+/i
+];
+function qualityHintOf(entry, edited) {
+  const text = edited ?? entry.content;
+  if (entry.target.startsWith("todo-")) return null;
+  if (text.length > SUGGESTION_MAX_CHARS) return "tooLong";
+  if (MECHANICAL_KINDS.includes(entry.source?.kind ?? "")) return "mechanical";
+  if (/^\s*{/.test(text)) {
+    try {
+      JSON.parse(text);
+      return "raw";
+    } catch {
+    }
+  }
+  if (RAW_BLOCK_PATTERNS.some((re) => re.test(text))) return "raw";
+  return null;
+}
+function suggestionHint(t2, entry, edited) {
+  const hint = qualityHintOf(entry, edited);
+  if (hint) return t2(`panel.suggestions.qualityHint.${hint}`);
+  return entry.reason !== void 0 && entry.reason !== "" ? entry.reason : t2("panel.suggestions.editHint");
+}
 function MemoryQueueView(props) {
   const { t: t2, feature, onChanged } = props;
   const [entries, setEntries] = (0, import_react.useState)(null);
@@ -240,6 +272,7 @@ function MemoryQueueView(props) {
     setDraft((prev) => prev === null ? prev : { ...prev, ...patch });
   };
   const suggestionRows = (entries ?? []).map((row) => ({ entry: row.entry, index: row.origIndex + 1 })).filter(({ entry }) => feature === "todo-suggestions" ? entry.target.startsWith("todo-") : !entry.target.startsWith("todo-"));
+  const bulkBlockedCount = suggestionRows.filter(({ entry, index }) => qualityHintOf(entry, edits[index]) !== null).length;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "me-panel", children: [
     notice !== null && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `me-notice me-notice-${notice.kind}`, children: notice.text }),
     feature === "guide" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "me-block", children: [
@@ -458,9 +491,10 @@ function MemoryQueueView(props) {
               onChange: (event) => setEdits((prev) => ({ ...prev, [index]: event.target.value }))
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "me-item-reason", children: entry.reason !== void 0 && entry.reason !== "" ? entry.reason : t2("panel.suggestions.editHint") })
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "me-item-reason", children: suggestionHint(t2, entry, edits[index]) })
         ] }, `${entry.time}-${index}`)) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "me-bulk", children: [
+          bulkBlockedCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "me-bulk-hint", children: t2("panel.suggestions.bulkBlockedHint", { count: bulkBlockedCount }) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
             "button",
             {
@@ -13580,6 +13614,15 @@ var styles_default2 = `/**\r
   border-top: 1px solid var(--dsw-alias-border-l1);\r
 }\r
 \r
+/* \u5168\u90E8\u91C7\u7EB3\u524D\u7684\u95E8\u7981\u9884\u544A\uFF1A\u4E0E\u6309\u94AE\u540C\u884C\uFF0C\u7A84\u5C4F\u6362\u884C\u4E0D\u906E\u6321\u64CD\u4F5C */\r
+.me-bulk-hint {\r
+  align-self: center;\r
+  flex: 1 1 240px;\r
+  font-size: 11px;\r
+  line-height: 1.5;\r
+  color: var(--dsw-alias-state-warning-label, var(--dsw-alias-label-tertiary));\r
+}\r
+\r
 /* ---------- Buttons ---------- */\r
 \r
 .me-btn {\r
@@ -16936,6 +16979,10 @@ var zh = {
   "panel.suggestions.archive": "\u5F52\u6863",
   "panel.suggestions.archiveHint": "\u5F52\u6863\uFF1A\u4E0D\u6CE8\u5165\u4F1A\u8BDD\uFF0C\u4EC5\u4FDD\u7559\u5907\u67E5\uFF0C\u9700\u8981\u65F6\u53EF\u79FB\u56DE\u4E3B\u8BB0\u5FC6",
   "panel.suggestions.editHint": "\u91C7\u7EB3\u524D\u53EF\u4FEE\u6539\u6587\u672C\uFF0C\u4FEE\u6539\u540E\u7684\u5185\u5BB9\u5C06\u5199\u5165\u8BB0\u5FC6\u3002",
+  "panel.suggestions.qualityHint.mechanical": "\u26A0 \u8FD9\u6761\u662F\u5DE5\u5177\u56DE\u6267/\u8FC7\u7A0B\u539F\u6587\uFF0C\u76F4\u63A5\u91C7\u7EB3\u4F1A\u88AB\u62E6\uFF1A\u8BF7\u6539\u5199\u6210\u4E00\u53E5\u7ED3\u8BBA\u3002",
+  "panel.suggestions.qualityHint.tooLong": "\u26A0 \u5185\u5BB9\u8D85\u8FC7 1200 \u5B57\uFF1A\u8BF7\u538B\u7F29\u6210\u7B80\u77ED\u7ED3\u8BBA\u518D\u91C7\u7EB3\u3002",
+  "panel.suggestions.qualityHint.raw": "\u26A0 \u542B\u4EE3\u7801\u5757/\u6E05\u5355/\u7CFB\u7EDF\u63D0\u793A\u539F\u6587\uFF1A\u8BF7\u6539\u5199\u6210\u4E00\u53E5\u7ED3\u8BBA\u518D\u91C7\u7EB3\u3002",
+  "panel.suggestions.bulkBlockedHint": "\u9884\u8BA1\u6709 {count} \u6761\u4F1A\u88AB\u8D28\u91CF\u95E8\u7981\u62E6\u4E0B\uFF08\u9700\u5148\u7F16\u8F91\u6210\u7ED3\u8BBA\u6216\u538B\u7F29\u5230 1200 \u5B57\u5185\uFF09\uFF0C\u5176\u4F59\u53EF\u76F4\u63A5\u91C7\u7EB3\u3002",
   "panel.suggestions.reject": "\u62D2\u7EDD",
   "panel.suggestions.approveAll": "\u5168\u90E8\u91C7\u7EB3",
   "panel.suggestions.rejectAll": "\u5168\u90E8\u62D2\u7EDD",
@@ -17760,6 +17807,10 @@ var en = {
   "panel.suggestions.archive": "Archive",
   "panel.suggestions.archiveHint": "Archive: kept out of the injected memory, can be promoted back later",
   "panel.suggestions.editHint": "You may edit the text before approving; the edited text is what gets written.",
+  "panel.suggestions.qualityHint.mechanical": "\u26A0 This is a raw tool receipt / progress note: rewrite it into one sentence before approving.",
+  "panel.suggestions.qualityHint.tooLong": "\u26A0 Over 1200 characters: shorten it into a brief conclusion before approving.",
+  "panel.suggestions.qualityHint.raw": "\u26A0 Contains raw code / list / system-prompt text: rewrite it into one sentence before approving.",
+  "panel.suggestions.bulkBlockedHint": "{count} entr(y/ies) will be blocked by the quality gate (edit into a conclusion or shorten to 1200 characters first); the rest can be approved.",
   "panel.suggestions.reject": "Reject",
   "panel.suggestions.approveAll": "Approve all",
   "panel.suggestions.rejectAll": "Reject all",
