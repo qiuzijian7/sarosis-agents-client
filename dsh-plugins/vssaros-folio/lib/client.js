@@ -397,7 +397,7 @@ window.__ModuleLoader__.load({
 						h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono },
 						disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key,
 						onKeyDown: event => { if (event.key === 'Enter') { event.target.blur(); event.preventDefault(); } },
-						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })));
+						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })), h('button', { key: key + ':apply', style: { ...S.button, height: '20px', padding: '0 6px' }, 'data-vssaros-folio-property-apply': key, onClick: event => { const row = event.target.parentNode; const field = row && row.querySelector('[data-vssaros-folio-property]'); if (field && field.value) { commit(key, field.value); } } }, '✓'));
 				}
 				for (const key of readonly) { rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('span', { style: S.propertyValue }, String(computed[key] || '-')))); }
 				rows.push(h('div', { key: 'rect', style: S.propertyRow }, h('span', { style: S.propertyName }, 'rect'), h('span', { style: S.propertyValue }, rect.length ? rect.map(value => Math.round(value)).join(', ') : '-')));
