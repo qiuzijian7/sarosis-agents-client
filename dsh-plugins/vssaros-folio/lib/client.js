@@ -275,7 +275,7 @@ window.__ModuleLoader__.load({
 						const current = stateRef.current;
 						if (!current.tree || !payload.id) { return; }
 						const result = layoutEdit(current.text, current.tree, payload.id, payload.properties);
-						if (!result.changed) { update({ message: '该元素没有可写的源码位置，未改动草稿' }); return; }
+				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
 						update({ text: result.text, dirty: true, message: '布局已写入草稿，按保存写回磁盘' });
 						post('draft', { text: result.text });
 					} else if (data.type === 'error') {
@@ -381,11 +381,10 @@ window.__ModuleLoader__.load({
 			const fields = ['left', 'top', 'width', 'height'];
 			const readonly = ['display', 'position', 'font-size', 'color'];
 			const commit = (key, value) => {
-				const root = document.querySelector('[data-vssaros-folio=designer]'); if (root) { root.setAttribute('data-folio-commit', key + ':' + value); }
 				const current = stateRef.current;
 				if (!current.selection?.id || !current.tree) { return; }
 				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { const reason = '布局属性未写入草稿：' + (result.reason || '未映射'); setHint(reason); update({ message: reason }); const root = document.querySelector('[data-vssaros-folio=designer]'); if (root) { root.setAttribute('data-folio-last-error', reason); } return; }
+				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
 				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
 				post('draft', { text: result.text });
 			};
