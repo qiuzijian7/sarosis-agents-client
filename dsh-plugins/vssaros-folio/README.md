@@ -6,3 +6,39 @@ VsSaros 内置 Folio 右侧栏编辑器。
 - 右栏页签提供新建、打开、源码编辑、元素选中、拖动/尺寸调整、缩放与显式保存。
 - Host 侧只读取确认项目中的白名单资源；文档写回按 mtime 拒绝覆盖外部改动。
 - 首版优先从会话工作区发现 Folio 项目，本机 Dev 验收使用 AIDemo 项目自带引擎。
+## Agent 工具与接口清单
+
+### `folio_studio`（DSH Host 工具，agent 可直接调用，无需打开编辑器）
+
+注册方式：`ctx.tools.register(folioToolDefinition(config))`（`lib/index.js` 的 `apply`，`lib/folio-tools.js`）。
+参数 schema：`op` 必填，另有 `cwd`/`projectRoot`/`path`/`name`/`text`/`expectedMtimeMs`/`id`/`properties`/`tree`。
+
+| op | 作用 | 证据 |
+|---|---|---|
+| `list` | 列出 `UI/screens/*.rml` | `folio-tools.js` `listDocuments` |
+| `read` | 读 RML 正文、mtime、尺寸 | `folio-tools.js` `readBounded` |
+| `write` | 按 `expectedMtimeMs` 原子替换 RML | `lib/index.js` `/api/document` PUT 同一语义 |
+| `create` | 新建 RML（`blankDocument`，不覆盖同名） | `folio-files.js` `blankDocument`/`newDocumentPath` |
+| `layout` | 按引擎 tree id 精确写回 left/top/width/height | `rml-layout.js` `layoutEdit` |
+| `verify` | 无头渲染并返回 tree/diagnostics/checks/hitTest/PNG 截图 base64 | `lib/folio-tools.js` `headlessRender` |
+
+`verify` 通过 CDP 在 Dev 页面挂隐藏 iframe，用项目自带 `folio_engine.wasm` 渲染，不打开编辑器、不启动 UnrealEditor。
+样式像素验收由 `dsh-vision-router` 的 `vision_activate` → `vision_pixel_diff` 完成；功能验收看 `diagnostics`（I-DATA-*）、`checks`（W-A11Y-*）、`hit`（命中链）。
+
+### 既有 Host 路由 `/x/folio/api/*`（`lib/index.js`）
+
+| 路由 | 方法 | 作用 |
+|---|---|---|
+| `/api/project` | GET | 项目根、文档清单、引擎路径 |
+| `/api/engine` | GET | 引擎 JS 与 WASM(base64) |
+| `/api/assets` | GET | 白名单资源镜像到 Emscripten FS |
+| `/api/document` | GET | 读 RML（含 mtime/size） |
+| `/api/document` | POST | 新建 RML |
+| `/api/document` | PUT | 按 mtime 保存 RML |
+
+### 真源参照（A9 查证）
+
+- `F:/AIDemo_qiuzijian/AIDemo/Plugins/Folio/Tools/studio/app/src/commands.ts`：`runCommand` 49 个命令命中（mode-edit/mode-play、zoom-*、duplicate、delete、select-parent 等）。
+- `shell/main.ts`：32 个 `ipcMain.handle`（read-file/write-file/list-tree/watch/reveal 等）。
+- `app/src/panels/Canvas.tsx`：`sizeAxis`/`shift` 与拖拽写回；`app/src/edit/commands.ts`：`shiftLength`/`dpRatio`。
+- `dream-mcp` 当前项目 AIDemo 无 `DreamMCP.json` 清单 ⇒ 无 Folio 插件工具；`unreal-official-mcp` 提供 100+ toolset（UMG/Slate/FileSystem/SceneCapture 等），与右栏编辑器无关。
