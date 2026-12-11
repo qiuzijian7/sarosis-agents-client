@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { folioToolDefinition } from '../lib/folio-tools.js';
-import { tokenFor, effectDeclarations, EFFECT_RULES, writeMockup } from '../lib/mockup.js';
+import { tokenFor, effectDeclarations, EFFECT_RULES, writeMockup, ANIMATION_SHOWCASE } from '../lib/mockup.js';
 let root, tool;
 before(async () => {
 	root = await fs.mkdtemp(path.join(os.tmpdir(), 'vssaros-folio-mockup-test-'));
@@ -47,6 +47,11 @@ test('生成器 HTML 有可播放动画与关键帧', async () => {
 	assert.match(html, /animation: pulse/);
 	assert.match(html, /播放特效/);
 	assert.match(html, /#preview > \*/);
+	assert.equal(ANIMATION_SHOWCASE.length, 10);
+	assert.equal((html.match(/class="fx-item"/g) || []).length, 10);
+	assert.equal((html.match(/@keyframes fx-/g) || []).length, 10);
+	assert.match(html, /依次播放全部/);
+	assert.match(html, /fx-play-all/);
 	await fs.rm(dir, { recursive: true, force: true });
 });
 test('apply 无 token / 未同意 / effect 不一致都拒绝', async () => {
