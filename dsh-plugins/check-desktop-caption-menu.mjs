@@ -208,8 +208,10 @@ check('B 方案壳：分屏格子标题栏兜底 + DOM 自愈（安装版空条�
 		assert.ok(html.includes(anchor), `dshDesktop.html 缺分屏标题栏兜底样式 ${anchor}`);
 	}
 	const shell = read(DESKTOP_TS);
-	assert.ok(/querySelectorAll\('\[data-vssaros-pane-head\]'\)/.test(shell), '壳页必须有标题栏 DOM 自愈核对');
-	assert.ok(/checkPaneHeads/.test(shell) && /setInterval\(\(\) => \{ layout\(\); checkPaneHeads\(\); \}/.test(shell), '自愈必须并进 500ms 巡检（不能挂在有防抖的 layout 里）');
+	assert.ok(/querySelectorAll<HTMLElement>\('\[data-vssaros-pane-head\]'\)/.test(shell), '壳页必须有标题栏 DOM 自愈核对');
+	assert.ok(/getComputedStyle\(head\)/.test(shell) && /data-vssaros-pane-act/.test(shell), '自愈必须检查可见性与按钮，而不只是数 DOM');
+	assert.ok(/reconcilePanes/.test(shell) && /DshHarnessChannelCommand.ListViews/.test(shell), '壳页必须用 ListViews 反推与主进程脱节的 pane 视图');
+	assert.ok(/checkPaneHeads/.test(shell) && /setInterval\(\(\) => \{ layout\(\); checkPaneHeads\(\);/.test(shell), '自愈必须并进 500ms 巡检（不能挂在有防抖的 layout 里）');
 	assert.ok(/paneHeadRetries/.test(shell) && /chrome\.update\(model\)/.test(shell), '自愈必须重放同一个 model 且有次数上限');
 });
 

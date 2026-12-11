@@ -64,6 +64,8 @@ interface SuggestionEntry {
   reason?: string
   /** How many times this fact resurfaced in reviews (deduped queue). */
   hits?: number
+  /** 后台机械候选携带的来源标记（展示层据此给出改写提示）。 */
+  source?: { kind?: string }
 }
 
 /**
@@ -169,6 +171,46 @@ function formatTime(iso: string): string {
 /** The three feature panels (suggestions / skills / config). */
 /** English browser → English inline text. */
 const isEn = (): boolean => typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('en')
+
+/** 与 quality.js 同源的展示层常量（客户端不引入 Node 侧模块）。 */
+const SUGGESTION_MAX_CHARS = 1200
+const MECHANICAL_KINDS = ['verification-completed', 'failure-recovered', 'task-completed', 'user-correction']
+const RAW_BLOCK_PATTERNS = [
+  /^\s*[{[]\s*(?:"|\{|\d|true\b|false\b|null\b)/,
+  /^```/,
+  /<system-reminder>/i,
+  /\bexit[_-]?code\b/i,
+  /\bstdout\b|\bstderr\b/i,
+  /^#{1,3}\s/m,
+  /^\s*[-*]\s/m,
+  /\b(?:at|file):\s*\S+\.(?:js|ts|mjs|json|md):\d+/i,
+]
+
+/** 采纳前会被质量门禁拦下的原因类型；null 表示可直接采纳。 */
+type QualityHint = 'mechanical' | 'tooLong' | 'raw' | null
+
+/**
+ * 预判一条建议能否直接采纳（与 lib/quality.js 的判据对齐，只用于提示）。
+ * 用户编辑后的文本用 edits 覆盖原文重新判定，避免在编辑框里改好了还提示红字。
+ */
+function qualityHintOf(entry: SuggestionEntry, edited?: string): QualityHint {
+  const text = edited ?? entry.content
+  if (entry.target.startsWith('todo-')) return null
+  if (text.length > SUGGESTION_MAX_CHARS) return 'tooLong'
+  if (MECHANICAL_KINDS.includes(entry.source?.kind ?? '')) return 'mechanical'
+  if (/^\s*{/.test(text)) {
+    try { JSON.parse(text); return 'raw' } catch { /* 非完整 JSON，走形态判定 */ }
+  }
+  if (RAW_BLOCK_PATTERNS.some((re) => re.test(text))) return 'raw'
+  return null
+}
+
+/** 一条建议的行内提示文案：优先给可执行的改写指引，否则显示原 reason/editHint。 */
+function suggestionHint(t: Translate, entry: SuggestionEntry, edited?: string): string {
+  const hint = qualityHintOf(entry, edited)
+  if (hint) return t(`panel.suggestions.qualityHint.${hint}`)
+  return entry.reason !== undefined && entry.reason !== '' ? entry.reason : t('panel.suggestions.editHint')
+}
 
 export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
   const { t, feature, onChanged } = props
@@ -319,6 +361,9 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
     .filter(({ entry }) => (feature === 'todo-suggestions')
       ? entry.target.startsWith('todo-')
       : !entry.target.startsWith('todo-'))
+
+  /** 全部采纳前预告会被门禁拦下的条数（编辑框里已改好的按改后文本判定）。 */
+  const bulkBlockedCount = suggestionRows.filter(({ entry, index }) => qualityHintOf(entry, edits[index]) !== null).length
 
   return (
     <div className="me-panel">
@@ -558,12 +603,15 @@ export function MemoryQueueView(props: MemoryQueueViewProps): JSX.Element {
                       onChange={(event) => setEdits((prev) => ({ ...prev, [index]: event.target.value }))}
                     />
                     <p className="me-item-reason">
-                      {entry.reason !== undefined && entry.reason !== '' ? entry.reason : t('panel.suggestions.editHint')}
+                      {suggestionHint(t, entry, edits[index])}
                     </p>
                   </li>
                 ))}
               </ul>
               <div className="me-bulk">
+                {bulkBlockedCount > 0 && (
+                  <span className="me-bulk-hint">{t('panel.suggestions.bulkBlockedHint', { count: bulkBlockedCount })}</span>
+                )}
                 <button
                   type="button"
                   className="me-btn me-btn-ok"

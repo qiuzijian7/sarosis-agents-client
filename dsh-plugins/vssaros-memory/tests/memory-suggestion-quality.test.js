@@ -10,7 +10,7 @@ import { TodoStore } from '../lib/todo.js'
 import { enqueueSuggestion, approveSuggestions } from '../lib/review.js'
 import {
   qualityVerdictForSuggestion, isMechanicalSuggestion, dedupeSuggestions,
-  MAX_APPROVE_BATCH, MAX_SUGGESTION_CHARS,
+  enqueueVerdictForSuggestion, MAX_APPROVE_BATCH, MAX_SUGGESTION_CHARS,
 } from '../lib/quality.js'
 import { createCandidateCollector } from '../lib/candidates.js'
 
@@ -50,6 +50,34 @@ test('quality: 批内去重保留首条', () => {
   assert.ok(out[1].blocked)
 })
 
+test('enqueue 门禁：机械来源 / 原文块 / 超长文本拒绝入队，短结论放行', () => {
+  const mechanical = { target: 'key', content: '测试 58 项通过、0 项失败。', source: { kind: 'task-completed' } }
+  assert.ok(enqueueVerdictForSuggestion(mechanical).includes('提炼'))
+  assert.ok(enqueueVerdictForSuggestion({ target: 'key', content: '{"exit_code":0}' }).includes('提炼'))
+  assert.ok(enqueueVerdictForSuggestion({ target: 'key', content: 'x'.repeat(MAX_SUGGESTION_CHARS + 1) }).includes('超过'))
+  assert.equal(enqueueVerdictForSuggestion({ target: 'key', content: '构建统一用 pnpm' }), null)
+  assert.equal(enqueueVerdictForSuggestion({ target: 'todo-work', content: '{"a":1}' }), null)
+})
+
+test('enqueueSuggestion：机械候选被拒且不落队列，短结论仍正常入队与去重', () => withQueue(({ queue }) => {
+  const agent = { id: 'a', session: { header: { cwd: '/proj/p' } } }
+  const blocked = enqueueSuggestion(queue, 'key', '{"exit_code":0,"output":"ok"}', null, agent)
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.blocked, true)
+  assert.equal(queue.read().length, 0, '机械原文不落队列')
+  const a = enqueueSuggestion(queue, 'memory', '部署需要 token 名称', '第一次', agent)
+  const b = enqueueSuggestion(queue, 'memory', '部署需要 token 名称', '第二次', agent)
+  assert.equal(a.ok, true)
+  assert.equal(b.ok, true)
+  assert.equal(queue.read().length, 1, '旧去重行为不变')
+  assert.equal(queue.read()[0].hits, 2)
+}))
+
+/** 模拟旧版本已落盘的历史队列条目（绕过入队门禁，只用于验证采纳端行为）。 */
+function seedLegacy(queue, entry) {
+  queue.mutate(rows => { rows.push(entry) })
+}
+
 test('enqueueSuggestion：近似但不同的事实不再被子串去重合并', () => withQueue(({ queue }) => {
   enqueueSuggestion(queue, 'memory', '全局事实 1', null, { id: 's' })
   enqueueSuggestion(queue, 'memory', '全局事实 10', null, { id: 's' })
@@ -66,8 +94,8 @@ function withQueue(fn) {
 
 test('approve: 机械候选原文被拦且留在队列，编辑成结论后可写入', () => withQueue(({ queue, store, todoStore }) => {
   const agent = { id: 'a', session: { header: { cwd: '/proj/p' } } }
-  enqueueSuggestion(queue, 'key', '{"exit_code":0,"output":"tests passed"}', null, agent)
-  queue.mutate(rows => { rows[0].source = { kind: 'verification-completed' } })
+  // 历史队列（旧插件已落盘）：入队门禁不适用于旧数据，采纳端门禁仍须拦住。
+  seedLegacy(queue, { target: 'key', content: '{"exit_code":0,"output":"tests passed"}', time: new Date().toISOString(), cwd: '/proj/p', source: { kind: 'verification-completed' }, hits: 1 })
   const blocked = approveSuggestions(store, todoStore, queue, [1], agent)
   assert.equal(blocked.remaining, 1, '被拦建议必须保留')
   assert.equal(store.entriesOf('key', agent).length, 0, '原文不得落盘')
@@ -80,8 +108,8 @@ test('approve: 机械候选原文被拦且留在队列，编辑成结论后可�
 
 test('approve: 超长文本 / 代码块原文即使编辑过也不进 key', () => withQueue(({ queue, store, todoStore }) => {
   const agent = { id: 'a', session: { header: { cwd: '/proj/p' } } }
-  enqueueSuggestion(queue, 'key', 'x'.repeat(MAX_SUGGESTION_CHARS + 50), null, agent)
-  enqueueSuggestion(queue, 'user', '{"plan":{"head":["# 标题"]}}', null, agent)
+  seedLegacy(queue, { target: 'key', content: 'x'.repeat(MAX_SUGGESTION_CHARS + 50), time: new Date().toISOString(), cwd: '/proj/p', hits: 1 })
+  seedLegacy(queue, { target: 'user', content: '{"plan":{"head":["# 标题"]}}', time: new Date().toISOString(), cwd: '/proj/p', hits: 1 })
   const report = approveSuggestions(store, todoStore, queue, [1, 2], agent)
   assert.equal(report.remaining, 2)
   assert.equal(store.entriesOf('key', agent).length, 0)

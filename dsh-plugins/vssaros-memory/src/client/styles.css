@@ -369,6 +369,15 @@
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
+/* 全部采纳前的门禁预告：与按钮同行，窄屏换行不遮挡操作 */
+.me-bulk-hint {
+  align-self: center;
+  flex: 1 1 240px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-warning-label, var(--dsw-alias-label-tertiary));
+}
+
 /* ---------- Buttons ---------- */
 
 .me-btn {

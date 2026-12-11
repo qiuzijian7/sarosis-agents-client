@@ -25,6 +25,27 @@ export const MAX_SUGGESTION_CHARS = 1200
 export const MAX_APPROVE_BATCH = 20
 
 /**
+ * 入队前门禁的准入判定（2026-12-11：把质量门禁前移）。
+ *
+ * 与 qualityVerdictForSuggestion 共用同一套来源标记 / 原文块形态判据，
+ * 但入队阶段没有「用户已编辑」这一状态，因此机械候选一律拒绝入队，
+ * 而不是等用户点采纳时才报错。被拒的建议不落 SUGGESTIONS.jsonl，
+ * 调用方拿到可读理由（工具回执立即回给模型，用户不会再看到 24 条红字）。
+ * 待办轨不受注入污染约束，保持原行为。
+ *
+ * @param {object} entry - { target, content, source? }。
+ * @returns {string | null} null 表示允许入队，字符串为拦截理由。
+ */
+export function enqueueVerdictForSuggestion(entry) {
+  const verdict = qualityVerdictForSuggestion(entry)
+  if (verdict) return verdict
+  if (INJECTED_TARGETS.includes(entry?.target) && isMechanicalSuggestion(entry)) {
+    return '机械候选或工具回执原文，未提炼成结论；请编辑成一句事实后再采纳'
+  }
+  return null
+}
+
+/**
  * 原文块特征：工具回执 / 代码块 / 系统提示词 / 程序化输出。
  * 命中即视为「尚未提炼成事实」，不许直接进注入轨。
  */

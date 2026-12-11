@@ -31,7 +31,7 @@ import { createHash, randomUUID } from 'node:crypto'
  */
 
 import { normalizeForMatch, todayStamp } from './store.js'
-import { qualityVerdictForSuggestion, dedupeSuggestions, MAX_APPROVE_BATCH } from './quality.js'
+import { qualityVerdictForSuggestion, enqueueVerdictForSuggestion, dedupeSuggestions, MAX_APPROVE_BATCH } from './quality.js'
 import { translate, getLocale, REVIEW_DICT, REVIEW_CMD_DICT, MISC_DICT } from './i18n.js'
 
 /** Translate through the REVIEW_DICT dictionary in the active locale. */
@@ -365,6 +365,11 @@ function normalizeWhitespace(text) {
  * @returns {{ok: boolean, message: string, queued: number}} the outcome.
  */
 export function enqueueSuggestion(queue, target, content, reason, agent) {
+  // 入队前门禁（2026-12-11）：机械候选 / 工具回执原文 / 超长文本不再进
+  // 待确认队列，直接回给调用方可读理由。历史队列中被拦的条目仍走
+  // approveSuggestions 的编辑后采纳路径，行为不变。
+  const verdict = enqueueVerdictForSuggestion({ target, content })
+  if (verdict) return { ok: false, message: verdict, blocked: true, queued: queue.read().length }
   const now = new Date().toISOString()
   const cwd = agent?.session?.header?.cwd ?? null
   return queue.mutate((entries) => {
