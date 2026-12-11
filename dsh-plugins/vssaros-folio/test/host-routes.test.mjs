@@ -17,7 +17,7 @@ before(async () => {
 	await put('UI/screens/existing.rml', '<rml><head></head><body></body></rml>');
 	await put('UI/mock/demo.json', '{"Health":100}');
 	const registered = [];
-	apply({ inject: (keys, callback) => { assert.deepEqual(keys, ['webServer', 'connection']); callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { registered.push(route); return () => {}; } }, effect: fn => { disposeEffect = fn(); } }); } }, { folioProjectRoot: root });
+	apply({ effect: () => () => {}, inject: (keys, callback) => { assert.deepEqual(keys, ['webServer', 'connection']); callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { registered.push(route); return () => {}; } }, effect: fn => { disposeEffect = fn(); } }); } }, { folioProjectRoot: root });
 	assert.equal(registered.length, 1); assert.equal(registered[0].path, '/x/folio'); handler = registered[0].handler;
 });
 after(async () => { disposeEffect?.(); await fs.rm(root, { recursive: true, force: true }); });
