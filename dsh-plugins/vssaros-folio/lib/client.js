@@ -382,14 +382,15 @@ window.__ModuleLoader__.load({
 		React.useEffect(() => {
 			const timer = window.setTimeout(() => sendViewport(ui.canvasFullscreen), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
-			React.useEffect(() => {
-				const frame = frameRef.current;
-				if (!frame || typeof ResizeObserver === 'undefined') { return; }
-				const observer = new ResizeObserver(() => sendViewport(ui.canvasFullscreen));
-				observer.observe(frame);
-				return () => observer.disconnect();
-			}, [sendViewport, ui.canvasFullscreen]);
+
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
+		React.useEffect(() => {
+			const frame = frameRef.current;
+			if (!frame || typeof ResizeObserver === 'undefined') { return; }
+			const observer = new ResizeObserver(() => sendViewport(ui.canvasFullscreen));
+			observer.observe(frame);
+			return () => observer.disconnect();
+		}, [sendViewport, ui.canvasFullscreen]);
 
 		const basename = value => String(value || '').split(/[\\/]/).pop();
 		const tabBar = (key, names) => h('div', { style: S.tabs, 'data-vssaros-folio-tabs': key }, names.map(name => h('button', { key: name, style: S.tab(ui[key] === name), title: 'Show ' + name + ' panel', onClick: () => setUi(current => ({ ...current, [key]: name })), 'data-vssaros-folio-tab': name }, name)));
