@@ -248,12 +248,18 @@ export async function validateChatSurfaceSeed(profileDir, source) {
 	const digest = sha256(fs.readFileSync(archive));
 	if (digest !== spec.slice(specPrefix.length, -4)) { throw new Error('chat-surface archive SHA-256 does not match its filename: ' + file); }
 
+	const integrity = 'sha512-' + crypto.createHash('sha512').update(fs.readFileSync(archive)).digest('base64');
 	for (const lock of SEED_PATH_FILES.slice(1)) {
 		const lockFile = path.join(profileDir, lock);
 		if (lock.startsWith('node_modules/') && !fs.existsSync(lockFile)) { continue; }
 		const text = fs.readFileSync(lockFile, 'utf8');
 		const refs = text.match(CHAT_SURFACE_LOCK_RE) ?? [];
 		if (refs.length === 0 || refs.some(ref => ref !== spec)) { throw new Error('chat-surface archive reference in ' + lock + ' does not match profile package.json'); }
+		for (const match of text.matchAll(/resolution:\s*\{[^}]*\bintegrity:\s*(sha512-[A-Za-z0-9+/=]+)[^}]*\btarball:\s*([^,}\s]+)/g)) {
+			if (match[2] === spec && match[1] !== integrity) {
+				throw new Error('chat-surface integrity in ' + lock + ' does not match the seed archive');
+			}
+		}
 	}
 	const payload = chatSurfaceDirectoryPayload(source);
 	assertSamePayload(payload, await chatSurfaceArchivePayload(archive), 'archive payload');

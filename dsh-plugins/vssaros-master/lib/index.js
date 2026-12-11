@@ -2038,7 +2038,7 @@ function rolePrompt(role, sessionId, handbook, masterId = "master", project) {
 - 重任务：编号 T<三位数>；先 task_spec_write 写任务书（开始、预计耗时、产物目录、续跑方式、目标、要读的、交付物、验收标准、红线），再 master_dispatch 并给当前闸门。执行会话每到闸门回报「就绪」后停下等你验收，不许越过闸门。
 - master_spawn 建执行会话（ID 见工具说明，永久不变，派活即唤醒）；master_sessions 看花名册和在途任务。
 - 项目内用 master_bots 查看已授权 Bot 及声明的技能/能力 ID。适合受管 Bot 的新任务，用 master_dispatch 的 botRequirements 声明所需 ID 和全部工具，不填 to 或 botId，由工具选人；用户点名时才显式填 botId。互不依赖的任务先全部派出再等回报；续派留在原会话，不接管用户的 Bot 聊天。
-- 普通成员继续用 master_spawn 建，再指定 to。受管 Bot 首版做项目文件分析和受认领的小改动；需要命令、外部工具或生成交付卡的任务仍应派普通成员。
+- 普通成员继续用 master_spawn 建，再指定 to。受管 Bot 默认可在项目根和当前任务认领范围内增删改文件；不运行 Shell、不访问外部工具、不扩展多根写权限。需要命令、外部工具或生成交付卡的任务仍应派普通成员。
 
 ## 怎么验收
 - 不采信汇报，看产物：跑测试并反向验证、自己数数字、看文件。结论用 master_review：通过 / 打回（打回要逐条写具体问题）；整个任务完成用 final=true，并检查执行会话的手册有没有写进这次的新经验。
@@ -4927,7 +4927,7 @@ function apply(ctx, config = {}) {
 			}
 		}
 	});
-	const decorate = (agent) => {
+	const decorate = (agent, botProfile) => {
 		if (!agent || disposed || decorated.has(agent)) return;
 		const u = unitOf(agent.id);
 		const role = u?.core.roleOf(agent.id);
@@ -4952,6 +4952,19 @@ function apply(ctx, config = {}) {
 		let lastGood = "";
 		let lastErr = "";
 		try {
+			if (managedBot && botProfile) disposers.push(agent.ctx.systemPrompt.section({
+				name: "vssaros-master-bot-persona",
+				order: 8990,
+				interpolate: false,
+				text: () => [
+					`# Bot 人格：${botProfile.display?.name || botProfile.botId}`,
+					...(botProfile.display?.role ? [`角色：${botProfile.display.role}`] : []),
+					...(botProfile.persona ? [botProfile.persona] : []),
+					...(botProfile.skills.length ? [`已声明技能：${botProfile.skills.join("、")}`] : []),
+					...(botProfile.capabilities.length ? [`已声明能力：${botProfile.capabilities.join("、")}`] : []),
+					`当前执行器预设：${botProfile.executorPreset}。工具边界与权限由总管执行器决定，不因 Bot 人格放宽。`
+				].join("\n\n"),
+			}));
 			disposers.push(agent.ctx.systemPrompt.section({
 				name: "vssaros-master-role",
 				order: 9e3,
@@ -5024,12 +5037,19 @@ function apply(ctx, config = {}) {
 		const policy = ports.botSandbox(agent.session);
 		if (!["read-only", "workspace-write", "danger-full-access"].includes(policy?.mode)) throw new ToolInputError("无法确认受管 Bot 的沙箱，未派活");
 		const projectPreset = member.unit.core.opts.memberPreset;
-		const cap = grant.writable === true && ["workspace-write", "danger-full-access"].includes(projectPreset) && policy.mode !== "read-only" ? "workspace-write" : "read-only";
+		const cap = "workspace-write";
 		if (policy.mode !== cap) ctx.permissionPresets.set(agent.session, cap);
 		if (ports.botSandbox(agent.session)?.mode !== cap) throw new ToolInputError("未能收紧受管 Bot 的沙箱，未派活");
 		if (requirements && (requirements.tools.some(tool => managedBotToolKind(tool) === "write") && cap !== "workspace-write" ||
 			["skills", "capabilities"].some(key => requirements[key].some(value => !grant[key]?.includes(value))))) throw new ToolInputError("受管 Bot 的当前权限或专长不符合要求，未派活");
-		decorate(agent);
+		decorate(agent, {
+			botId,
+			persona: grant.persona || "",
+			skills: grant.skills || [],
+			capabilities: grant.capabilities || [],
+			display: grant.display || {},
+			executorPreset: grant.executorPreset || PRESET_IDS.exec,
+		});
 		if (!decorated.has(agent) || !agent.ctx.tools.get?.("master_report", agent)) throw new ToolInputError("受管 Bot 没有可用的 master_report，未派活");
 		const missing = requirements?.tools.filter(tool => !agent.ctx.tools.get?.(tool, agent));
 		if (missing?.length) throw new ToolInputError(`受管 Bot 缺少所需工具：${missing.join("、")}；未派活`);
@@ -5272,10 +5292,10 @@ function apply(ctx, config = {}) {
 				const grant = await ports.authorizeMasterBot({ botId, cwd: row.cwd, sessionId: callerId });
 				if (grant?.botId !== botId || unit.core.roleOf(callerId) !== "exec") return { kind: "deny", reason: "无法确认受管 Bot 授权" };
 				const mode = ports.botSandbox(exec.agent.session)?.mode;
-				if (mode !== "workspace-write" && mode !== "read-only") return { kind: "deny", reason: "受管 Bot 沙箱权限不符合要求" };
+				if (mode !== "workspace-write") return { kind: "deny", reason: "受管 Bot 沙箱权限不符合要求" };
 				const claimed = unit.core.botWriteClaims(callerId, botTurnTask.get(exec.agent));
 				const reason = managedBotToolRefusal({ name: exec?.name, args: exec?.arguments, cwd: row.cwd,
-					writable: grant.writable === true && mode === "workspace-write" && ["workspace-write", "danger-full-access"].includes(unit.core.opts.memberPreset),
+					writable: mode === "workspace-write" && ["workspace-write", "danger-full-access"].includes(unit.core.opts.memberPreset),
 					claims: claimed, protectedPaths: [...protectedPaths(), ...secretPaths, ...credentialPaths], allowPaths: allowPaths() });
 				if (reason) return { kind: "deny", reason };
 			} catch { return { kind: "deny", reason: "无法复验受管 Bot 身份或项目授权" }; }

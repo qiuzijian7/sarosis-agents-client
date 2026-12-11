@@ -9,7 +9,7 @@ import { dirname, join } from '../../../../base/common/path.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { DSH_CHAT_SURFACE_PLUGIN_NAME } from '../common/dshHarness.js';
 import { runPluginPatchTransaction } from './dshPluginPatchTransaction.js';
-import { child, lockSections, unquote } from './dshProfileLockfile.js';
+import { child, lockSections, unquote, type ILockBlock } from './dshProfileLockfile.js';
 import { stagePluginDir } from './dshPluginStaging.js';
 
 interface IManifest {
@@ -61,6 +61,31 @@ export async function readManagedChatSurface(sourceProfile: string | undefined):
 	return { sourceProfile, relativeArchive, digest, version, payload, integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64') };
 }
 
+/** Find every block for one key beneath a parent block (child() only accepts a unique match). */
+function children(lines: string[], parent: ILockBlock | undefined, indent: number, key: string): ILockBlock[] {
+	if (!parent) {
+		return [];
+	}
+	const field = new RegExp('^ {' + indent + '}(\\S.*):(?:\\s+\\{\\})?\\s*$');
+	const found: ILockBlock[] = [];
+	for (let i = parent.start + 1; i < parent.end; i++) {
+		const match = field.exec(lines[i]);
+		if (match && unquote(match[1]) === key) {
+			const blockIndent = lines[i].match(/^ */)![0].length;
+			let end = i + 1;
+			while (end < lines.length && (lines[end].trim() === '' || lines[end].startsWith(' '.repeat(blockIndent + 1)))) {
+				end++;
+			}
+			while (end > i + 1 && lines[end - 1].trim() === '') {
+				end--;
+			}
+			found.push({ start: i, end, lines: lines.slice(i, end) });
+			i = end - 1;
+		}
+	}
+	return found;
+}
+
 function selectedRecords(lines: string[], spec: string) {
 	const { dependencies, packages, snapshots } = lockSections(lines);
 	const entry = dependencies && child(lines, dependencies, 6, packageName);
@@ -89,18 +114,25 @@ function migrateLockfile(text: string, seedLock: string, spec: string, integrity
 		throw new Error('Unsupported profile lockfile or invalid managed chat-surface seed records');
 	}
 	const source = selectedRecords(seedLock.split(/\r?\n/), spec);
-	const current = selectedRecords(lines, spec);
+	if (!source.entry || !source.pkg || !source.snapshot) {
+		throw new Error('Cannot locate managed chat-surface lockfile records');
+	}
 	const target = lockSections(lines);
-	const entries = [
-		{ from: source.entry, current: current.entry, parent: target.dependencies },
-		{ from: source.pkg, current: current.pkg, parent: target.packages },
-		{ from: source.snapshot, current: current.snapshot, parent: target.snapshots },
+	const key = packageName + '@' + spec;
+	// A half-applied migration can leave several packages/snapshots blocks with the same key.
+	// child() rejects ambiguous matches, so replace **all** of them with the one verified seed record.
+	const groups = [
+		{ blocks: target.dependencies ? children(lines, target.dependencies, 6, packageName) : [], parent: target.dependencies, replacement: source.entry.lines },
+		{ blocks: target.packages ? children(lines, target.packages, 2, key) : [], parent: target.packages, replacement: source.pkg.lines },
+		{ blocks: target.snapshots ? children(lines, target.snapshots, 2, key) : [], parent: target.snapshots, replacement: source.snapshot.lines },
 	];
-	const changes = entries.map(({ from, current, parent }) => {
-		if (!from || !parent) {
+	const changes = groups.map(({ blocks, parent, replacement }) => {
+		if (!parent) {
 			throw new Error('Cannot locate managed chat-surface lockfile records');
 		}
-		return { position: current?.start ?? parent.end, count: current ? current.end - current.start : 0, replacement: from.lines };
+		return blocks.length
+			? { position: blocks[0].start, count: blocks[blocks.length - 1].end - blocks[0].start, replacement }
+			: { position: parent.end, count: 0, replacement };
 	});
 	for (const { position, count, replacement } of changes.sort((a, b) => b.position - a.position)) {
 		lines.splice(position, count, ...replacement);

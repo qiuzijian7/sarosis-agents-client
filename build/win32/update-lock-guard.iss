@@ -35,6 +35,7 @@ var
   UpdateOwnerCaptureFailed: Boolean;
   UpdateReplacementFailed: Boolean;
   ReopenAfterStagedPreflightFailure: Boolean;
+  StagedRestartAuthorized: Boolean;
   StagedUpdateWindow: TSetupForm;
   StagedUpdateStatus: TNewStaticText;
 
@@ -47,33 +48,42 @@ procedure ShowStagedUpdateStatus(MessageName: String);
 var
   Progress: TNewProgressBar;
 begin
-  if StagedUpdateWindow = nil then begin
-    // The main wizard stays hidden during staging. Use a separate window after
-    // the restart is committed so there is feedback while the app is closed.
-    StagedUpdateWindow := CreateCustomForm();
-    StagedUpdateWindow.ClientWidth := ScaleX(420);
-    StagedUpdateWindow.ClientHeight := ScaleY(100);
-    StagedUpdateWindow.Caption := FmtMessage(CustomMessage('StagedUpdateTitle'), [ExpandConstant('{#ExeBasename}')]);
-    StagedUpdateWindow.Position := poScreenCenter;
-    StagedUpdateWindow.BorderStyle := bsDialog;
-    StagedUpdateWindow.BorderIcons := [];
-    StagedUpdateWindow.OnCloseQuery := @KeepStagedUpdateWindowOpen;
+  try
+    if StagedUpdateWindow = nil then begin
+      // The main wizard stays hidden during staging. Use a separate window after
+      // the restart is committed so there is feedback while the app is closed.
+      StagedUpdateWindow := CreateCustomForm();
+      StagedUpdateWindow.ClientWidth := ScaleX(420);
+      StagedUpdateWindow.ClientHeight := ScaleY(100);
+      StagedUpdateWindow.Caption := FmtMessage(CustomMessage('StagedUpdateTitle'), [ExpandConstant('{#ExeBasename}')]);
+      StagedUpdateWindow.Position := poScreenCenter;
+      StagedUpdateWindow.BorderStyle := bsDialog;
+      StagedUpdateWindow.BorderIcons := [];
+      StagedUpdateWindow.OnCloseQuery := @KeepStagedUpdateWindowOpen;
 
-    StagedUpdateStatus := TNewStaticText.Create(StagedUpdateWindow);
-    StagedUpdateStatus.Parent := StagedUpdateWindow;
-    StagedUpdateStatus.AutoSize := False;
-    StagedUpdateStatus.WordWrap := True;
-    StagedUpdateStatus.SetBounds(ScaleX(20), ScaleY(20), ScaleX(380), ScaleY(36));
+      StagedUpdateStatus := TNewStaticText.Create(StagedUpdateWindow);
+      StagedUpdateStatus.Parent := StagedUpdateWindow;
+      StagedUpdateStatus.AutoSize := False;
+      StagedUpdateStatus.WordWrap := True;
+      StagedUpdateStatus.SetBounds(ScaleX(20), ScaleY(20), ScaleX(380), ScaleY(36));
 
-    Progress := TNewProgressBar.Create(StagedUpdateWindow);
-    Progress.Parent := StagedUpdateWindow;
-    Progress.SetBounds(ScaleX(20), ScaleY(64), ScaleX(380), ScaleY(14));
-    Progress.Style := npbstMarquee;
+      Progress := TNewProgressBar.Create(StagedUpdateWindow);
+      Progress.Parent := StagedUpdateWindow;
+      Progress.SetBounds(ScaleX(20), ScaleY(64), ScaleX(380), ScaleY(14));
+      Progress.Style := npbstMarquee;
+    end;
+    StagedUpdateStatus.Caption := CustomMessage(MessageName);
+    StagedUpdateWindow.Show();
+    StagedUpdateWindow.Update();
+    Log('Staged update status: ' + MessageName + ', window visible: ' + IntToStr(Ord(UpdateWindowVisible(StagedUpdateWindow.Handle))));
+  except
+    // 2026-12-11 真机（Setup Log 2026-12-11 #002.txt）：长时间暂存后
+    // CreateCustomForm/Show 抛 ERROR_NOT_ENOUGH_MEMORY (Code 8)。状态窗口只是反馈，
+    // 异常从 AfterInstall 回调冒泡被 /suppressmsgboxes 压成 OK ⇒ FinishStaging 中断，
+    // StagedUpdateAuthorized 永不置位 ⇒ 没有 inno_updater、没有 [Run] 启动。
+    StagedUpdateWindow := nil;
+    Log('Staged update status window unavailable: ' + GetExceptionMessage);
   end;
-  StagedUpdateStatus.Caption := CustomMessage(MessageName);
-  StagedUpdateWindow.Show();
-  StagedUpdateWindow.Update();
-  Log('Staged update status: ' + MessageName + ', window visible: ' + IntToStr(Ord(UpdateWindowVisible(StagedUpdateWindow.Handle))));
 end;
 
 function CaptureUpdateOwner(): Boolean;
@@ -246,6 +256,9 @@ begin
   if (StagedCommitMutex = 0) or not HasStagedRestartRequest() then exit;
   // Inspect commit only after the retained owner process was signalled.
   Result := HasStagedCommitReceipt() and not UpdateCancelled();
+  // 用户已明确点「重启」、应用也已退出：从此刻起安装器必须把应用带回来。
+  // 若后面 [Run] 的 Check 求值再出异常，DeinitializeSetup 据此兜底重开。
+  if Result then StagedRestartAuthorized := True;
 end;
 
 function WaitForUpdateArchiveUnlock(): Boolean;
@@ -332,8 +345,16 @@ begin
     UpdateOwnerHandle := 0;
   end;
   // Inno calls this after rolling back the staged files. The startup gate is now released.
-  if ReopenAfterStagedPreflightFailure and not UpdateCancelled() then begin
-    Log('Reopening the existing application after staged preflight failure.');
+  // ★ 2026-12-11：显式重启授权后，若 [Run] 的 ShouldRelaunchStagedUpdate 未能接管
+  //   （例如 Check 求值抛异常），这里必须兜底把应用带回来；成功路径由 Check 清掉标志，
+  //   不会重复启动。取消/否决/系统会话结束由 UpdateCancelled() 与
+  //   CancelStagedInstall() 排除（F8 的既有行为）。
+  if (ReopenAfterStagedPreflightFailure or StagedRestartAuthorized) and not UpdateCancelled() then begin
+    if ReopenAfterStagedPreflightFailure then
+      Log('Reopening the existing application after staged preflight failure.')
+    else
+      Log('Reopening the application after an unhandled staged relaunch failure.');
+    StagedRestartAuthorized := False;
     if not Exec(ExpandConstant('{app}\{#ExeBasename}.exe'), '--update-relaunch', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
       Log('Unable to reopen the existing application: ' + IntToStr(ResultCode));
   end;

@@ -107,6 +107,16 @@ function codebaseOverlayConfig() {
 }
 
 export function workspaceRootOf(config) {
+	// ★ 2026-12-11：页面按会话工作区传来的**显式根**优先于运行期全局上下文 ——
+	//   否则工作台打开的是 A 工作区、IDE 最近推的窗口上下文却是 B ⇒ 又会读到 B 的图 ✗。
+	//   只有这一份局部 config 带 `pageWorkspaceRoot`，工具 / watcher 的 config 不带 ⇒ 行为不变 ✓。
+	if (typeof config?.pageWorkspaceRoot === 'string' && config.pageWorkspaceRoot.trim()) {
+		return config.pageWorkspaceRoot.trim();
+	}
+	// ★ 显式选了工作区、但注册表没给出根 ⇒ 不猜、不回落到启动快照（那正是本 bug 的形态 ✗）。
+	if (config?.pageWorkspaceMissing === true) {
+		return null;
+	}
 	const runtime = workspaceContext();
 	if (runtime) {
 		return runtime.workspaceRoot ?? null;
@@ -241,6 +251,10 @@ async function statOf(path) {
  * config 的旧列表，检索会继续在**旧工作区**的根里翻 ✗（那种"图里多了几个不认识的根"最误导 ✓）。
  */
 export function relatedRootsOf(config) {
+	// 页面显式选了工作区 ⇒ 相关根必须是权威的空（不许用旧窗口的列表把别的工作区的图混进来 ✗）。
+	if (typeof config?.pageWorkspaceRoot === 'string' && config.pageWorkspaceRoot.trim()) {
+		return [];
+	}
 	const runtime = workspaceContext();
 	// ★ 2026-10-20：`runtime` 存在时**必须**用它（哪怕空数组 —— 见上面的注释：切到"没有关联根"
 	//   的工作区时回落到旧列表会让检索在旧根里翻 ✗）。只有 runtime 缺席（从未 push）时才走

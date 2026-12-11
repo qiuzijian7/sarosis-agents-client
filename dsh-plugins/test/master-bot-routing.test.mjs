@@ -72,6 +72,8 @@ test('managed Bot cannot escape through alternate tools or write outside its cur
   assert.ok(check('write', { file_path: 'unclaimed.txt' }));
   assert.ok(check('write', { file_path: 'out/summary.md' }, { writable: false }));
   assert.equal(check('write', { file_path: 'out/summary.md' }), undefined);
+  assert.equal(check('apply_patch', { input: '*** Begin Patch\n*** Add File: out/summary.md\n+ok\n*** End Patch' }), undefined);
+  assert.ok(check('apply_patch', { input: '*** Begin Patch\n*** Add File: ../outside.md\n+ok\n*** End Patch' }));
 });
 
 test('Bot dispatch is opt-in and never falls back on authorization or preparation failure', async t => {
@@ -135,6 +137,8 @@ test("automatic selection requires all declared skills and capabilities, not the
   ]);
   const receipt = await f.dispatch("L1210-3", { botRequirements: reviewRequirements });
   assert.equal(receipt.botId, "reviewer");
+  assert.doesNotMatch(f.store.getSession(receipt.to).title, /reviewer|Bot /, 'session title must not contain the Bot name');
+  assert.equal(f.core.botOf(receipt.to), 'reviewer', 'Bot identity remains in metadata');
   assert.equal(f.created[0].botId, "reviewer");
   assert.deepEqual(receipt.botSelection.skills, ["folio-ui"]);
   assert.deepEqual(receipt.botSelection.capabilities, ["analysis"]);
@@ -162,17 +166,22 @@ test("automatic selection prefers idle reuse, then avoids a loaded Bot; replay k
   assert.equal(f.created.length, 2);
 });
 
-test("automatic selection rejects unsupported tools, missing write scope and no-match without side effects", async t => {
+test("automatic selection rejects unsupported tools and no-match without side effects", async t => {
   const f = autoFixture(t, [{ botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: false }]);
   await assert.rejects(f.dispatch("L1210-7", { botRequirements: { ...reviewRequirements, tools: ["pwsh"] } }), /pwsh/);
   await assert.rejects(f.dispatch("L1210-7", { botRequirements: { ...reviewRequirements, tools: ["write"] } }), /认领/);
-  await assert.rejects(f.dispatch("L1210-7", { claims: ["out"], botRequirements: { ...reviewRequirements, tools: ["write"] } }), /没有.*Bot/);
   await assert.rejects(f.dispatch("L1210-7", { botRequirements: { skills: ["other"], tools: ["read"] } }), /没有.*Bot/);
   await assert.rejects(f.dispatch("L1210-7", { botRequirements: { tools: ["read"] } }), /skills|capabilities/);
   assert.equal(f.created.length, 0);
   assert.equal(f.store.getTask("L1210-7"), undefined);
 });
 
+test("claimed writes are allowed without a Bot-level workspaces-write grant", async t => {
+  const f = autoFixture(t, [{ botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: false }]);
+  const receipt = await f.dispatch("L1210-10", { claims: ["out"], botRequirements: { ...reviewRequirements, tools: ["write"] } });
+  assert.equal(receipt.botId, "reviewer");
+  assert.equal(f.created.length, 1);
+});
 test("automatic selection preserves explicit routing and rechecks an expiring admission", async t => {
   const bot = { botId: "reviewer", skills: ["folio-ui"], capabilities: ["analysis"], writable: true };
   const f = autoFixture(t, [bot], { async authorizeMasterBot() { throw new Error("grant revoked"); } });

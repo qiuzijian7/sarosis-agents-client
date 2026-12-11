@@ -325,10 +325,12 @@ test('Host vssarosAgents 按当前 .agent.md 授权总管 Bot，未装持久化�
 	const service = host.services.get('vssarosAgents');
 	assert.deepEqual(await service.listMasterBots({ cwd }), [{
 		botId: 'master-reviewer', name: '审查助手', agentPreset: 'vssaros-master-reviewer', writable: false,
-		skills: ['folio-ui'], capabilities: ['analysis'],
+		skills: ['folio-ui'], capabilities: ['analysis'], executorPreset: 'vssaros-master-exec',
 	}]);
 	assert.deepEqual(await service.authorizeMasterBot({ cwd, botId: 'master-reviewer' }), {
 		botId: 'master-reviewer', agentPreset: 'vssaros-master-reviewer', writable: false,
+		skills: ['folio-ui'], capabilities: ['analysis'], executorPreset: 'vssaros-master-exec',
+		persona: '审查助手人格。', display: { name: '审查助手', color: 'hsl(216 45% 42%)' },
 	});
 	await assert.rejects(service.createMasterBotSession({ cwd, botId: 'master-reviewer', sessionId: 'project.bot-123' }),
 		{ code: 'MASTER_BOT_HOST_UNAVAILABLE' });

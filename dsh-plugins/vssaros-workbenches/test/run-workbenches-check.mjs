@@ -2170,6 +2170,9 @@ await t('插件页：按宿主插件页目录展示「内置插件配置 + 实�
 	const markup = JSON.stringify(client.__officialPluginsPage({ tab: { id: 't1' }, visible: true }));
 	assert.match(markup, /data-vssaros-plugin-page/);
 	assert.match(markup, /安装、启用和配置插件/, '页头副标题按截图展示');
+	assert.match(markup, /data-vssaros-plugin-tabs":"1"/, '官方插件页必须渲染与宿主同款页签栏');
+	assert.match(markup, /data-vssaros-plugin-tab":"installed"/, '必须有「已安装」页签');
+	assert.match(markup, /data-vssaros-plugin-tab":"connectors"/, '必须有「连接器」页签');
 	assert.match(markup, /内置插件配置/);
 	assert.match(markup, /实验性插件/);
 	assert.match(markup, /data-vssaros-plugin-package/, '官方插件行必须渲染');
@@ -2282,6 +2285,8 @@ await t('插件页样式：容器查询 + 设计令牌 + 插件行/开关 + 第�
 	assert.match(source, /\.vssaros-plugin-page-switch\.is-on/, '真实启用态必须有可见样式');
 	assert.match(source, /\.vssaros-plugin-page-back \{/, '详情页返回入口样式必须存在');
 	assert.match(source, /\.vssaros-plugin-page-list-plain/, '详情页列表样式必须存在');
+	assert.match(source, /\.vssaros-plugin-page-tabs \{/, '页签栏样式必须存在');
+	assert.match(source, /\.vssaros-plugin-page-tab\.is-active/, '选中页签必须有可见样式');
 	assert.match(source, /class PluginPageSectionBoundary extends React\.Component/, '每块第三方 UI 必须独立错误边界');
 	assert.match(source, /vssaros-plugin-page-sections-ready/, '必须派发就绪事件，覆盖第三方 chunk 先于宿主加载的时序');
 	assert.match(source, /vssaros-plugin-page \{[^}]*--dsw-alias-label-primary/, '不得使用裸色值');

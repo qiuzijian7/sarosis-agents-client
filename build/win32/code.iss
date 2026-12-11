@@ -1521,6 +1521,7 @@ begin
   if StagedCancelRequested then exit;
   StagedCancelRequested := True;
   StagedUpdateAuthorized := False;
+  StagedRestartAuthorized := False;
   Log('Cancelling incomplete staged installation.');
   // Inno swallows Abort inside [Files] and progress callbacks. Request its
   // native cancellation, which rolls back at the next engine event pump.
@@ -1752,6 +1753,9 @@ end;
 function ShouldRelaunchStagedUpdate(): Boolean;
 begin
   Result := IsStagedUpdate() and ShouldRunAfterUpdate();
+  // [Run] 已接管：清掉 DeinitializeSetup 的兜底标志，避免二次启动。
+  // 若本 Check 求值本身抛异常，标志保留 ⇒ 收尾时仍会把应用带回来。
+  if Result then StagedRestartAuthorized := False;
 end;
 
 #ifdef ProxyMutex

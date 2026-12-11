@@ -282,6 +282,42 @@ test('添加工作区：取消、创建失败、导航失败后只重试打开',
 	assert.deepEqual(opens.at(-1), ['adopted', undefined, {}]);
 });
 
+test('官方会话行 chunk 装载失败：本地兜底行可打开会话、显示原因并可重试', async () => {
+	// 真机：install() 失败 ⇒ ready 事件永不派 ⇒ 旧代码永久停在「正在加载官方会话行…」。
+	// 在独立挂载点复现「失败在页面启动之前就发生」：首帧就该是本地兜底行。
+	const reason = "Cannot find module '@deepseek-ai/dsh-client-ui-primitives/client'";
+	const retries = [];
+	const previous = { error: state.sessionRowError, retry: state.sessionRowRetry, row: state.officialSessionRow };
+	state.sessionRowError = reason;
+	state.sessionRowRetry = async () => { retries.push(1); };
+	delete state.officialSessionRow;
+	const host = document.body.appendChild(document.createElement('div'));
+	const fallbackRoot = createRoot(host);
+	try {
+		await React.act(async () => { fallbackRoot.render(React.createElement(Browser, props)); });
+		const fallback = host.querySelectorAll('[data-vssaros-session-row-fallback="error"]');
+		assert.ok(fallback.length > 0, '失败事件后必须出现本地兜底行，不许留在加载占位');
+		assert.equal(fallback[0].getAttribute('aria-label'), '官方会话行装载失败 · 已启用本地会话行', '兜底行必须说明这是失败态');
+		assert.ok(fallback[0].textContent.includes('会话 0'), '兜底行必须显示会话标题，列表仍可用');
+		assert.equal(fallback[0].getAttribute('data-session-item'), 'session-0', '兜底行必须保留会话项标记');
+		assert.equal(fallback[0].getAttribute('data-vssaros-key-row'), 'sessions', '兜底行必须保留键盘导航挂钩');
+		assert.ok(fallback[0].querySelector('[title]')?.getAttribute('title').includes(reason), '失败原因必须就地可见');
+		const retry = host.querySelector('[data-vssaros-session-row-retry]');
+		assert.ok(retry, '失败行必须给出「重试」入口');
+		await React.act(async () => { retry.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })); });
+		assert.equal(retries.length, 1, '点重试必须真的调用 sessionRowRetry');
+		assert.equal(opened.length, 0, '点重试不能顺带打开会话');
+		const before = opened.length;
+		await React.act(async () => { fallback[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })); });
+		assert.equal(opened.length, before + 1, '兜底行本身仍必须能打开会话');
+	} finally {
+		await React.act(async () => { fallbackRoot.unmount(); });
+		host.remove();
+		if (previous.error === undefined) { delete state.sessionRowError; } else { state.sessionRowError = previous.error; }
+		if (previous.retry === undefined) { delete state.sessionRowRetry; } else { state.sessionRowRetry = previous.retry; }
+		if (previous.row === undefined) { delete state.officialSessionRow; } else { state.officialSessionRow = previous.row; }
+	}
+});
 test('侧栏槽注入 contextMenuOpener，且缺它时页签与会话行也不崩（2026-12-07 页签丢失回归）', async () => {
 	// 真机：0.2.3-alpha.4 的官方 SessionNodeItem 必传 useContextMenuOpener；我们没注入 ⇒ 行一渲染就抛
 	// `TypeError: useContextMenuOpener is not a function` ⇒ 整个 Browser 卸载 ⇒ 槽回落官方 ⇒ 「会话 / Bots」页签消失。

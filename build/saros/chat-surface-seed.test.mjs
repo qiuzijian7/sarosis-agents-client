@@ -110,6 +110,20 @@ test('chat-surface seed rejects nonportable references, duplicate archives, stal
 	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /SHA-256/i);
 });
 
+test('chat-surface seed rejects a lockfile integrity that no longer matches the archive', async t => {
+	const f = fixture(t);
+	const archive = await makeArchive(f);
+	const spec = f.reference(archive);
+	const integrity = 'sha512-' + createHash('sha512').update(fs.readFileSync(archive)).digest('base64');
+	for (const lock of seed.SEED_PATH_FILES.slice(1)) {
+		write(path.join(f.profile, lock), "  '" + name + '@' + spec + "':\n    resolution: {integrity: " + integrity + ', tarball: ' + spec + '}\n');
+	}
+	await seed.validateChatSurfaceSeed(f.profile, f.source);
+	const stale = 'sha512-' + createHash('sha512').update('stale archive').digest('base64');
+	write(path.join(f.profile, 'pnpm-lock.yaml'), "  '" + name + '@' + spec + "':\n    resolution: {integrity: " + stale + ', tarball: ' + spec + '}\n');
+	await assert.rejects(seed.validateChatSurfaceSeed(f.profile, f.source), /integrity.*does not match the seed archive/i);
+});
+
 test('only chat-surface lockfile aliases that resolve to its archive are normalized', async t => {
 	const f = fixture(t);
 	const archive = await makeArchive(f);
@@ -232,7 +246,7 @@ function runReleaseGuard(f, args) {
 	addCreativeSeedFixture(f);
 	const scripts = path.join(f.root, 'build/saros');
 	fs.mkdirSync(scripts, { recursive: true });
-	for (const script of ['check-dsh-release.mjs', 'prune-list.mjs', 'seed-package.mjs', 'strip-before-pack.mjs']) {
+	for (const script of ['check-dsh-release.mjs', 'official-experimental-bundles.mjs', 'prune-list.mjs', 'seed-package.mjs', 'strip-before-pack.mjs']) {
 		fs.copyFileSync(new URL(script, import.meta.url), path.join(scripts, script));
 	}
 	const require = createRequire(import.meta.url);

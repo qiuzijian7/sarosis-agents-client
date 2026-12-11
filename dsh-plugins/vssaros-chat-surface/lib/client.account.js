@@ -258,18 +258,26 @@ window.__ModuleLoader__.load({
 		 * ⚠ 旧宿主（桥 < 16/18）没有对应方法时必须**明说**，不许"点了没反应"✗
 		 *   （本仓高频缺陷形态；`数据-*` 锚点也让守卫/e2e 能定位）。
 		 */
+		/** 「意见反馈」问卷的同一份地址：桥调用失败时兜底，不让用户面对一个死按钮。 */
+		const FEEDBACK_FORM_URL = "https://sarosgame.feishu.cn/share/base/form/shrcnLSwbX5eJtTW9DxVmVMxiag";
+		function feedbackFallback(e) {
+			try { window.open(FEEDBACK_FORM_URL, "_blank", "noopener"); } catch { /* 浏览器拦截也不影响提示 */ }
+			notify("warn", "没能打开内置反馈窗口，已改用系统浏览器打开反馈问卷；如果没看到新页面，请手动访问：" + FEEDBACK_FORM_URL);
+			if (e) { try { console.warn("[vssaros-chat-surface] openFeedback 失败 ⇒ 已走问卷兜底", e); } catch { /* 忽略 */ } }
+		}
 		function runMenuAction(action) {
 			if (action === "dshSettings") { openDshSettings(); return; }
 			if ((action === "signInIde" || action === "signOutIde") && tofHttpAction(action)) { return; }
 			const api = bridgeApi();
 			const missing = {
 				openSettings: "当前宿主不支持「打开设置」（需要页面桥 18）",
-				openFeedback: "当前宿主不支持「意见反馈」（需要页面桥 18）",
+				openFeedback: "当前宿主不支持内置反馈窗口（需要页面桥 18）⇒ 已改用系统浏览器打开反馈问卷",
 				signInIde: "当前宿主不支持从窗口登录（需要页面桥 17）",
 				signOutIde: "当前宿主不支持从窗口登出（需要页面桥 17）",
 			};
 			if (typeof api[action] !== "function") {
 				notify("warn", missing[action] || ("当前宿主不支持 " + action));
+				if (action === "openFeedback") { feedbackFallback(); }
 				return;
 			}
 			// 账号动作：先亮"进行中"，失败/宿主回绝就撤掉（不然文案会一直卡在"登录中" ✗）
@@ -278,10 +286,15 @@ window.__ModuleLoader__.load({
 			try {
 				const p = api[action]();
 				if (p && typeof p.catch === "function") {
-					p.catch(() => { if (isAuth) { setPendingAction(""); } });
+					p.catch((e) => {
+						if (isAuth) { setPendingAction(""); }
+						if (action === "openFeedback") { feedbackFallback(e); return; }
+						notify("warn", "操作失败：" + String((e && e.message) || e));
+					});
 				}
 			} catch (e) {
 				if (isAuth) { setPendingAction(""); }
+				if (action === "openFeedback") { feedbackFallback(e); return; }
 				notify("warn", "操作失败：" + String((e && e.message) || e));
 			}
 		}

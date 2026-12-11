@@ -140,7 +140,7 @@ function leaks(value) {
 		const str = Object.fromEntries([...body.matchAll(/(\w+):\s*'([^']*)'/g)].map(m => [m[1], m[2]]));
 		const arr = Object.fromEntries([...body.matchAll(/(\w+):\s*\[([^\]]*)\]/g)].map(m => [m[1], [...m[2].matchAll(/'([^']*)'/g)].map(x => x[1])]));
 		const num = Object.fromEntries([...body.matchAll(/(timeoutMs|lightPoints):\s*([\d_.]+)/g)].map(m => [m[1], Number(m[2].replace(/_/g, ''))]));
-		for (const k of ['kind', 'service', 'api', 'apiEdits', 'model']) {
+		for (const k of ['kind', 'service', 'api', 'apiEdits', 'model', 'text2genModel']) {
 			if ((str[k] ?? undefined) !== (def[k] ?? undefined)) { fail(`① ${id}.${k}：扩展='${str[k]}' dsh='${def[k]}'`); }
 		}
 		for (const k of ['resultKeys', 'posterKeys']) {
@@ -542,6 +542,21 @@ function imagegenCtx({ lightai, withBridge = true } = {}) {
 	const imgEntry = content.find(c => c?.type === 'image_url');
 	if (!up || imgEntry?.image_url?.url !== 'https://cos.example/ref-uploaded.png' || imgEntry?.role !== 'first_frame') { fail(`⑫ 图生视频：参考图没上传 / 没进 content：${JSON.stringify(content)}`); }
 	if (!failed('⑫')) { ok('⑫ media 插件：video_generate / text_to_speech 直连 LightAI（不过 IDE）⇒ task_params 与回执都对；图生视频先上传参考图'); }
+	// ⑫-b 聊天内 3D 预览：generate_3d 只经 dsh 侧 LightAI、投影只留媒体库 ID。
+	const model3d = tools.find(t => t.name === 'generate_3d');
+	if (!model3d) { fail('⑫-b media 插件缺 generate_3d 工具 ✗'); }
+	else {
+		const meta = model3d.output.presentationMeta({}, {
+			ok: true, models: [{ url: 'https://cos.example/m.glb', previewUrl: 'https://cos.example/p.jpg' }],
+			media: [{ id: '79b101bb-d236-49ab-b01a-28649e599051', posterId: '27c84b90-9911-42b3-a5c0-90ed2a39a12b' }],
+		});
+		if (meta?.model3dPreview?.version !== 1 || meta.model3dPreview.total !== 1
+			|| JSON.stringify(meta.model3dPreview.assetIds) !== '["79b101bb-d236-49ab-b01a-28649e599051"]'
+			|| /https?:|archivePath|previewUrl/.test(JSON.stringify(meta))) {
+			fail('⑫-b 3D 预览投影不符合只留持久 ID：' + JSON.stringify(meta));
+		}
+		if (!failed('⑫-b')) { ok('⑫-b 聊天内 3D 预览：generate_3d 投影只留媒体库 ID、不泄外链'); }
+	}
 }
 
 // ── ⑬ media 插件的**路由**（工具层）：直连 / 退回 IDE / 引导登录 / 只给 model_id ─────────────────────

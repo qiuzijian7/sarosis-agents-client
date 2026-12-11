@@ -1803,7 +1803,7 @@ function parseBotRequirements(value) {
 	return { ...requirements, write: requirements.tools.some(name => managedBotToolKind(name) === "write") };
 }
 function matchesBotRequirements(bot, requirements) {
-	return (!requirements.write || bot.writable === true) && ["skills", "capabilities"].every(key =>
+	return ["skills", "capabilities"].every(key =>
 		requirements[key].every(id => Array.isArray(bot[key]) && bot[key].includes(id)));
 }
 const TASK_ID = /^(T\d{3,}|L\d{4}-\d+)$/;
@@ -2014,7 +2014,7 @@ var Core = class {
 					...this.opts.projectRoot ? { botRequirements: schema({
 						skills: { type: "array", items: { type: "string" }, description: "需全部匹配的已声明技能 ID" },
 						capabilities: { type: "array", items: { type: "string" }, description: "需全部匹配的已声明能力 ID；至少声明技能或能力之一" },
-						tools: { type: "array", items: { type: "string" }, description: "全部所需工具；受管 Bot 限 read、read_image、write、edit、master_report；写入还需声明 claims" }
+						tools: { type: "array", items: { type: "string" }, description: "全部所需工具；受管 Bot 限 read、read_image、write、edit、apply_patch、master_report；写入还需声明 claims" }
 					}, ["tools"]) } : {},
 					queue_if_busy: { type: "boolean", description: "仅显式指定忙碌的 Bot 成员并确实要排队时设为 true" },
 					gate: S("重任务当前闸门，如 G1"),
@@ -2438,7 +2438,7 @@ var Core = class {
 	async createBotMember({ id, botId, cwd, caller, at, agentPreset, requirements }) {
 		const created = await this.port.createMasterBotSession({ sessionId: id, botId, cwd });
 		if (created?.sessionId !== id || created.botId !== botId || created.agentPreset !== agentPreset) throw new ToolInputError("Bot 会话身份或预设不匹配，未派活");
-		const title = `Bot ${botId} · ${id.slice(-8)}`;
+		const title = `总管执行会话 · ${id.slice(-8)}`;
 		this.store.tx(() => {
 			this.store.upsertSession({ id, role: "exec", title, cwd, handbook: null, created_at: at });
 			this.store.setMeta(`member-bot:${id}`, botId);
@@ -2530,7 +2530,6 @@ var Core = class {
 		}
 		const prevClaim = root ? this.claimOf(task) : void 0;
 		if (requirements?.write && !(claims ?? prevClaim?.paths)?.length) throw new ToolInputError("自动选 Bot 的写入任务必须声明认领路径");
-		if (requirements?.write && this.opts.memberPreset && !["workspace-write", "danger-full-access"].includes(this.opts.memberPreset)) throw new ToolInputError("项目执行权限不允许 Bot 写入；未派活");
 		const botId = requestedBot ?? recordedBot ?? (requirements ? await this.chooseBot(requirements, root) : undefined);
 		if (!to && !botId) throw new ToolInputError("缺少参数 to（或指定已配置的 botId）");
 		if (a.queue_if_busy === true && !requested) throw new ToolInputError("queue_if_busy=true 时必须明确指定 to");

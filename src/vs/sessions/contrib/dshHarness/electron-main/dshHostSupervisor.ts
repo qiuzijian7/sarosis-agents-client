@@ -1542,6 +1542,10 @@ export class DshHostSupervisor extends Disposable {
 				//   `optional-session-search` group，必须从当前 runtime 显式装进 profile，否则
 				//   「仅保留官方」会变成「没有任何 session_search」✗。
 				[DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, resolveSiblingPackage(dsh.bin, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE), 'official session search'],
+				// 2026-12-11: official plugins.tab contributor. PluginManagerPage only renders
+				// its tab bar (including the fixed Installed tab) when tabs.length > 0.
+				// Upstream keeps this bundle in MORE_BUNDLES, so ship it from the current runtime.
+				['@deepseek-ai/dsh-client-ui-connectors', resolveSiblingPackage(dsh.bin, '@deepseek-ai/dsh-client-ui-connectors'), 'plugins tab contributor'],
 				// ★★ 2026-11-02（真机事故：会话里"没有 office-docx 这些技能"）：
 				//   Office 的 7 个技能由**官方 `@deepseek-ai/dsh-skill-office`** 提供，我们的覆盖层只是
 				//   `- insert:` 一行引用它的**包名**。但 cordis 是从 **profile 的 node_modules** 解析包名的 ——

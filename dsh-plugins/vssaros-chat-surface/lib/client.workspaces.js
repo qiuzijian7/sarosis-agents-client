@@ -3332,13 +3332,23 @@ window.__ModuleLoader__.load({
 			function Browser(props) {
 				const wide = !props || props.wide !== false;
 				const [OfficialSessionRow, setOfficialSessionRow] = react.useState(() => state.officialSessionRow || null);
+				const [sessionRowError, setSessionRowError] = react.useState(() => state.sessionRowError || null);
 				const officialStatuses = props && typeof props.useSessionStatus === "function" ? props.useSessionStatus((value) => value) : new Map();
 				const officialMenuOpen = props && typeof props.useContextMenuTarget === "function" ? props.useContextMenuTarget((target) => target !== null && target !== undefined) : false;
 				react.useEffect(() => {
-					const update = () => setOfficialSessionRow(() => state.officialSessionRow || null);
+					const update = () => {
+						setOfficialSessionRow(() => state.officialSessionRow || null);
+						if (state.officialSessionRow) { setSessionRowError(null); }
+					};
+					const failed = () => setSessionRowError(() => state.sessionRowError || "官方会话行装载失败");
 					window.addEventListener("vssaros-official-session-row-ready", update);
+					window.addEventListener("vssaros-official-session-row-error", failed);
 					update();
-					return () => window.removeEventListener("vssaros-official-session-row-ready", update);
+					if (state.sessionRowError) { failed(); }
+					return () => {
+						window.removeEventListener("vssaros-official-session-row-ready", update);
+						window.removeEventListener("vssaros-official-session-row-error", failed);
+					};
 				}, []);
 				// ★ 2026-11-02（诊断）：desktop 窗口里观察到「槽里只有官方 WorkspaceBrowser」——
 				//   靠这几个计数/日志就能分清是"没渲染进槽"（tick 恒 0）还是"渲染成 rail 分支"（wide=false）。
@@ -4597,7 +4607,31 @@ window.__ModuleLoader__.load({
 							}));
 					}
 					if (!OfficialSessionRow) {
-						return react.createElement("div", { key: s.id, role: "status" }, "正在加载官方会话行…");
+						// ★ 2026-12-11（装机版报障：左栏永远停在「正在加载官方会话行…」）：
+						//   install() 才派 ready 事件；chunk 装载失败时它永远不会派 ⇒ 旧占位无超时、无重试、无原因。
+						//   失败态改成本地兜底行：会话仍可点击打开、保留键盘挂钩，错误原因与「重试」就地可见；
+						//   尚未失败（正常的装载竞态）仍显示加载文案，由 ready 事件切换成官方行。
+						const retry = typeof state.sessionRowRetry === "function" ? state.sessionRowRetry : null;
+						const failed = !!sessionRowError;
+						const label = failed ? "官方会话行装载失败 · 已启用本地会话行" : "正在加载官方会话行…";
+						return react.createElement("div", Object.assign({
+							key: s.id, className: "vssaros-ws-row vssaros-ws-fallback-row",
+							"data-vssaros-session-row-fallback": failed ? "error" : "loading",
+							"data-session-item": s.id, role: failed ? "button" : "status",
+							"aria-label": failed ? label : undefined,
+							style: Object.assign({}, S.row, { height: 32, paddingLeft: 16, opacity: failed ? 0.92 : 0.7 }),
+							onClick: onOpen,
+						}, keyRowProps("sessions", s.id, onOpen, () => {
+							if (s.id === currentId) { say("这是当前打开的会话，先切到别的会话再删除", "error"); return; }
+							setConfirmDel({ sid: s.id, title: s.title || s.id });
+						})),
+							react.createElement("span", { style: S.lbl, title: failed ? "官方会话行装载失败：" + String(sessionRowError) : label }, s.title || s.id),
+							failed ? react.createElement("span", { style: S.meta, title: String(sessionRowError) }, String(sessionRowError).slice(0, 40)) : null,
+							failed && retry ? react.createElement("button", {
+								type: "button", "data-vssaros-session-row-retry": s.id, style: S.iconBtn,
+								title: "重试装载官方会话行（失败原因：" + String(sessionRowError) + "）",
+								onClick: (e) => { e.preventDefault(); e.stopPropagation(); void retry(); },
+							}, "重试") : null);
 					}
 					const decorations = [];
 					if (s.archived) {

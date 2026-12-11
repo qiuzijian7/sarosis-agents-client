@@ -30,6 +30,7 @@ import {
 } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
 import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
+import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './official-experimental-bundles.mjs';
 
 /** 与 prepack 的 discoverRepoPluginDirs 同口径，foundation 排第一（marker 的键序必须稳定）。 */
 function discoverRepoPluginDirs(baseDir) {
@@ -59,6 +60,7 @@ function officialPluginSources(runtimeDir) {
 		'dsh-experimental-session-search',
 		'dsh-experimental-voice-input-bundle',
 		'dsh-experimental-forge-bundle',
+		'dsh-timeline',
 		'dsh-experimental-forge',
 		'dsh-experimental-forge-github',
 		'dsh-experimental-forge-session',
@@ -66,9 +68,14 @@ function officialPluginSources(runtimeDir) {
 		'dsh-experimental-worktree',
 		'dsh-skill-office',
 		'dsh-tool-workspace-dependencies',
+		'dsh-client-ui-connectors',
 	].map(name => join(runtimeDir, 'node_modules', '@deepseek-ai', name))
 		.filter(dir => existsSync(join(dir, 'package.json')));
 }
+
+/** 增量种子沿用同一个官方实验 bundle 默认口径（构建期断言，避免与全量清单漂移）。 */
+assertOfficialExperimentalNames(['dsh-experimental-session-search', 'dsh-experimental-voice-input-bundle', 'dsh-experimental-forge-bundle', 'dsh-timeline']);
+assertOfficialExperimentalBundles(['@deepseek-ai/dsh-experimental-session-search', '@deepseek-ai/dsh-experimental-voice-input-bundle', '@deepseek-ai/dsh-experimental-forge-bundle', '@deepseek-ai/dsh-timeline']);
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 const dependencyShape = pkg => ['dependencies', 'peerDependencies', 'optionalDependencies', 'bundleDependencies']

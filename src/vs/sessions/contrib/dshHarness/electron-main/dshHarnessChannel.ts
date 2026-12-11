@@ -126,6 +126,13 @@ export interface IDshHarnessChannelOptions {
 	readonly desktopUpdates?: Pick<DshDesktopUpdateController, 'snapshot' | 'onDidChange' | 'checkForUpdates' | 'confirmUpdate' | 'restartUpdate' | 'retry' | 'skip'>;
 	/** Native update service feed; preserves the installed user/system/archive target. */
 	readonly getAppUpdateFeedUrl?: () => string | undefined;
+	/**
+	 * 「意见反馈」（2026-12-11）：desktop-only 壳不加载 workbench ⇒ 页面桥命令
+	 * `openFeedback` 到不了渲染侧的 `DshPageCommandContribution`（fire 了事件没人订阅，
+	 * 但 IPC 仍回 true ⇒ 用户看到「点了没反应」）。由 `app.ts` 注入主进程的反馈窗口能力，
+	 * 这里直接处理，绝不依赖 IDE 主窗口。
+	 */
+	readonly openFeedback?: () => Promise<void>;
 }
 
 // ★ 2026-11-09：`readBridgeInfo()`（读伴生插件 peer 范围做「运行时升级预检」）随版本发现下线。
@@ -215,6 +222,8 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 	private readonly _requestQuit: ((willRestart: boolean) => Promise<boolean>) | undefined;
 	/** desktop-only caption 菜单的「检查更新」（见 `IDshHarnessChannelOptions.checkForUpdates`）。 */
 	private readonly _checkForUpdates: (() => Promise<void>) | undefined;
+	/** 「意见反馈」：desktop-only 下由主进程直接开反馈窗口，不依赖 workbench 贡献点。 */
+	private readonly _openFeedback: IDshHarnessChannelOptions['openFeedback'];
 	private readonly _desktopUpdates: IDshHarnessChannelOptions['desktopUpdates'];
 	private _appUpdatePreparation: IAppUpdatePreparation | undefined;
 	private readonly _getAppUpdateFeedUrl: (() => string | undefined) | undefined;
@@ -255,6 +264,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		this._checkForUpdates = options.checkForUpdates;
 		this._desktopUpdates = options.desktopUpdates;
 		this._getAppUpdateFeedUrl = options.getAppUpdateFeedUrl;
+		this._openFeedback = options.openFeedback;
 		// 真退出时放行 IDE 主窗口的 close（否则"只隐藏"会把退出流程卡死 ✗）。
 		// `before-quit` 在关闭窗口之前触发 ⇒ 这里置位就够；用 `on`（不是 `once`）因为 quit 可能被取消后重来。
 		this._isQuitRequested = options.isQuitRequested ?? (() => this._nativeQuitRequested);
@@ -462,6 +472,14 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			// ★ desktop-only（B 方案）没有 workbench ⇒ 页面桥命令到不了渲染侧贡献。
 			//   「新增一个聊天窗口」由壳页通过 SplitDesktopChat 通道自己加一栏（它才知道 #root 矩形）；
 			//   这里只留痕，不改变命令去向。
+			// ★★ 2026-12-11（用户报「dev 中点击反馈按钮仍然没有反应」）：`openFeedback` 原先只在
+			//   渲染层 `DshPageCommandContribution` 里处理；desktop-only 没有 workbench ⇒ 事件无人订阅，
+			//   IPC 仍回 true、页面拿不到任何失败提示 ⇒ 死按钮。这里在主进程直接开窗（不拉起 IDE 主窗口）。
+			if (command.method === 'openFeedback') {
+				if (!this._openFeedback) { throw new Error('反馈窗口服务不可用'); }
+				await this._openFeedback();
+				return { handled: true };
+			}
 			if (command.method === 'openSessionWorkspace') {
 				await this._openSessionWorkspace(command.path, command.kind);
 				return { handled: true };

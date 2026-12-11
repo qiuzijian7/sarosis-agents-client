@@ -469,6 +469,45 @@ test('release guard checks engine duplicates in seed only, not runtime pnpm layo
 	assert.match(source, /scanHeavy\(nm, `种子 profile \$\{p.name\}`, true\)/);
 });
 
+test('plugin manager settings tab is shipped with the runtime and guarded at release', () => {
+	const prepack = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
+	const guard = fs.readFileSync(path.join(ROOT, 'build/saros/check-dsh-release.mjs'), 'utf8');
+	const incremental = fs.readFileSync(path.join(ROOT, 'build/saros/incremental-profile-seed.mjs'), 'utf8');
+	// ① 随包清单：官方客户端 UI 包（settings.section 的注册者）必须显式列出。
+	assert.match(prepack, /REQUIRED_RUNTIME_CLIENT_PACKAGES[\s\S]*?dsh-client-ui-plugin-manager/);
+	assert.match(guard, /REQUIRED_RUNTIME_CLIENT_PACKAGES[\s\S]*?dsh-client-ui-plugin-manager/);
+	// ①b 页签贡献者必须在全量/增量/守卫三处同源：缺一处，官方插件页就不画「已安装」。
+	for (const source of [prepack, incremental, guard]) {
+		assert.match(source, /dsh-client-ui-connectors/);
+	}
+	assert.match(guard, /checkPluginTabBundle\(/);
+	assert.match(guard, /plugins\.tab 贡献者/);
+	// ② 自愈接线：已有安装与全新安装两条路径都要调用（删一条就会在半旧产物上复发）。
+	assert.equal((prepack.match(/repairRuntimeClientPackages\(target\)/g) ?? []).length, 2);
+	// ③ 守卫按 web-app 的依赖声明判据，且本地 runtime 与产物 runtime 都检查。
+	assert.match(guard, /webApp\.dependencies\[name\]/);
+	assert.equal((guard.match(/checkRuntimeClientPackages\(/g) ?? []).length >= 3, true);
+	// ④ 真正按包名拼目录、读 package.json 的 main 并核对入口，不是只查字符串出现。
+	assert.match(guard, /path\.join\(nodeModules, \.\.\.name\.split\('\/'\)\)/);
+	assert.match(guard, /readJson\(path\.join\(dir, 'package\.json'\)\)/);
+	assert.match(guard, /path\.join\(dir, main\.replace/);
+});
+
+test('official experimental bundle defaults use one shared manifest', () => {
+	const official = fs.readFileSync(path.join(ROOT, 'build/saros/official-experimental-bundles.mjs'), 'utf8');
+	const prepack = fs.readFileSync(path.join(ROOT, 'build/prepack-dsh-runtime.mjs'), 'utf8');
+	const incremental = fs.readFileSync(path.join(ROOT, 'build/saros/incremental-profile-seed.mjs'), 'utf8');
+	const guard = fs.readFileSync(path.join(ROOT, 'build/saros/check-dsh-release.mjs'), 'utf8');
+	const seedGuard = fs.readFileSync(path.join(ROOT, 'src/vs/sessions/contrib/dshHarness/test/common/dshSeedStartupCoverage.test.ts'), 'utf8');
+	assert.match(official, /OFFICIAL_EXPERIMENTAL_BUNDLES[\s\S]*?dsh-experimental-forge-bundle[\s\S]*?dsh-experimental-session-search[\s\S]*?dsh-experimental-voice-input-bundle[\s\S]*?dsh-timeline/);
+	for (const source of [prepack, incremental, guard]) {
+		assert.match(source, /official-experimental-bundles\.mjs/);
+		assert.match(source, /assertOfficialExperimentalBundles\(/);
+	}
+	assert.match(seedGuard, /官方实验 bundle 默认装配在四处同源/);
+	assert.match(guard, /checkOfficialExperimentalBundles\(/);
+});
+
 test('standard staging removes exactly the large model and validates the descriptor', t => {
 	const f = fixture(t);
 	const model = f.write('staging/resources/saros/models/ggml-base.bin', 'old-model');
@@ -1008,7 +1047,8 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 				patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
 				patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {},
 				patchDshChatFileLinks() { chatFileLinkPatchCalls++; },
-				patchDshModelEffort() { modelEffortPatchCalls++; }, prune() {}, dirSize: () => 0,
+				patchDshModelEffort() { modelEffortPatchCalls++; }, patchDshPluginTabs() {}, prune() {}, dirSize: () => 0,
+				assertOfficialExperimentalNames() {}, assertOfficialExperimentalBundles() {},
 				probeSeed(discoverPlugins) {
 					assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
 					assert.equal(chatFileLinkPatchCalls, 1, `apply chat file link patch before seed work (reused=${reused})`);

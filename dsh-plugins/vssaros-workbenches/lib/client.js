@@ -23,7 +23,7 @@
 // 构建标记：在页面 console 里输入 __vssarosWorkbenchBuild 即可知道窗口加载的是哪个版本
 // ⚠ bump package.json 版本时必须同步本行 —— check-assistant-collapse.mjs 会判红（2026-11-10 收口）。
 // 0.3.78（2026-12-07）：官方右栏 guide 进入开始页，Timeline 等会话级页签可被自动发现。
-globalThis.__vssarosWorkbenchBuild = '0.3.78';
+globalThis.__vssarosWorkbenchBuild = '0.3.79';
 window.__ModuleLoader__.load({
 	id: '@vssaros/dsh-workbenches',
 	factory: (require) => {
@@ -2253,6 +2253,8 @@ window.__ModuleLoader__.load({
 			const [, forceRevision] = React.useState(0);
 			const [notice, setNotice] = React.useState('');
 			const [view, setView] = React.useState('main');
+			/** 与官方插件页同款页签：已安装（本页展示目录）/ 连接器（当前 profile 已登记包）。 */
+			const [tab, setTab] = React.useState('installed');
 			const [pluginState, setPluginState] = React.useState(null);
 			const [stateError, setStateError] = React.useState('');
 			const [busy, setBusy] = React.useState('');
@@ -2355,6 +2357,14 @@ window.__ModuleLoader__.load({
 				setNotice('商城工作台未就绪，请稍后重试。');
 			};
 			const rowView = rowOf;
+			/** 「连接器」页签的内容真源：loadPluginState 读回的 Host listBundles() 名单。 */
+			const installedNames = pluginState instanceof Map
+				? [...pluginState.entries()].filter(([, state]) => state && state.installed !== false).map(([name]) => name)
+				: [];
+			const tabs = [
+				{ id: 'installed', label: '已安装' },
+				{ id: 'connectors', label: '连接器' },
+			];
 			return h('div', {
 				className: 'vssaros-plugin-page', 'data-vssaros-plugin-page': 'official',
 				'data-vssaros-surface': 'workbench', 'aria-label': '官方插件',
@@ -2375,7 +2385,32 @@ window.__ModuleLoader__.load({
 							onClick: () => {
 								if (!openHostPluginList(ctx)) { openPluginMarket(); } else { setNotice(''); }
 							},
-						}, '添加插件', guideIcon('chevron')))),
+						}, '添加插件', guideIcon('chevron'))),
+					h('div', {
+						className: 'vssaros-plugin-page-tabs', role: 'tablist',
+						'data-vssaros-plugin-tabs': '1', 'aria-label': '插件页签',
+					}, tabs.map(entry => h('button', {
+						key: entry.id, type: 'button', role: 'tab',
+						className: 'vssaros-plugin-page-tab' + (tab === entry.id ? ' is-active' : ''),
+						'data-vssaros-plugin-tab': entry.id,
+						'aria-selected': tab === entry.id ? 'true' : 'false',
+						onClick: () => { setNotice(''); setTab(entry.id); },
+					}, entry.label)))),
+				tab === 'connectors'
+					? h('section', { className: 'vssaros-plugin-page-section', 'aria-label': '连接器' },
+						h('div', { className: 'vssaros-plugin-page-section-head' },
+							h('h2', null, '连接器'),
+							h('span', { className: 'vssaros-home-small' }, installedNames.length + ' 个已安装')),
+						installedNames.length
+							? h('div', { className: 'vssaros-plugin-page-list' }, installedNames.map(name =>
+								h('div', { key: name, className: 'vssaros-plugin-page-row', 'data-vssaros-plugin-package': name },
+									h('div', { className: 'vssaros-plugin-page-row-body' },
+										h('div', { className: 'vssaros-plugin-page-row-title' }, h('strong', null, name)),
+										h('p', null, '当前 profile 已登记')))))
+							: h('div', { className: 'vssaros-home-empty' }, pluginState === null
+								? '正在读取宿主插件状态…' : '暂无已安装的连接器'),
+						stateError ? h('div', { className: 'vssaros-home-notice', role: 'status' }, stateError) : null)
+					: h(React.Fragment, null,
 				h('section', { className: 'vssaros-plugin-page-section', 'aria-label': '内置插件配置' },
 					h('div', { className: 'vssaros-plugin-page-section-head' },
 						h('h2', null, '内置插件配置')),
@@ -2412,7 +2447,7 @@ window.__ModuleLoader__.load({
 							'暂无第三方插件插入界面',
 							h('br'),
 							h('span', { className: 'vssaros-home-small' },
-								'插件注册界面区块后，会按注册顺序显示在这里。'))));
+								'插件注册界面区块后，会按注册顺序显示在这里。')))));
 		}
 		let disposeOfficialPluginsTab = null;
 		/**
@@ -4926,6 +4961,10 @@ window.__ModuleLoader__.load({
 .vssaros-plugin-page-head-actions .vssaros-home-button { display:flex; align-items:center; gap:3px; white-space:nowrap; }
 .vssaros-plugin-page-head-actions .vssaros-home-button.primary { background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-layer-1); border-color:transparent; }
 .vssaros-plugin-page-head-actions .vssaros-home-icon { width:12px; height:12px; }
+.vssaros-plugin-page-tabs { display:flex; align-items:center; gap:4px; width:100%; margin:2px 0 14px; padding:2px; border:1px solid var(--dsw-alias-border-l3); border-radius:8px; background:var(--dsw-alias-bg-layer-2); }
+.vssaros-plugin-page-tab { flex:0 0 auto; min-width:64px; padding:4px 10px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; cursor:pointer; }
+.vssaros-plugin-page-tab:hover { background:var(--dsw-alias-bg-layer-1); }
+.vssaros-plugin-page-tab.is-active { background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-layer-1); }
 .vssaros-plugin-page-section { margin-bottom:16px; }
 .vssaros-plugin-page-section h2 { display:inline-block; font-size:12px; font-weight:600; margin:0 8px 10px 0; }
 .vssaros-plugin-page-section-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }

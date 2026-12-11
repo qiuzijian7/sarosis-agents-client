@@ -20,7 +20,9 @@ import path from 'node:path';
 
 const PREPACK = 'build/prepack-dsh-runtime.mjs';
 const INCREMENTAL = 'build/saros/incremental-profile-seed.mjs';
+const GUARD = 'build/saros/check-dsh-release.mjs';
 const SUPERVISOR = 'src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts';
+const OFFICIAL_EXPERIMENTAL = 'build/saros/official-experimental-bundles.mjs';
 
 /** 读源码并去掉注释：查的是真实代码，不是注释里出现的名字。 */
 function code(rel: string): string {
@@ -39,6 +41,7 @@ const REQUIRED_OFFICIAL = [
 	'dsh-experimental-session-search',
 	'dsh-experimental-voice-input-bundle',
 	'dsh-experimental-forge-bundle',
+	'dsh-timeline',
 	'dsh-experimental-forge',
 	'dsh-experimental-forge-github',
 	'dsh-experimental-forge-session',
@@ -46,6 +49,7 @@ const REQUIRED_OFFICIAL = [
 	'dsh-experimental-worktree',
 	'dsh-skill-office',
 	'dsh-tool-workspace-dependencies',
+	'dsh-client-ui-connectors',
 ];
 
 suite('dshHarness / 种子首启覆盖（wants = 0）', () => {
@@ -56,9 +60,25 @@ suite('dshHarness / 种子首启覆盖（wants = 0）', () => {
 			assert.ok(prepack.includes(`'${name}'`), `prepack 的 OFFICIAL_BUNDLES 缺 ${name}（首启会 wants>0 ⇒ 物化）`);
 		}
 		const incremental = code(INCREMENTAL);
-		for (const name of ['dsh-experimental-session-search', 'dsh-skill-office', 'dsh-tool-workspace-dependencies']) {
+		for (const name of ['dsh-experimental-session-search', 'dsh-skill-office', 'dsh-tool-workspace-dependencies', 'dsh-client-ui-connectors']) {
 			assert.ok(incremental.includes(`'${name}'`), `增量种子的 officialPluginSources 缺 ${name}`);
 		}
+	});
+
+	test('官方实验 bundle 默认装配在四处同源（dev 与安装包共用种子）', () => {
+		const official = code(OFFICIAL_EXPERIMENTAL);
+		assert.match(official, /OFFICIAL_EXPERIMENTAL_BUNDLES/);
+		assert.match(official, /dsh-experimental-forge-bundle/);
+		assert.match(official, /dsh-experimental-session-search/);
+		assert.match(official, /dsh-experimental-voice-input-bundle/);
+		assert.match(official, /dsh-timeline/);
+		for (const source of [code(PREPACK), code(INCREMENTAL), code(GUARD)]) {
+			assert.match(source, /official-experimental-bundles\.mjs/, '必须 import 单一真源，不许各抄一份字面量');
+			assert.match(source, /assertOfficialExperimentalBundles\(/);
+		}
+		const guard = code(GUARD);
+		assert.match(guard, /checkOfficialExperimentalBundles\(/);
+		assert.equal((guard.match(/checkOfficialExperimentalBundles\(/g) ?? []).length >= 3, true);
 	});
 
 	test('构建期有首启覆盖对账（assertSeedCoversStartupBundles）', () => {

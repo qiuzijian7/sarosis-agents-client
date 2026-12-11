@@ -15,12 +15,16 @@ import { createRoot } from 'react-dom/client';
 
 const plugin = new URL('../vssaros-media/lib/index.js', import.meta.url);
 const client = new URL('../vssaros-media/lib/client.js', import.meta.url);
+const model3dClient = new URL('../vssaros-media/lib/client.js', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('../vssaros-media/package.json', import.meta.url)));
 const slotName = 'tool.call.toolview';
 const firstId = '79b101bb-d236-49ab-b01a-28649e599051';
 const secondId = '27c84b90-9911-42b3-a5c0-90ed2a39a12b';
 const external = 'https://example.invalid/private.mp4?signature=secret';
+const modelExternal = 'https://example.invalid/private.glb?signature=secret';
+const modelPoster = 'https://example.invalid/private.jpg?signature=secret';
 const bytes = Buffer.from('fixture video bytes');
+const glbBytes = Buffer.from('glTF fixture bytes');
 
 const bytesPath = id => `/x/media/api/bytes/${id}`;
 const playbackPath = id => `${bytesPath(id)}?preview=video`;
@@ -59,8 +63,11 @@ async function serveFixture(home, options) {
 		vssarosLightAI: {
 			status: async () => ({ signedIn: true }),
 			generate: async kind => {
-				assert.equal(kind, 'video');
+				assert.ok(['video', 'model3d'].includes(kind));
 				lightaiCalls++;
+				if (kind === 'model3d') {
+					return { modelId: 'model_hunyuan_3_5', models: (options.models ?? []).map(m => ({ ...m })) };
+				}
 				// The real LightAI video service includes the optional poster property even when absent.
 				return { modelId: 'video_fixture', videos: (options.videos ?? []).map(v => ({ ...v, posterUrl: v.posterUrl })) };
 			},
@@ -75,11 +82,13 @@ async function serveFixture(home, options) {
 	};
 	if (options.invalidDataRoot) { await writeFile(join(home, 'media-store'), 'not a directory'); }
 	apply(ctx, { dataRoot: home, archiveDir: '' });
-	const tool = definitions.get('video_generate');
+	const tool = definitions.get(options.tool ?? 'video_generate');
 	const downloads = [];
 	globalThis.fetch = async url => {
 		downloads.push(url);
 		assert.ok(!options.invalidDataRoot, 'unavailable store must not download');
+		if (url === modelExternal) { return new Response(glbBytes, { headers: { 'content-type': 'model/gltf-binary' } }); }
+		if (url === modelPoster) { return new Response(Buffer.from('jpeg bytes'), { headers: { 'content-type': 'image/jpeg' } }); }
 		return url === external ? new Response(bytes, { headers: { 'content-type': 'video/mp4' } }) : new Response(null, { status: 404 });
 	};
 	const handlers = {
@@ -185,7 +194,7 @@ function mountVideoCard(t) {
 		globalThis.IS_REACT_ACT_ENVIRONMENT = savedAct;
 		dom.window.close();
 	});
-	let entry, view, dictionary;
+	let entry, view, dictionary, model3dView, model3dDictionary;
 	const sandbox = { window: { location: dom.window.location, __ModuleLoader__: { load(value) { entry = value; } } } };
 	runInNewContext(readFileSync(client, 'utf8'), sandbox, { filename: client.pathname });
 	assert.equal(entry.id, manifest.name);
@@ -193,20 +202,35 @@ function mountVideoCard(t) {
 	module.apply({
 		inject() {}, // Workbench is optional; preview still mounts in its absence.
 		effect(mount) { cleanups.push(mount()); },
-		locale: { register(_, dictionaries) { dictionary = dictionaries.en; return () => {}; } },
+		locale: { register(namespace, dictionaries) {
+			if (namespace === 'vssaros-media-model3d') { model3dDictionary = dictionaries.en; }
+			else { dictionary = dictionaries.en; }
+			return () => {};
+		} },
 		slots: {
 			inject(name, mount) { assert.equal(name, slotName); return mount(); },
 			register(options, component) {
 				assert.equal(options.name, slotName);
-				assert.equal(options.key, 'video_generate');
+				assert.ok(['video_generate', 'generate_3d'].includes(options.key));
 				assert.ok(options.locale);
+				if (options.key === 'generate_3d') {
+					model3dView = component;
+					return () => { model3dView = undefined; };
+				}
 				view = component;
 				return () => { view = undefined; };
 			},
 		},
 	});
 	assert.ok(view, 'registers an official keyed video tool view');
-	return { container, render: props => act(() => root.render(React.createElement(view, {
+	assert.ok(model3dView, 'registers an official keyed 3D tool view');
+	const translator = (dict, args) => (key, values) => dict[key].replace(/[{]([a-z]+)[}]/gi, (_, name) => values[name]);
+	return { container, model3dView, model3dT: translator(model3dDictionary),
+		renderModel3d: props => act(() => root.render(React.createElement(model3dView, {
+			callId: 'call-1', toolName: 'generate_3d', t: translator(model3dDictionary),
+			...props,
+		}))),
+		render: props => act(() => root.render(React.createElement(view, {
 		callId: 'call-1', toolName: 'video_generate', t: (key, args) => dictionary[key].replace(/[{]([a-z]+)[}]/gi, (_, name) => args[name]),
 		...props,
 	}))), dom };
@@ -261,5 +285,56 @@ test('old, malformed, failed, and unarchived results retain safe host text witho
 		assert.ok(h.container.textContent.includes(content));
 		if (block.error?.reason) { assert.ok(h.container.textContent.includes(block.error.reason)); }
 	}
+});
+
+const model3dPath = id => `/x/media/api/bytes/${id}?preview=model3d`;
+
+test('generate_3d projects only durable media IDs and serves GLB through the authenticated MIME-gated route', async t => {
+	const models = [{ url: modelExternal, previewUrl: modelPoster }];
+	const h = await fixture(t, { tool: 'generate_3d', models });
+	const { value, downloads, lightaiCalls, text } = await h('execute', { prompt: '一把椅子' });
+	assert.equal(value.ok, true);
+	assert.equal(value.models.length, 1);
+	assert.equal(value.media.length, 1);
+	assert.equal(lightaiCalls, 1);
+	assert.deepEqual(downloads, [modelExternal, modelPoster]);
+	assert.match(text, /1 个 3D 模型/);
+	const meta = await h('project', value);
+	assert.equal(meta.model3dPreview.version, 1);
+	assert.equal(meta.model3dPreview.total, 1);
+	assert.deepEqual(meta.model3dPreview.assetIds, [value.media[0].id]);
+	assert.doesNotMatch(JSON.stringify(meta), /signature|https?:|archivePath|previewUrl|modelExternal|modelPoster/);
+	assert.deepEqual(meta.model3dPreview.posters, [value.media[0].posterId]);
+	assert.equal(await h('auth'), 'required');
+	const request = (...args) => h('request', ...args);
+	const glbId = value.media[0].id;
+	assert.equal((await request(model3dPath(glbId), { authorized: false })).status, 401);
+	const glb = await request(model3dPath(glbId));
+	assert.equal(glb.status, 200);
+	assert.equal(glb.headers['content-type'], 'model/gltf-binary');
+	assert.equal(glb.headers['x-content-type-options'], 'nosniff');
+	assert.equal(glb.headers['cache-control'], 'no-store');
+	assert.equal(glb.response, glbBytes.toString('utf8'));
+	// A video asset must not be readable through the 3D preview gate.
+	const videoId = (await request('/x/media/api/import', { method: 'POST', body: { kind: 'video', mime: 'video/mp4', base64: bytes.toString('base64'), ext: 'mp4' } })).response;
+	assert.equal((await request(model3dPath(JSON.parse(videoId).asset.id))).status, 415);
+});
+
+test('keyed 3D card reads only projected asset IDs and never embeds provider URLs', async t => {
+	const h = mountVideoCard(t);
+	const render = h.renderModel3d;
+	const card = (meta, rest = {}, content = '生成了 1 个 3D 模型') => ({
+		phase: 'result', block: { kind: 'tool-result', content: [{ type: 'text', text: content }], meta, ...rest },
+	});
+	const meta = { model3dPreview: { version: 1, total: 1, assetIds: [firstId], posters: [secondId] } };
+	await render({ ...card(meta), callId: 'call-3d' });
+	assert.match(h.container.textContent, /Open interactive 3D preview/);
+	assert.equal(h.container.querySelector('img').getAttribute('src'), `/x/media/api/bytes/${secondId}?preview=video`);
+	assert.equal(h.container.querySelector('a[href], iframe[src], video'), null);
+	assert.doesNotMatch(h.container.innerHTML, /signature|example\.invalid/);
+	// Unsafe metadata keeps host text without any preview control.
+	await render({ ...card({ model3dPreview: { version: 1, total: 1, assetIds: [external] } }), callId: 'call-3d-2' });
+	assert.equal(h.container.querySelector('button, img, canvas'), null);
+	assert.match(h.container.textContent, /生成了 1 个 3D 模型/);
 });
 }

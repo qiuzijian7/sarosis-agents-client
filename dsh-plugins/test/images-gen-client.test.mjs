@@ -320,12 +320,15 @@ test('does not expose an old image while a newer loader resolves', async t => {
 
 const mediaPath = '/x/vssaros-bridge/api/media/';
 const model = (id, name, routable = true) => ({ id, name, routable });
-const catalog = (video = 'video-basic', status = { signedIn: true }) => ({
-	ok: true, defaults: { image: { provider: 'lightai', model: 'image-basic' }, video: { provider: 'lightai', model: video }, audio: { provider: 'lightai', model: 'voice' } },
+const catalog = (video = 'video-basic', status = { signedIn: true }, kinds = {}) => ({
+	ok: true, defaults: { image: { provider: 'lightai', model: 'image-basic' }, video: { provider: 'lightai', model: video },
+		model3d: { provider: 'lightai', model: 'hunyuan-3d' }, audio: { provider: 'lightai', model: 'voice' } },
 	providers: [{ id: 'lightai', name: 'LightAI', route: 'direct', status, kinds: {
 		image: [model('image-basic', 'Image Basic'), model('image-pending', 'Image Pending', false), null],
 		video: [model('video-basic', 'Video Basic'), model('video-pro', 'Video Pro')],
+		model3d: [model('hunyuan-3d', 'Hunyuan 3D')],
 		audio: [model('voice', 'Voice Reader')],
+		...kinds,
 	} }],
 });
 const reply = (body, status = 200, type = 'application/json') => ({ ok: status < 300, status, headers: { get: () => type }, async json() { return body; } });
@@ -336,7 +339,7 @@ function setupCreative(t, fetch, getService, entriesOfSlot) {
 	return { ...fixture, chip: () => button(fixture.container, 'Create'), dialog: () => fixture.document.querySelector('[role=dialog]') };
 }
 
-test('opens a separate portal; lists three modalities and saves the confirmed server default', async t => {
+test('opens a separate portal; lists four modalities including 3D and saves the confirmed server default', async t => {
 	const calls = [];
 	let persisted = 'video-basic';
 	const fixture = setupCreative(t, async (path, options) => {
@@ -349,11 +352,15 @@ test('opens a separate portal; lists three modalities and saves the confirmed se
 	await click(fixture.chip());
 	const dialog = fixture.dialog();
 	assert.equal(dialog.parentElement, fixture.document.body);
-	assert.deepEqual([...dialog.querySelectorAll('[role=group] button')].map(item => item.textContent), ['Image', 'Video', 'Audio']);
+	assert.deepEqual([...dialog.querySelectorAll('[role=group] button')].map(item => item.textContent), ['Image', 'Video', '3D', 'Audio']);
 	assert.match(dialog.textContent, /Current: Image Basic/);
-	assert.doesNotMatch(dialog.textContent, /Image Pending/);
+	assert.doesNotMatch(dialog.textContent, /Image Pending|Not connected yet/);
+	assert.match(dialog.textContent, /1 available · 1 unavailable/);
 	await click(button(dialog, 'Audio'));
 	assert.match(dialog.textContent, /Voice Reader/);
+	await click(button(dialog, '3D'));
+	assert.match(dialog.textContent, /Hunyuan 3D/);
+	assert.match(dialog.textContent, /Current: Hunyuan 3D/);
 	await click(button(dialog, 'Video'));
 	assert.match(dialog.textContent, /Current: Video Basic/);
 	const pro = [...dialog.querySelectorAll('button')].find(item => item.textContent.startsWith('Video Pro'));
@@ -366,6 +373,36 @@ test('opens a separate portal; lists three modalities and saves the confirmed se
 	assert.deepEqual(JSON.parse(calls[1].options.body), { kind: 'video', provider: 'lightai', model: 'video-pro' });
 	await click(fixture.chip());
 	assert.match(fixture.dialog().textContent, /Current: Video Pro/);
+});
+
+test('hides 3D tools without generation parameters from the picker', async t => {
+	const fixture = setupCreative(t, async () => reply(catalog(undefined, { signedIn: true }, { model3d: [model('model_tripo', 'Tripo', false), model('model_hunyuan_3_5', 'Hunyuan 3D')] })));
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	await click(button(fixture.dialog(), '3D'));
+	const rows = [...fixture.dialog().querySelectorAll('.vssaros-create-model')];
+	assert.ok(rows.some(item => item.textContent.includes('Hunyuan 3D') && !item.disabled));
+	assert.ok(!rows.some(item => item.textContent.includes('Tripo')));
+	assert.doesNotMatch(fixture.dialog().textContent, /Not connected yet/);
+	assert.match(fixture.dialog().textContent, /1 available · 1 unavailable/);
+});
+
+test('saves a selected 3D default with the model3d kind', async t => {
+	const calls = [];
+	const fixture = setupCreative(t, async (path, options) => {
+		calls.push({ path, options });
+		return reply(catalog());
+	});
+	await fixture.renderCreative();
+	await click(fixture.chip());
+	const dialog = fixture.dialog();
+	await click(button(dialog, '3D'));
+	assert.match(dialog.textContent, /Current: Hunyuan 3D/);
+	await click([...dialog.querySelectorAll('.vssaros-create-model')].find(item => item.textContent.includes('Hunyuan 3D')));
+	assert.deepEqual(calls.map(call => call.path), [mediaPath + 'catalog', mediaPath + 'default']);
+	assert.deepEqual(JSON.parse(calls[1].options.body), { kind: 'model3d', provider: 'lightai', model: 'hunyuan-3d' });
+	await click(fixture.chip());
+	assert.match(fixture.dialog().textContent, /Current: Hunyuan 3D/);
 });
 
 test('a missing bridge and failed reads leave the optional chip usable for retry', async t => {

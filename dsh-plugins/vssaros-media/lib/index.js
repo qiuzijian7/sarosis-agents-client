@@ -38,7 +38,7 @@ const PAGE_ROUTE = '/x/media/';
 /** ★ 2026-10-24：媒体库 API 前缀（读写的都是 **dsh 侧真源** `media-store/`）。 */
 const API_PREFIX = '/x/media/api/';
 /** 本插件注册的工具名（页面自诊断用，探针据此断言）。 */
-const TOOL_NAMES = ['media_list', 'media_stats', 'media_context', 'media_export', 'media_autotag', 'media_tag_merge', 'media_board_plan'];
+const TOOL_NAMES = ['media_list', 'media_stats', 'media_context', 'media_export', 'media_autotag', 'media_tag_merge', 'media_board_plan', 'generate_3d'];
 
 /**
  * **页面当前上下文**（2026-10-27「助手 ⇄ UI 交互」的页面→助手 方向）。
@@ -128,6 +128,9 @@ const IMPORT_TIMEOUT_MS = 3 * 60 * 1000;
 const GENERATED_MEDIA_LIMIT = 4;
 const MEDIA_ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VIDEO_PREVIEW_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+/** Chat-inline 3D preview: only GLB assets may be served to the WebGL viewer. */
+const MODEL3D_PREVIEW_TYPES = new Set(['model/gltf-binary', 'application/octet-stream']);
+const MODEL3D_KIND = 'model3d';
 
 /** content-type → { mime, ext }（认不出来的按 kind 兜底）。 */
 function mimeInfoOf(contentType, kind, urlStr) {
@@ -137,12 +140,14 @@ function mimeInfoOf(contentType, kind, urlStr) {
 		'audio/mpeg': ['audio/mpeg', 'mp3'], 'audio/mp3': ['audio/mpeg', 'mp3'], 'audio/wav': ['audio/wav', 'wav'],
 		'audio/x-wav': ['audio/wav', 'wav'], 'audio/mp4': ['audio/mp4', 'm4a'], 'audio/ogg': ['audio/ogg', 'ogg'],
 		'audio/flac': ['audio/flac', 'flac'],
+		'model/gltf-binary': ['model/gltf-binary', 'glb'],
 	};
 	if (byType[type]) { return { mime: byType[type][0], ext: byType[type][1] }; }
 	// URL 后缀兜底（CDN 常回 application/octet-stream）
 	const fromUrl = /\.([a-z0-9]{2,4})(?:\?|#|$)/i.exec(String(urlStr ?? ''));
-	const ext = fromUrl ? fromUrl[1].toLowerCase() : (kind === 'video' ? 'mp4' : 'mp3');
-	return { mime: type && type !== 'application/octet-stream' ? type : (kind === 'video' ? 'video/mp4' : 'audio/mpeg'), ext };
+	const ext = fromUrl ? fromUrl[1].toLowerCase() : (kind === MODEL3D_KIND ? 'glb' : kind === 'video' ? 'mp4' : 'mp3');
+	const fallback = kind === MODEL3D_KIND ? 'model/gltf-binary' : kind === 'video' ? 'video/mp4' : 'audio/mpeg';
+	return { mime: type && type !== 'application/octet-stream' ? type : fallback, ext };
 }
 
 /**
@@ -185,7 +190,7 @@ async function importExternalOutput(store, { kind, url, prompt, model, posterUrl
 		const { mime, ext } = mimeInfoOf(res.headers.get('content-type'), kind, target);
 		// 可读文件名：归档目录是**给人看的**，别落成 `asset-xxxx.mp4`（exportNameOf 会用它当 slug）
 		const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-		const label = kind === 'video' ? '视频' : kind === 'audio' ? '音频' : '素材';
+	const label = kind === MODEL3D_KIND ? '3D 模型' : kind === 'video' ? '视频' : kind === 'audio' ? '音频' : '素材';
 		const asset = await store.importAsset({
 			bytes,
 			kind,
@@ -911,6 +916,123 @@ function toolDefinitions(state, config) {
 			throw ideMissingOp('视频生成');
 		},
 	}, {
+		// 聊天内 3D 预览（2026-12-11）：`generate_3d` 直接复用 video_generate 的骨架 ——
+		//   LightAI 建任务/轮询 → GLB 下载入库 → presentationMeta 只投影媒体库 ID
+		//   → 客户端 keyed 工具卡从同源鉴权字节路由加载并渲染 WebGL 视口。
+		name: 'generate_3d',
+		description: [
+			'生成 3D 模型：按提示词（或参考图）生成，返回 GLB 模型 URL，并在聊天里显示可交互预览。',
+			'走 dsh 侧 LightAI 直连（混元 3.5，需已登录）；用「创作模型」里选的 3D 默认模型或显式 model_id。',
+			'参数：prompt（文生 3D）、image_url（图生 3D 的参考图 URL 或 data URL，与 prompt 至少一个）、',
+			'face_count（面数，auto 或整数）、enable_pbr（PBR 材质）、model_id（可选）。',
+		].join(''),
+		parameters: {
+			type: 'object',
+			properties: {
+				prompt: { type: 'string', description: '3D 内容描述（图生 3D 时可省）' },
+				image_url: { type: 'string', description: '参考图 URL 或 data URL（图生 3D；与 prompt 至少一个）' },
+				face_count: { type: 'integer', description: '目标面数（可选；省略或上游 auto 由模型决定）' },
+				enable_pbr: { type: 'boolean', description: '是否生成 PBR 材质（缺省 false）' },
+				model_id: { type: 'string', description: '显式指定 LightAI 3D 模型 id（可选）' },
+			},
+		},
+		output: {
+			schema: {
+				type: 'object',
+				properties: {
+					ok: { type: 'boolean' },
+					models: { type: 'array', items: { type: 'object', properties: { url: { type: 'string' } } } },
+					media: {
+						type: 'array',
+						items: {
+							type: 'object',
+							properties: { id: { type: 'string' }, archivePath: { type: 'string' } },
+						},
+					},
+					error: { type: 'string' },
+				},
+			},
+			render: (_args, value) => [{
+				type: 'text',
+				text: value.ok
+					? `生成了 ${value.models?.length ?? 0} 个 3D 模型`
+						+ (value.media?.length ? `（已入库 ${value.media.length} 条并归档）` : '（产物没下下来，只留了 URL）')
+					: `3D 生成失败：${value.error ?? '未知原因'}`,
+			}],
+			presentationMeta: (_args, value) => {
+				if (value?.ok !== true || !Array.isArray(value.models)) { return null; }
+				// Only persist media-store IDs, never provider URLs, previews, or archive paths.
+				const total = value.models.length;
+				const assetIds = Array.isArray(value.media) ? value.media
+					.map(asset => asset?.id)
+					.filter(id => typeof id === 'string' && MEDIA_ASSET_ID.test(id))
+					.slice(0, Math.min(total, GENERATED_MEDIA_LIMIT)) : [];
+				const posters = Array.isArray(value.media) ? value.media
+					.filter(asset => asset?.posterId && MEDIA_ASSET_ID.test(String(asset.posterId)))
+					.map(asset => String(asset.posterId))
+					.slice(0, Math.min(total, GENERATED_MEDIA_LIMIT)) : [];
+				return { model3dPreview: { version: 1, total, assetIds, ...(posters.length ? { posters } : {}) } };
+			},
+		},
+		execute: async (params) => {
+			const prompt = String(params?.prompt ?? '').trim();
+			const imageUrl = String(params?.image_url ?? '').trim();
+			if (!prompt && !imageUrl) { throw new Error('prompt 或 image_url 至少一个（3D 生成提示词 / 参考图）'); }
+			const svc = state.lightai;
+			if (!svc || typeof svc.generate !== 'function') {
+				throw new Error('dsh 侧 LightAI 生成服务不在（bridge 插件版本太旧，需 ≥ 0.2.38）');
+			}
+			if (typeof svc.status === 'function') {
+				try {
+					if ((await svc.status())?.signedIn !== true) {
+						throw new Error('LightAI 尚未登录，请在设置 → 模型 → LightAI 登录后重试');
+					}
+				} catch (e) { throw e; }
+			}
+			const out = await svc.generate('model3d', {
+				prompt,
+				...(imageUrl ? { imageInput: imageUrl } : {}),
+				...(params?.model_id ? { modelId: String(params.model_id) } : {}),
+				...(Number.isInteger(params?.face_count) ? { faceCount: params.face_count } : {}),
+				...(params?.enable_pbr === true ? { enablePbr: true } : {}),
+			});
+			const models = Array.isArray(out?.models) ? out.models : [];
+			if (models.length === 0) { throw new Error('LightAI 3D 生成完成但没返回模型 URL'); }
+			let store;
+			try { store = ownStoreOf(config); } catch { /* 媒体库无法打开时，仍返回既有模型结果。 */ }
+			const media = store ? await importOutputs(store, MODEL3D_KIND, models, prompt, out.modelId) : [];
+			// Preview posters are imported as image assets so the card can show a still
+			// before the interactive viewer is opened. Only their IDs reach the session.
+			const posters = [];
+			if (store) {
+				for (const item of models.slice(0, GENERATED_MEDIA_LIMIT)) {
+					if (typeof item?.previewUrl !== 'string' || !/^https?:\/\//i.test(item.previewUrl)) { continue; }
+					try {
+						const one = await importExternalOutput(store, {
+							kind: 'image', url: item.previewUrl, prompt, model: out.modelId,
+						});
+						if (one) { posters.push(one.id); }
+					} catch { /* 预览图入库失败不影响模型预览。 */ }
+				}
+			}
+			return {
+				ok: true,
+				models: models.map(({ url, previewUrl, sources }) => ({
+					url,
+					...(previewUrl !== undefined ? { previewUrl } : {}),
+					...(Array.isArray(sources) ? { sources } : {}),
+				})),
+				...(out.modelId !== undefined ? { model: out.modelId } : {}),
+				...(media.length ? {
+					media: media.map((entry, index) => ({
+						id: entry.id,
+						...(entry.archivePath ? { archivePath: entry.archivePath } : {}),
+						...(posters[index] ? { posterId: posters[index] } : {}),
+					})),
+				} : {}),
+			};
+		},
+	}, {
 		// 重构 4（2026-10-16）：`text_to_speech`——语音合成。与 image_generate 同构（经桥回 IDE）。
 		name: 'text_to_speech',
 		description: [
@@ -1540,6 +1662,7 @@ async function handleMediaApi(config, { req, res, url, authenticatedUrl }) {
 		if (path.startsWith('bytes/') && method === 'GET') {
 			const id = decodeURIComponent(path.slice('bytes/'.length));
 			const videoPreview = url.searchParams.get('preview') === 'video';
+			const model3dPreview = url.searchParams.get('preview') === 'model3d';
 			// ★ 2026-10-26（真机卡顿）：这里原来 `readFileSync` ⇒ 一次要几十个大文件（尤其**视频**）时
 			//   Host 主线程被同步 I/O 顶住，整个 dsh 界面连切页签都卡。改成异步读。
 			const loaded = await store.readBytesAsync(id);
@@ -1550,12 +1673,17 @@ async function handleMediaApi(config, { req, res, url, authenticatedUrl }) {
 				reply(415, { ok: false, error: '不支持预览此视频格式' });
 				return;
 			}
+			if (model3dPreview && (loaded.asset.kind !== MODEL3D_KIND || !MODEL3D_PREVIEW_TYPES.has(mime))) {
+				reply(415, { ok: false, error: '不支持预览此 3D 模型格式' });
+				return;
+			}
+			const safePreview = videoPreview || model3dPreview;
 			res.writeHead(200, {
 				'content-type': mime,
 				'content-length': String(loaded.bytes.length),
 				// Revalidate availability in chat on the next load, including after a purge.
-				'cache-control': videoPreview ? 'no-store' : 'private, max-age=31536000, immutable',
-				...(videoPreview ? { 'x-content-type-options': 'nosniff' } : {}),
+				'cache-control': safePreview ? 'no-store' : 'private, max-age=31536000, immutable',
+				...(safePreview ? { 'x-content-type-options': 'nosniff' } : {}),
 			});
 			res.end(loaded.bytes);
 			return;

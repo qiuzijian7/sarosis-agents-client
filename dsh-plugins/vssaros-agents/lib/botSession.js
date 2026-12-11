@@ -185,6 +185,7 @@ async function readStoredIdentity(persistence, sessionId, canonical, ident) {
 
 /** Internal VsSaros service for bundled Master. Every use rereads the configured Bot grant. */
 export function createMasterBotPort(deps) {
+	const EXECUTOR_PRESET_ID = 'vssaros-master-exec';
 	const declarationsOf = agent => ({
 		skills: Array.isArray(agent.skills) ? agent.skills.filter(s => typeof s === 'string') : [],
 		capabilities: Array.isArray(agent.capabilities) ? agent.capabilities.filter(s => typeof s === 'string') : [],
@@ -200,7 +201,11 @@ export function createMasterBotPort(deps) {
 		if (!isBotPresetId(agentPreset)) {
 			throw masterBotError('PRESET_UNAVAILABLE', `Bot ${botId} 没有可用的 Bot 预设。`, 503);
 		}
-		return { agent, canonical, result: { botId, agentPreset, writable } };
+		const declarations = declarationsOf(agent);
+		return { agent, canonical, result: { botId, agentPreset, writable, ...declarations,
+			executorPreset: EXECUTOR_PRESET_ID,
+			persona: typeof agent.persona === 'string' ? agent.persona.trim() : '',
+			display: agentDisplayOf(agent) } };
 	}
 
 	function runtime() {
@@ -212,7 +217,7 @@ export function createMasterBotPort(deps) {
 	}
 
 	async function verifyMember(host, sessionId, canonical, { botId, agentPreset }) {
-		const ident = { botId, presetId: agentPreset };
+		const ident = { botId, presetId: EXECUTOR_PRESET_ID };
 		if (!await readStoredIdentity(host.persistence, sessionId, canonical, ident).catch(() => false)) {
 			throw identityMismatch(sessionId);
 		}
@@ -221,7 +226,7 @@ export function createMasterBotPort(deps) {
 			if (observed.header?.id !== sessionId
 				|| !sameDirectory(observed.header.cwd, canonical)
 				|| !sameDirectory(observed.projections?.values?.workingDirectory, canonical)
-				|| observed.projections?.values?.agentPreset !== agentPreset
+				|| observed.projections?.values?.agentPreset !== EXECUTOR_PRESET_ID
 				|| !sameBotIdentity(lastBotIdentityOf(observed.events), ident)) {
 				throw identityMismatch(sessionId);
 			}
@@ -244,7 +249,8 @@ export function createMasterBotPort(deps) {
 					if (error?.code === 'MASTER_BOT_CWD_DENIED') { continue; }
 					throw error;
 				}
-				found.push({ botId: agent.id, name: agent.name || agent.id, agentPreset, writable, ...declarationsOf(agent) });
+			found.push({ botId: agent.id, name: agent.name || agent.id, agentPreset, writable, ...declarationsOf(agent),
+				executorPreset: EXECUTOR_PRESET_ID });
 			}
 			return found;
 		},
@@ -275,28 +281,28 @@ export function createMasterBotPort(deps) {
 			const { agentPreset } = initial.result;
 			await deps.preparePreset(initial.agent, agentPreset);
 			const [resolved, installModelSelection, append] = await Promise.all([
-				host.presets.resolve(agentPreset), deps.loadModelSelection(), deps.loadAppend(),
+				host.presets.resolve(EXECUTOR_PRESET_ID), deps.loadModelSelection(), deps.loadAppend(),
 			]);
-			if (resolved?.id !== agentPreset || typeof installModelSelection !== 'function' || typeof append !== 'function') {
+			if (resolved?.id !== EXECUTOR_PRESET_ID || typeof installModelSelection !== 'function' || typeof append !== 'function') {
 				throw masterBotError('HOST_UNAVAILABLE', 'Bot 预设或持久化身份写入服务不可用。', 503);
 			}
 			const { canonical, agent, result } = await authorize(botId, cwd);
 			if (!sameDirectory(canonical, initial.canonical) || result.agentPreset !== agentPreset) {
 				throw identityMismatch(sessionId);
 			}
-			const ident = { botId, presetId: agentPreset, ...agentDisplayOf(agent) };
+			const ident = { botId, presetId: EXECUTOR_PRESET_ID, ...agentDisplayOf(agent) };
 			// Native setup runs after Session storage entry, but before agent/created. The
 			// shared Bot preset can therefore read the identity during its first assembly.
 			const handle = await host.agents.create({
 				sessionId,
-				meta: { cwd: canonical, agentPreset },
+				meta: { cwd: canonical, agentPreset: EXECUTOR_PRESET_ID },
 				agentOptions: {
 					get provider() { return host.defaults.currentSelection().provider; },
 					get model() { return host.defaults.currentSelection().model; },
 					get reasoningEffort() { return host.defaults.currentSelection().reasoningEffort; },
 				},
 				setup: async (agentCtx, live) => {
-					if (live.session.header?.id !== sessionId || live.session.header?.agentPreset !== agentPreset
+					if (live.session.header?.id !== sessionId || live.session.header?.agentPreset !== EXECUTOR_PRESET_ID
 						|| !sameDirectory(live.session.header.cwd, canonical)) {
 						throw identityMismatch(sessionId);
 					}
@@ -309,7 +315,7 @@ export function createMasterBotPort(deps) {
 						throw identityMismatch(sessionId);
 					}
 					installModelSelection(agentCtx);
-					await host.presets.mount(agentCtx, agentPreset);
+					await host.presets.mount(agentCtx, EXECUTOR_PRESET_ID);
 				},
 			});
 			try {

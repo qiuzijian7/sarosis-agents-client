@@ -247,6 +247,13 @@ const DEFAULT_ITEMS = [
 			} catch { /* 样式注入失败不阻断行隐藏 */ }
 			const hide = node => {
 				if (!node || node.getAttribute('data-vssaros-hidden') === '1') { return; }
+				// ★ 2026-12-11 真机复现（重启 dev 后页签又消失）：这里的 apply() 用全局
+				//   `button[aria-label]` + 全 body 文本 walker，命中的「插件」文本/标签会由
+				//   rowOf() 上溯到官方插件页页头 [data-plugin-bar]，把「已安装/连接器」整块隐藏。
+				//   与后面 hideNode 同一判据：只藏左栏导航行，绝不碰官方面板。
+				try {
+					if (node.closest && node.closest("[data-plugin-bar],[data-plugin-panel],[data-global-panel]")) { return; }
+				} catch { /* 老宿主没有 closest */ }
 				node.setAttribute('data-vssaros-hidden', '1');
 				node.style.display = 'none';
 			};
@@ -387,6 +394,14 @@ const DEFAULT_ITEMS = [
 				let observerInstalled = false;
 				const hideNode = btn => {
 					if (!btn || btn.getAttribute("data-vssaros-hidden") === "1") { return; }
+					// ★ 2026-12-11（真机：设置 → 插件管理页看不到「已安装」等页签）：
+					//   sidebarRoot() 找不到侧栏根时会回退到 document.body，hideOfficialRows()
+					//   于是把官方插件页页头里的 `[data-plugin-bar]`（含页签栏）也当左栏行隐藏。
+					//   那段页头带 `data-plugin-panel` / `data-plugin-bar`，只属于官方 Plugins 面板，
+					//   不属于侧栏导航行 ⇒ 一律不藏，保住「已安装 / 连接器」页签。
+					try {
+						if (btn.closest && btn.closest("[data-plugin-bar],[data-plugin-panel],[data-global-panel]")) { return; }
+					} catch { /* 老宿主没有 closest */ }
 					btn.setAttribute("data-vssaros-hidden", "1");
 					btn.style.display = "none";
 					state.pluginsRowHidden = true;

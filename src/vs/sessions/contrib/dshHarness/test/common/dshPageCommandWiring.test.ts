@@ -172,6 +172,18 @@ suite('聊天页按钮 → IDE 接线（协议 / preload / 处理器 / 命令 id
 		}
 	});
 
+	test('①-b desktop-only 的「意见反馈」必须由主进程处理并注入开窗能力（2026-12-11）', function () {
+		const main = stripComments(read('src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts'));
+		assert.match(main, /command\.method === 'openFeedback'[\s\S]{0,400}await this\._openFeedback\(\)/,
+			'主进程页面命令处理器必须处理 openFeedback 并返回 handled（desktop-only 没有 workbench ⇒ 事件无人订阅 ✗）');
+		assert.match(main, /this\._openFeedback = options\.openFeedback/, '构造时必须接上注入的 openFeedback 回调');
+		const app = stripComments(read('src/vs/code/electron-main/app.ts'));
+		assert.match(app, /openFeedback: async \(\) =>[\s\S]{0,900}feedbackWindowService\.openFeedbackWindow/,
+			'app.ts 必须注入主进程开窗实现（否则 desktop-only 点了反馈仍然是死按钮 ✗）');
+		assert.match(app, /const feedbackWindowService = accessor\.get\(IFeedbackWindowService\);[\s\S]{0,900}openFeedback: async/,
+			'开窗服务必须在构造前同步取好（accessor 只在 startup 同步栈内有效，跨 await 取会抛 Illegal state）');
+		assert.match(app, /shell\.openExternal\(url\)/, '内置窗口失败必须退到系统浏览器，绝不静默');
+	});
 	test('② IDE 处理器里引用的**命令 id** 必须真的有人注册（含 agent-studio 扩展那半）', function () {
 		const contribution = stripComments(read(CONTRIBUTION));
 		const chatHost = stripComments(read(CHAT_HOST));
