@@ -254,6 +254,7 @@ window.__ModuleLoader__.load({
 						const payload = data.payload || {};
 					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight }); return; }
 					if (data.type === 'ping') {
+					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
 					post('viewport', { width: window.innerWidth, height: window.innerHeight });
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
