@@ -257,10 +257,10 @@ window.__ModuleLoader__.load({
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
-					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen }); return; }
+					if (data.type === 'viewport-request') { post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen }); return; }
 					if (data.type === 'ping') {
 					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
-					post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen });
+					post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen });
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
@@ -353,7 +353,7 @@ window.__ModuleLoader__.load({
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
-			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight, fullscreen: ui.canvasFullscreen }), ui.canvasFullscreen ? 600 : 0);
+			const timer = window.setTimeout(() => post('viewport', { width: window.innerWidth, height: window.innerHeight - (ui.canvasFullscreen ? 38 : 0), fullscreen: ui.canvasFullscreen }), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
 		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
 
