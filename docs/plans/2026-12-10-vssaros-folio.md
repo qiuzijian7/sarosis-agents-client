@@ -43,3 +43,11 @@
 - iframe 新增 `fullscreen` 消息，按视口尺寸等比缩放 surface；父页在进入/退出及 iframe ready 后补发缩放状态。
 - Dev 真机核对：chunk rev `c5be3a009aca`；全屏层、退出按钮、1 个 iframe、1280×720 WASM canvas 与 `createFolioEngine` 均正常；退出后 preview 恢复。截图 `docs/folio-canvas-fullscreen.png`。
 - 9 项定向回归与 `node --check` 通过；本轮未跑 compile-check-ts-native/valid-layers-check。
+
+## 打包安装与功能测试（2026-12-11）
+
+- 在插件目录内执行 `pnpm pack`，产出 `.dist/vssaros-dsh-folio-0.1.0.tgz`（23010 字节，8 个文件：package.json、README.md、cordis.patch.yml、5 个 lib/*.js）。首次误在工作树根打包的 97MB 仓库包已删除，`.gitignore` 增加 `.dist/`。
+- 用官方 `dsh plugin --profile vssaros add file:<tgz>` 安装到 Dev profile；依赖由源码目录切换为 tarball，`dsh.profile.bundles` 保留 `@vssaros/dsh-folio`。7/8 已装文件与源码 SHA256 一致，package.json 仅 pnpm 缩进规范化、语义一致。
+- 重启 Dev 后 chunk rev `ce15851520be`，启动清单含 Folio entry；右栏 12 个页签、1 个 iframe、AIDemo `/x/folio/api/project` 正常。
+- 真机交互：WASM canvas 1280×720 且 `createFolioEngine` 可用；源码 `Start Studio → Packed Test` 后保存按钮点亮并写回磁盘（文件已核对含 `Packed Test`）；Play 切换生效；全屏进入/退出后 iframe 始终 1 个；测试期间无 UnrealEditor 进程。
+- 截图 `docs/folio-pack-install-test.png`。
