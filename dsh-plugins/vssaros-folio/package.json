@@ -23,6 +23,7 @@
     "lib/mockup.js",
     "lib/operation-trace.js",
     "AGENT-OP-ANIMATION-RESEARCH.md",
+    "mockup/agent-visual-edit.html",
     "cordis.patch.yml",
     "README.md"
   ],

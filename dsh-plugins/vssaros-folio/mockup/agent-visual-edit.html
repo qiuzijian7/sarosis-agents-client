@@ -1,0 +1,181 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 可视化编辑 RML · Mockup</title>
+<style>
+:root{--bg:#141414;--panel:#1e1e1e;--panel2:#252526;--line:#3c3c3c;--txt:#d4d4d4;--muted:#858585;--blue:#0e639c;--cyan:#9cdcfe;--green:#4ec9b0;--amber:#d7ba7d;--add:#1e4620;--addtxt:#b5cea8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.6 system-ui,sans-serif}
+.app{max-width:1400px;margin:0 auto;padding:18px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:19px;margin:0;color:var(--cyan)}
+.sub{color:var(--muted);font-size:12px}
+.controls{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+button{background:var(--blue);color:#fff;border:0;border-radius:4px;padding:7px 13px;cursor:pointer;font-size:12px;transition:filter .15s}
+button:hover{filter:brightness(1.2)}button.ghost{background:#333}button:disabled{opacity:.45;cursor:default}
+select{background:#333;color:var(--txt);border:1px solid var(--line);border-radius:4px;padding:6px;font-size:12px}
+.grid{display:grid;grid-template-columns:1.15fr 1fr .85fr;gap:12px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden;display:flex;flex-direction:column}
+.panel-head{padding:8px 12px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--cyan);display:flex;justify-content:space-between;align-items:center}
+.panel-head .tag{color:var(--muted);font:11px ui-monospace,monospace}
+.panel-body{flex:1;padding:12px;position:relative}
+.code{font:11px/1.65 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;overflow:auto;height:390px;padding:4px 0}
+.code-line{display:flex;align-items:flex-start;padding:0 8px;border-left:2px solid transparent;position:relative}
+.code-line .n{color:#5a5a5a;width:26px;flex:none;user-select:none;text-align:right;margin-right:12px}
+.code-line .t{white-space:pre-wrap;word-break:break-word;flex:1}
+.tok-tag{color:#569cd6}.tok-attr{color:#9cdcfe}.tok-val{color:#ce9178}.tok-cmt{color:#6a9955}
+.code-line.add{background:var(--add);border-left-color:#4ec9b0}
+.code-line.add .t{color:var(--addtxt)}
+.code-line.del{background:#4b2020;border-left-color:#f14c4c;opacity:.55}
+.code-line.hidden-add{opacity:0}
+body[data-phase=apply] .code-line.add{animation:flash-line .9s ease-in-out infinite}
+@keyframes flash-line{0%,100%{background:var(--add)}50%{background:#2f6b32}}
+.scan{position:absolute;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,var(--cyan),transparent);top:40px;opacity:0;pointer-events:none}
+body[data-phase=read] .scan{opacity:1;animation:scan-move 1.6s linear infinite}
+@keyframes scan-move{from{top:20px}to{top:370px}}
+.ai-cursor{position:absolute;left:18px;top:56px;width:10px;height:18px;border-left:2px solid var(--cyan);pointer-events:none;transition:left .5s cubic-bezier(.2,.8,.2,1),top .5s cubic-bezier(.2,.8,.2,1);opacity:0;z-index:3}
+body[data-cursor=on] .ai-cursor{opacity:1}
+.ai-cursor::after{content:"Agent";position:absolute;top:-18px;left:2px;background:var(--blue);color:#fff;font:9px system-ui;padding:1px 5px;border-radius:3px;white-space:nowrap}
+/* 画布 */
+.canvas-wrap{position:relative;height:390px;background:#2a2a2a;border-radius:4px;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.screen{width:300px;height:200px;background:#1b2430;border:1px solid #39506b;border-radius:6px;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
+.screen .title{color:#cde3ff;font-size:15px}
+.screen .btn{background:var(--blue);color:#fff;padding:7px 22px;border-radius:4px;font-size:12px;position:relative}
+.screen .btn.small{padding:5px 12px;background:#3a3f4b;font-size:11px}
+.screen .row{display:flex;gap:8px}
+.sel-box{position:absolute;border:1.5px solid var(--cyan);box-shadow:0 0 0 1px rgba(156,220,254,.25);opacity:0;transition:all .5s ease;pointer-events:none}
+body[data-phase=read] .sel-box,body[data-phase=mockup] .sel-box,body[data-phase=apply] .sel-box{opacity:1}
+.ripple{position:absolute;width:16px;height:16px;border:2px solid var(--cyan);border-radius:50%;opacity:0;pointer-events:none}
+body[data-phase=read] .ripple{animation:ripple .9s ease-out infinite}
+@keyframes ripple{0%{transform:scale(.4);opacity:.9}100%{transform:scale(3.2);opacity:0}}
+.canvas-cursor{position:absolute;width:11px;height:11px;border:2px solid #fff;background:var(--blue);border-radius:50%;left:40px;top:120px;transition:left .6s ease,top .6s ease;opacity:0;z-index:5;box-shadow:0 0 8px var(--cyan)}
+body[data-cursor=on] .canvas-cursor{opacity:1}
+.canvas-label{position:absolute;bottom:8px;left:10px;color:var(--muted);font:11px ui-monospace,monospace}
+.screen.ghost{opacity:.35;filter:grayscale(.6)}
+/* Agent 面板 */
+.steps{display:flex;flex-direction:column;gap:7px}
+.step{display:flex;gap:9px;align-items:center;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;transition:all .25s}
+.step .no{width:20px;height:20px;border-radius:50%;background:#333;color:var(--muted);font:10px ui-monospace,monospace;display:flex;align-items:center;justify-content:center;flex:none}
+.step .lbl{font-size:12px}.step .op{color:var(--muted);font:10px ui-monospace,monospace;margin-left:auto}
+.step.done{border-color:#3c6b40}.step.done .no{background:#2d5a30;color:#cdeccd}
+.step.active{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)}.step.active .no{background:var(--blue);color:#fff;animation:badge .8s ease-in-out infinite}
+@keyframes badge{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}
+.progress{height:5px;background:#333;border-radius:3px;margin:12px 0;overflow:hidden}
+.progress-fill{height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--cyan));transition:width .6s ease}
+.gate{margin-top:10px;padding:10px;background:var(--panel2);border:1px dashed var(--cyan);border-radius:4px}
+.gate-title{font-size:11px;color:var(--amber);margin-bottom:6px}
+.token{font:10px ui-monospace,monospace;color:var(--cyan);word-break:break-all;background:#1a1a1a;padding:6px;border-radius:3px;margin-bottom:8px}
+.verify-badge{margin-top:10px;padding:8px;border-radius:4px;background:#1e4620;color:var(--addtxt);font-size:11px;display:none}
+body[data-phase=verify] .verify-badge{display:block;animation:badge-in .4s ease}
+body[data-done=1] .verify-badge{display:block}
+@keyframes badge-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+/* 底部 */
+footer{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px}
+.track{height:8px;background:#333;border-radius:4px;position:relative;margin:10px 0 6px}
+.track-fill{height:100%;width:0;background:var(--cyan);border-radius:4px;transition:width .5s ease}
+.ticks{display:flex;justify-content:space-between}
+.tick{background:#333;color:var(--muted);border:1px solid var(--line);border-radius:3px;font:10px ui-monospace,monospace;padding:3px 8px;cursor:pointer;transition:all .2s}
+.tick.on{background:var(--blue);color:#fff;border-color:var(--cyan)}
+.status{display:flex;gap:10px;align-items:center;font:11px ui-monospace,monospace;color:var(--muted);margin-top:10px}
+.status .now{color:var(--cyan)}
+.jsonl{margin-top:8px;background:#141414;border-radius:4px;padding:8px;font:10px/1.6 ui-monospace,monospace;color:var(--green);max-height:96px;overflow:auto;white-space:pre-wrap}
+.legend{margin-top:8px;color:var(--muted);font-size:11px}
+@media(max-width:1100px){.grid{grid-template-columns:1fr}}
+</style></head><body data-phase="idle" data-cursor="off">
+<div class="app">
+<header>
+<div><h1>Agent 可视化编辑 RML</h1><div class="sub">业界借鉴：Anthropic computer use · OpenAI Operator · Browserbase Live View/Replay · Playwright Trace Viewer · Devin · ego-browser cursor overlay</div></div>
+<div class="controls">
+<button id="play">▶ 自动演示</button><button id="next" class="ghost">⏭ 下一步</button><button id="stop" class="ghost">⏹ 停止</button>
+<select id="speed"><option value="1">1×</option><option value="0.6">快 0.6×</option><option value="2">慢 2×</option></select>
+</div></header>
+<div class="grid">
+<section class="panel"><div class="panel-head">RML 源码编辑器 <span class="tag" id="file-tag">UI/screens/main-menu.rml</span></div>
+<div class="panel-body">
+<div class="code" id="code">
+<div class="code-line"><span class="n">1</span><span class="t"><span class="tok-tag">&lt;rml&gt;</span></span></div>
+<div class="code-line"><span class="n">2</span><span class="t">  <span class="tok-tag">&lt;head&gt;</span></span></div>
+<div class="code-line"><span class="n">3</span><span class="t">    <span class="tok-tag">&lt;style&gt;</span></span></div>
+<div class="code-line"><span class="n">4</span><span class="t">      <span class="tok-attr">.panel</span> { <span class="tok-attr">width</span>: <span class="tok-val">100dp</span>; }</span></div>
+<div class="code-line del" id="del-line"><span class="n">5</span><span class="t">      <span class="tok-attr">.btn</span> { <span class="tok-attr">width</span>: <span class="tok-val">100dp</span>; }</span></div>
+<div class="code-line add hidden-add" id="add-line"><span class="n">5</span><span class="t">      <span class="tok-attr">.btn</span> { <span class="tok-attr">width</span>: <span class="tok-val">240dp</span>; <span class="tok-attr">transition</span>: <span class="tok-val">transform 0.12s cubic-out</span>; }</span></div>
+<div class="code-line"><span class="n">6</span><span class="t">    <span class="tok-tag">&lt;/style&gt;</span></span></div>
+<div class="code-line"><span class="n">7</span><span class="t">  <span class="tok-tag">&lt;/head&gt;</span></span></div>
+<div class="code-line"><span class="n">8</span><span class="t">  <span class="tok-tag">&lt;body</span> <span class="tok-attr">class</span>=<span class="tok-val">"screen"</span><span class="tok-tag">&gt;</span></span></div>
+<div class="code-line"><span class="n">9</span><span class="t">    <span class="tok-tag">&lt;div</span> <span class="tok-attr">id</span>=<span class="tok-val">"panel"</span> <span class="tok-attr">class</span>=<span class="tok-val">"panel"</span><span class="tok-tag">&gt;</span></span></div>
+<div class="code-line"><span class="n">10</span><span class="t">      <span class="tok-tag">&lt;div</span> <span class="tok-attr">class</span>=<span class="tok-val">"btn"</span><span class="tok-tag">&gt;</span>Start<span class="tok-tag">&lt;/div&gt;</span></span></div>
+<div class="code-line"><span class="n">11</span><span class="t">    <span class="tok-tag">&lt;/div&gt;</span></span></div>
+<div class="code-line"><span class="n">12</span><span class="t">  <span class="tok-tag">&lt;/body&gt;</span></span></div>
+<div class="code-line"><span class="n">13</span><span class="t"><span class="tok-tag">&lt;/rml&gt;</span></span></div>
+</div>
+<div class="scan"></div><div class="ai-cursor" id="ai-cursor"></div>
+</div></section>
+<section class="panel"><div class="panel-head">Folio 预览画布 <span class="tag" id="canvas-tag">1280 × 720 · before</span></div>
+<div class="panel-body"><div class="canvas-wrap" id="canvas-wrap">
+<div class="screen" id="screen"><div class="title">Main Menu</div><div class="btn" id="target-btn">Start</div><div class="row"><div class="btn small">Options</div><div class="btn small">Quit</div></div></div>
+<div class="sel-box" id="sel-box"></div><div class="ripple" id="ripple"></div>
+<div class="canvas-cursor" id="canvas-cursor"></div>
+<div class="canvas-label">Folio engine · headless render</div>
+</div></div></section>
+<aside class="panel"><div class="panel-head">Agent 操作面板 <span class="tag">folio_studio</span></div>
+<div class="panel-body">
+<div class="steps" id="steps"></div>
+<div class="progress"><div class="progress-fill" id="progress-fill"></div></div>
+<div class="gate" id="gate"><div class="gate-title">同意门禁 · mockup → apply</div><div class="token" id="token">folio-mockup-7f3a9c2e1b6d</div><button id="approve">✓ 同意并写回</button></div>
+<div class="verify-badge" id="verify-badge">✓ 引擎验收通过 · tree / diagnostics / checks / screenshot</div>
+</div></aside>
+</div>
+<footer>
+<div style="font-size:12px;color:var(--cyan)">操作轨迹 · 时间轴（点击任意步跳转）</div>
+<div class="track"><div class="track-fill" id="track-fill"></div></div>
+<div class="ticks" id="ticks"></div>
+<div class="status"><span>状态：</span><span class="now" id="status">待演示 · 5 个阶段</span><span id="clock"></span></div>
+<div class="jsonl" id="jsonl"></div>
+<div class="legend">五类动画表现：AI 光标与目标高亮 / 操作步骤流与进度条 / 改动前后对比与差异高亮 / 轨迹回放与时间轴 / 同意门禁可视化。本页为 HTML 演示，不写 RML。</div>
+</footer>
+</div>
+<script>
+(() => {
+const STEPS = [
+ { key: "read", label: "读取 RML", op: "folio_studio.read", phase: "read", summary: "读取 RML 源码与基准 mtime", cursor: [72, 122], canvas: [150, 108] },
+ { key: "mockup", label: "生成 Mockup", op: "folio_studio.mockup", phase: "mockup", summary: "生成 HTML 效果并签发确认 token", cursor: [40, 88], canvas: [165, 112] },
+ { key: "approval", label: "等待同意", op: "user.approval", phase: "approval", summary: "展示效果并等待用户同意", cursor: [18, 60], canvas: [165, 112] },
+ { key: "apply", label: "写回 RML", op: "folio_studio.apply", phase: "apply", summary: "携 token 写回布局改动", cursor: [40, 88], canvas: [165, 112] },
+ { key: "verify", label: "引擎验收", op: "engine.verify", phase: "verify", summary: "无头引擎渲染并验收样式与功能", cursor: [18, 60], canvas: [165, 112] }
+];
+const $=id=>document.getElementById(id);
+const stepsEl=$("steps"), ticksEl=$("ticks"), jsonlEl=$("jsonl");
+STEPS.forEach((s,i)=>{ const d=document.createElement("div"); d.className="step"; d.id="step-"+i; d.innerHTML="<span class=\"no\">"+(i+1)+"</span><span class=\"lbl\">"+s.label+"</span><span class=\"op\">"+s.op+"</span>"; stepsEl.appendChild(d); const t=document.createElement("button"); t.className="tick"; t.id="tick-"+i; t.textContent=(i+1)+" "+s.label; t.onclick=()=>{stop();enter(i)}; ticksEl.appendChild(t); });
+const state={index:-1,timer:null,playing:false,approved:false};
+function cursorTo(x,y){ const c=$("ai-cursor"); c.style.left=x+"px"; c.style.top=y+"px"; const cc=$("canvas-cursor"); cc.style.left=x+"px"; cc.style.top=y+"px"; }
+function phaseOf(i){ document.body.dataset.phase = i<0 ? "idle" : STEPS[i].phase; }
+function enter(i){
+ if(i<0||i>=STEPS.length){return;}
+ const s=STEPS[i]; state.index=i;
+ document.body.dataset.cursor="on"; phaseOf(i);
+ document.querySelectorAll(".step").forEach((el,n)=>{ el.classList.toggle("done",n<i); el.classList.toggle("active",n===i); });
+ document.querySelectorAll(".tick").forEach((el,n)=>el.classList.toggle("on",n<=i));
+ $("progress-fill").style.width=((i+1)/STEPS.length*100)+"%";
+ $("track-fill").style.width=((i+1)/STEPS.length*100)+"%";
+ cursorTo(s.cursor[0],s.cursor[1]);
+ const box=$("target-btn").getBoundingClientRect(), wrap=$("canvas-wrap").getBoundingClientRect();
+ const sel=$("sel-box"), rip=$("ripple");
+ sel.style.left=(box.left-wrap.left-6)+"px"; sel.style.top=(box.top-wrap.top-6)+"px"; sel.style.width=(box.width+12)+"px"; sel.style.height=(box.height+12)+"px";
+ rip.style.left=(box.left-wrap.left+box.width/2-8)+"px"; rip.style.top=(box.top-wrap.top+box.height/2-8)+"px";
+ $("canvas-cursor").style.left=s.canvas[0]+"px"; $("canvas-cursor").style.top=s.canvas[1]+"px";
+ if(i>=3){ $("add-line").classList.remove("hidden-add"); $("del-line").style.display="none"; $("screen").classList.remove("ghost"); $("canvas-tag").textContent="1280 × 720 · after"; } else { $("add-line").classList.add("hidden-add"); $("del-line").style.display=""; $("screen").classList.add("ghost"); $("canvas-tag").textContent="1280 × 720 · before"; }
+ if(i===4){ document.body.dataset.done="1"; } else { document.body.dataset.done="0"; }
+ $("status").textContent="["+(i+1)+"/5] "+s.label+" · "+s.summary;
+ $("gate").style.opacity = (i>=2&&i<=3) ? "1" : ".45";
+ $("approve").disabled = !(i===2);
+ const rows=[]; for(let n=0;n<=i;n++){ const q=STEPS[n]; rows.push(JSON.stringify({seq:n+1,op:q.op,phase:q.phase,ok:true,summary:q.summary})); }
+ jsonlEl.textContent=rows.join("\n");
+ $("clock").textContent=new Date().toLocaleTimeString();
+}
+function stop(){ if(state.timer){clearTimeout(state.timer);state.timer=null;} state.playing=false; $("play").textContent="▶ 自动演示"; }
+function next(){ const i=state.index+1; if(i>=STEPS.length){ stop(); $("status").textContent="演示完毕 · 5 个阶段全部完成"; document.body.dataset.done="1"; return; } enter(i); }
+function tick(){ if(!state.playing){return;} next(); if(state.index>=STEPS.length-1){stop();return;} const ms=1800*Number($("speed").value); state.timer=setTimeout(tick,ms); }
+$("play").onclick=()=>{ if(state.playing){stop();return;} if(state.index>=STEPS.length-1){state.index=-1;enter(-1);} state.playing=true; $("play").textContent="⏸ 暂停"; tick(); };
+$("next").onclick=()=>{ stop(); next(); };
+$("stop").onclick=()=>{ stop(); state.index=-1; enter(-1); phaseOf(-1); document.body.dataset.cursor="off"; document.body.dataset.done="0"; document.querySelectorAll(".step").forEach(el=>el.classList.remove("done","active")); document.querySelectorAll(".tick").forEach(el=>el.classList.remove("on")); $("progress-fill").style.width="0"; $("track-fill").style.width="0"; $("add-line").classList.add("hidden-add"); $("del-line").style.display=""; $("screen").classList.add("ghost"); jsonlEl.textContent=""; $("status").textContent="已停止 · 待演示"; $("gate").style.opacity=".45"; $("approve").disabled=true; };
+$("approve").onclick=()=>{ state.approved=true; stop(); enter(3); $("status").textContent="[4/5] 写回 RML · 用户已同意（approved=true）"; };
+$("stop").click();
+})();
+</script></body></html>
