@@ -198,6 +198,12 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 			{ kind: 'rebuild', seedDir: seed, from: '0.2.1-rc.2' }, '版本变了且有种子 ⇒ 同步插件层');
 		assert.deepStrictEqual(planProfileRuntimeSync({ profileExists: true, dshVersion: '0.2.2-rc.2', markerVersion: '0.2.1-rc.2' }),
 			{ kind: 'warn-no-seed', from: '0.2.1-rc.2' }, '★ 没同版本种子时绝不重建（清空 profile ✗）');
+		assert.deepStrictEqual(planProfileRuntimeSync({ profileExists: true, dshVersion: '0.2.2-rc.2', markerVersion: '0.2.2-rc.2', seedDir: seed, seedFingerprint: 'new', markerSeedFingerprint: 'old' }),
+			{ kind: 'rebuild', seedDir: seed, from: '0.2.2-rc.2' }, '★ 同 runtime 版本但随包归档指纹变了 ⇒ 轻量 rebuild');
+		assert.deepStrictEqual(planProfileRuntimeSync({ profileExists: true, dshVersion: '0.2.2-rc.2', markerVersion: '0.2.2-rc.2', seedDir: seed, seedFingerprint: 'same', markerSeedFingerprint: 'same' }),
+			{ kind: 'keep' }, '指纹一致保持 keep');
+		assert.deepStrictEqual(planProfileRuntimeSync({ profileExists: true, dshVersion: '0.2.2-rc.2', markerVersion: '0.2.2-rc.2', seedDir: seed, seedFingerprint: 'new' }),
+			{ kind: 'keep' }, '老 marker 无指纹时不改变既有行为');
 	});
 
 	test('4) ★ marker 读写：老 profile / 坏标记都当成「没登记」', async () => {
@@ -705,5 +711,16 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		assert.ok(start > 0 && end > start);
 		assert.match(src.slice(start, end), /await .*reconcileManagedChatSurface/, '在 Host 启动前对账受管归档');
 		assert.match(src.slice(start, end), /if \(wants.length .*managedChatSurface/, '即使源码版本一致，归档漂移也必须进入 profile 写锁');
+	});
+
+	test('★ 同 runtime 版本换随包归档：种子指纹进入 marker/plan，keep 分支点名漂移', () => {
+		const src = read(SUPERVISOR);
+		const at = src.indexOf('private async _ensureProfile(');
+		assert.ok(at > 0);
+		const body = src.slice(at, at + 7000);
+		assert.match(body, /readBundledArchiveReconcile\(/, '_ensureProfile 必须读种子归档清单');
+		assert.match(body, /seedFingerprint: reconcile\.fingerprint/, '种子指纹必须进入 plan');
+		assert.match(body, /markerSeedFingerprint/, 'profile marker 的指纹必须参与判定');
+		assert.match(body, /bundledArchiveDriftText/, 'keep 分支也要点名归档漂移');
 	});
 });

@@ -67,21 +67,33 @@ export const PROFILE_RUNTIME_MARKER_REL = join('.vssaros', 'runtime-version.json
 export interface IProfileRuntimeMarker {
 	readonly dshVersion: string;
 	readonly updatedAt: string;
+	/** 随包归档清单指纹：同 dsh 版本内换了插件 tgz 也要重建插件层（2026-12-12）。 */
+	readonly seedFingerprint?: string;
 }
 
 export function readProfileRuntimeVersion(profileDir: string): string | undefined {
+	return readProfileRuntimeMarker(profileDir)?.dshVersion;
+}
+
+/** 读完整 marker（含可选的随包归档指纹）；坏标记一律当作「没登记」。 */
+export function readProfileRuntimeMarker(profileDir: string): IProfileRuntimeMarker | undefined {
 	try {
 		const raw = JSON.parse(readFileSync(join(profileDir, PROFILE_RUNTIME_MARKER_REL), 'utf8')) as Partial<IProfileRuntimeMarker>;
-		return typeof raw.dshVersion === 'string' && raw.dshVersion ? raw.dshVersion : undefined;
+		if (typeof raw.dshVersion !== 'string' || !raw.dshVersion) { return undefined; }
+		return {
+			dshVersion: raw.dshVersion,
+			updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+			...(typeof raw.seedFingerprint === 'string' && raw.seedFingerprint ? { seedFingerprint: raw.seedFingerprint } : {}),
+		};
 	} catch {
 		return undefined; // 老 profile / 坏标记 ⇒ 当"没登记"，只 stamp 不重建
 	}
 }
 
-export async function writeProfileRuntimeMarker(profileDir: string, dshVersion: string): Promise<void> {
+export async function writeProfileRuntimeMarker(profileDir: string, dshVersion: string, seedFingerprint?: string): Promise<void> {
 	const to = join(profileDir, PROFILE_RUNTIME_MARKER_REL);
 	await fsp.mkdir(join(profileDir, '.vssaros'), { recursive: true });
-	const marker: IProfileRuntimeMarker = { dshVersion, updatedAt: new Date().toISOString() };
+	const marker: IProfileRuntimeMarker = { dshVersion, updatedAt: new Date().toISOString(), ...(seedFingerprint ? { seedFingerprint } : {}) };
 	await fsp.writeFile(to, JSON.stringify(marker, null, 2) + '\n', 'utf8');
 }
 
@@ -95,7 +107,9 @@ export type ProfileRuntimeSyncPlan =
 export interface IProfileRuntimeSyncInput {
 	readonly profileExists: boolean;
 	readonly markerVersion?: string;
+	readonly markerSeedFingerprint?: string;
 	readonly dshVersion: string;
+	readonly seedFingerprint?: string;
 	readonly seedDir?: string;
 }
 
@@ -108,6 +122,11 @@ export function planProfileRuntimeSync(input: IProfileRuntimeSyncInput): Profile
 		return { kind: 'stamp' };
 	}
 	if (input.markerVersion === input.dshVersion) {
+		// ★ 2026-12-12：同 dsh 版本但种子里的随包归档换了（如 deep-ptc-mode 2.3.2 → 2.3.5）⇒ 轻量 rebuild。
+		//   没有指纹信息（老种子 / 老 marker）一律保持 keep，绝不改变既有行为。
+		if (input.seedFingerprint && input.markerSeedFingerprint && input.seedFingerprint !== input.markerSeedFingerprint) {
+			return input.seedDir ? { kind: 'rebuild', seedDir: input.seedDir, from: input.markerVersion } : { kind: 'warn-no-seed', from: input.markerVersion };
+		}
 		return { kind: 'keep' };
 	}
 	return input.seedDir

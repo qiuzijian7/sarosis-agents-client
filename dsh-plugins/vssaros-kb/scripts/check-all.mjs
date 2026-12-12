@@ -19,6 +19,7 @@ const STEPS = [
 	{ file: 'kb-session-archive-writer.test.mjs', desc: '自动入库：文件围栏、写入与原件' },
 	{ file: 'kb-session-archive-feishu.test.mjs', desc: '自动入库：远端发布隔离（离线假 CLI）' },
 	{ file: 'check-kb-session-archive-ui.mjs', desc: '自动入库：双端设置交互' },
+	{ file: 'check-kb-session-archive-card.mjs', desc: '自动入库：聊天卡片 + 知识库工作台跳转' },
 	// ★ 2026-11-10：知识库根配置以 dsh 侧为唯一真源 +「选中的根直接当唯一库根」
 	{ file: 'check-kb-root-config.mjs', desc: '根配置：绝对路径校验 / 单根模式 / 页面快照 / 存量兼容' },
 	{ file: 'check-kb-vault-selection.mjs', desc: '有效库选择：陈旧当前 ID / list-read-build-write 一致 / 多库拒绝歧义 / 当前库上报' },
