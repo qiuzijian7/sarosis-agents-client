@@ -71,6 +71,30 @@ window.__ModuleLoader__.load({
 		exports.FRAME_CONTRACT = Object.freeze({ source: 'vssaros-folio-frame', host: 'vssaros-folio-host' });
 		})(frameModule, frameModule.exports);
 		const { frameHtml, FRAME_CONTRACT } = frameModule.exports;
+const AGENT_OVERLAY_CSS = `.fa-wrap{position:absolute;inset:0;pointer-events:none;z-index:40;overflow:hidden;font:11px/1.5 system-ui,sans-serif}
+.fa-wrap[data-phase=idle]{opacity:0;transition:opacity .4s}.fa-wrap[data-phase=active]{opacity:1}
+.fa-cursor{position:absolute;left:16px;top:40px;width:10px;height:16px;border-left:2px solid #4fc3f7;background:rgba(14,99,156,.35);transition:left .6s ease,top .6s ease}
+.fa-cursor::after{content:"Agent";position:absolute;top:-16px;left:0;background:#0e639c;color:#fff;font-size:9px;padding:1px 5px;border-radius:3px;white-space:nowrap}
+.fa-wrap.fa-run .fa-cursor{animation:fa-move 2.4s ease-in-out infinite}@keyframes fa-move{0%{left:16px;top:40px}35%{left:52%;top:46%}70%{left:30%;top:60%}100%{left:16px;top:40px}}
+.fa-ring{position:absolute;left:52%;top:46%;width:18px;height:18px;border:2px solid #4fc3f7;border-radius:50%;opacity:0}
+.fa-wrap.fa-run .fa-ring{animation:fa-ring 1s ease-out infinite}@keyframes fa-ring{0%{transform:scale(.4);opacity:.9}100%{transform:scale(3);opacity:0}}
+.fa-box{position:absolute;left:calc(52% - 60px);top:calc(46% - 20px);width:120px;height:40px;border:1.5px solid #4fc3f7;box-shadow:0 0 0 1px rgba(79,195,247,.25);opacity:0}
+.fa-wrap.fa-run .fa-box{animation:fa-box 2.4s ease-in-out infinite}@keyframes fa-box{0%,100%{opacity:.15}30%,70%{opacity:1}}
+.fa-steps{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px}
+.fa-step{background:#252526e8;border:1px solid #3c3c3c;border-radius:3px;padding:3px 8px;color:#858585;transition:all .3s}
+.fa-wrap.fa-run .fa-step:nth-child(1){animation:fa-step 2.4s .1s ease-in-out infinite}
+.fa-wrap.fa-run .fa-step:nth-child(2){animation:fa-step 2.4s .5s ease-in-out infinite}
+.fa-wrap.fa-run .fa-step:nth-child(3){animation:fa-step 2.4s .9s ease-in-out infinite}
+.fa-wrap.fa-run .fa-step:nth-child(4){animation:fa-step 2.4s 1.3s ease-in-out infinite}
+.fa-wrap.fa-run .fa-step:nth-child(5){animation:fa-step 2.4s 1.7s ease-in-out infinite}
+@keyframes fa-step{0%,100%{color:#858585;border-color:#3c3c3c}30%,70%{color:#fff;border-color:#4fc3f7;background:#0e639c}}
+.fa-diff{position:absolute;left:10px;bottom:36px;background:#1e4620e8;color:#b5cea8;border-radius:3px;padding:4px 8px;font:10px ui-monospace,monospace;opacity:0}
+.fa-wrap.fa-run .fa-diff{animation:fa-flash 1.2s ease-in-out infinite}@keyframes fa-flash{0%,100%{opacity:.4}50%{opacity:1}}
+.fa-track{position:absolute;left:10px;right:10px;bottom:20px;height:4px;background:#333;border-radius:2px;overflow:hidden}
+.fa-track-fill{height:100%;width:0;background:#4fc3f7}.fa-wrap.fa-run .fa-track-fill{animation:fa-track 2.4s linear infinite}@keyframes fa-track{from{width:0}to{width:100%}}
+.fa-badge{position:absolute;left:10px;top:10px;background:#0e639c;color:#fff;border-radius:10px;padding:3px 9px;font-size:10px;opacity:0}
+.fa-wrap.fa-run .fa-badge{animation:fa-badge 2.4s ease-in-out infinite}@keyframes fa-badge{0%,100%{opacity:.45;transform:scale(1)}50%{opacity:1;transform:scale(1.08)}}`;
+const AGENT_OVERLAY_HTML = `<div class="fa-cursor"></div><div class="fa-ring"></div><div class="fa-box"></div><div class="fa-badge">Agent · mockup → apply</div><div class="fa-steps"><div class="fa-step">1 读取 RML</div><div class="fa-step">2 生成 Mockup</div><div class="fa-step">3 等待同意</div><div class="fa-step">4 写回 RML</div><div class="fa-step">5 引擎验收</div></div><div class="fa-diff">+ width: 240dp  ·  agent 写盘</div><div class="fa-track"><div class="fa-track-fill"></div></div><div class="fa-label" style="display:none"></div><div class="fa-detail" style="display:none"></div>`;
 		const layoutModule = { exports: {} };
 		(function (module, exports) {
 		// @vssaros/dsh-folio — RML 源文本映射与最小布局写回。
@@ -243,6 +267,17 @@ window.__ModuleLoader__.load({
 				update({ path, text: documentText, savedText: documentText, mtimeMs: baseline, size: dimensions || { width: 1280, height: 720 }, dirty: false, selection: null, message: '' });
 				post('open', { path, text: documentText, size: dimensions });
 			}, [post]);
+React.useEffect(() => {
+let timer = null, last = stateRef.current.mtimeMs || 0;
+const styles = document.createElement('style'); styles.textContent = AGENT_OVERLAY_CSS; document.head.appendChild(styles);
+const host = document.querySelector('[data-vssaros-folio=preview]');
+if (host) { const el = document.createElement('div'); el.id = 'vssaros-folio-agent-overlay'; el.className = 'fa-wrap'; el.dataset.phase = 'idle'; el.innerHTML = AGENT_OVERLAY_HTML; host.appendChild(el); }
+const show = (label, detail) => { const el = document.getElementById('vssaros-folio-agent-overlay'); if (!el) return; el.dataset.phase = 'active'; el.querySelector('.fa-label').textContent = label; el.querySelector('.fa-detail').textContent = detail || ''; el.classList.remove('fa-run'); void el.offsetWidth; el.classList.add('fa-run'); clearTimeout(el._t); el._t = setTimeout(() => { el.dataset.phase = 'idle'; el.classList.remove('fa-run'); }, 3200); };
+const poll = async () => { const current = stateRef.current; if (!current.path) return; try { const loaded = await api('/api/document?path=' + encodeURIComponent(current.path)); if (loaded.ok && loaded.mtimeMs && Math.abs(loaded.mtimeMs - last) > 1) { last = loaded.mtimeMs; show('Agent 修改了 RML', current.path); await openDocument(current.path); } } catch (e) {} };
+timer = setInterval(poll, 1200);
+return () => { clearInterval(timer); styles.remove(); const el = document.getElementById('vssaros-folio-agent-overlay'); if (el) el.remove(); };
+}, [post]);
+
 
 			React.useEffect(() => {
 				const onClick = event => {

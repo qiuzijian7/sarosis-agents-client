@@ -24,6 +24,7 @@
     "lib/operation-trace.js",
     "AGENT-OP-ANIMATION-RESEARCH.md",
     "mockup/agent-visual-edit.html",
+    "mockup/agent-workbench-replay.html",
     "cordis.patch.yml",
     "README.md"
   ],
