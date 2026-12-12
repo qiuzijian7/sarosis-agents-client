@@ -6,10 +6,12 @@ import { blankDocument, ASSET_LIMITS, documentName, documentSize, ENGINE_SCRIPT,
 import { layoutEdit } from './rml-layout.js';
 import { writeMockup, effectDeclarations, EFFECT_RULES } from './mockup.js';
 import { resolveFolioProject } from './index.js';
+import { createTraceStore, describeTraceSteps, playbackDemoSteps } from './operation-trace.js';
 
 const TEXT_UTF8 = new Set(['.rml', '.rcss', '.json', '.svg', '.js', '.terms', '.fsm']);
 const HEADLESS_NONCE = 'vssaros-folio-headless';
 const PENDING_MOCKUPS = new Map();
+const TRACE = createTraceStore();
 const MOCKUP_OUT = path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), 'vssaros-folio-mockups');
 const HEADLESS_EXPRESSION = '(async () => { try { const b = window.__folioBoot; if (typeof createFolioEngine !== "function") return JSON.stringify({ ok: false, stage: "script", error: "createFolioEngine 未定义" }); const canvas = document.createElement("canvas"); canvas.width = 1280; canvas.height = 720; document.body.appendChild(canvas); let m; try { m = await createFolioEngine({ canvas, locateFile: f => f, wasmBinary: Uint8Array.from(atob(b.wasm), c => c.charCodeAt(0)), print: () => {}, printErr: () => {}, preRun: [x => { x.ENV.FOLIO_ROOT = "/folio"; }] }); } catch (error) { return JSON.stringify({ ok: false, stage: "createFolioEngine", error: String(error && error.message || error) }); } const fs = m.FS; for (const a of b.assets) { const p = a.wasm.slice(0, a.wasm.lastIndexOf("/")); try { fs.mkdirTree(p); } catch {} try { fs.writeFile(a.wasm, a.text ? a.body : Uint8Array.from(atob(a.body), c => c.charCodeAt(0))); } catch (error) { return JSON.stringify({ ok: false, stage: "asset:" + a.wasm, error: String(error && error.message || error) }); } } const docPath = b.document.path.startsWith("UI/") ? "/project/" + b.document.path : "/folio/" + b.document.path; try { fs.writeFile(docPath, b.document.text); } catch (error) { return JSON.stringify({ ok: false, stage: "document", error: String(error && error.message || error) }); } let e; try { e = new m.Engine(); } catch (error) { return JSON.stringify({ ok: false, stage: "Engine", error: String(error && error.message || error) }); } e.setTransparent(true); let opened; try { opened = e.open(JSON.stringify({ root: b.document.path.startsWith("UI/") ? "/project" : "/folio", document: docPath, width: 1280, height: 720 })); } catch (error) { return JSON.stringify({ ok: false, stage: "open", error: String(error && error.message || error) }); } if (!opened) { return JSON.stringify({ ok: false, stage: "open", error: "engine.open 失败", diagnostics: JSON.parse(e.diagnostics()) }); } e.frame(0); window.__folioEngine = e; const shot = () => { if (!e.screenshot) return null; const p = "/tmp/folio-headless.png"; if (!e.screenshot(p)) return null; const bytes = fs.readFile(p); let s = ""; for (const byte of bytes) s += String.fromCharCode(byte); return btoa(s); }; const out = { ok: true }; for (const [k, fn] of [["tree", () => JSON.parse(e.tree())], ["diagnostics", () => JSON.parse(e.diagnostics())], ["checks", () => e.checks ? JSON.parse(e.checks()) : []], ["hit", () => e.hitTest(60, 60)], ["screenshot", shot]]) { try { out[k] = fn(); } catch (error) { out[k] = { error: String(error && error.message || error) }; } } return JSON.stringify(out); } catch (error) { return JSON.stringify({ ok: false, stage: "outer", error: String(error && error.message || error), name: error && error.name }); } })()';
 
@@ -100,7 +102,7 @@ export function folioToolDefinition(config = {}) {
 		parameters: {
 			type: 'object',
 			properties: {
-				op: { type: 'string', enum: ['list', 'read', 'write', 'create', 'layout', 'verify', 'mockup', 'apply'], description: '操作类型；设计交互特效必须先 mockup 再 apply' },
+				op: { type: 'string', enum: ['list', 'read', 'write', 'create', 'layout', 'verify', 'mockup', 'apply', 'trace'], description: '操作类型；设计交互特效必须先 mockup 再 apply；trace 返回 agent 操作轨迹' },
 				cwd: { type: 'string', description: '会话工作目录（用于定位 Folio 项目；缺省回退 AIDemo）' },
 				projectRoot: { type: 'string', description: '显式指定 Folio 项目根' },
 				path: { type: 'string', description: 'RML 相对路径，如 UI/screens/demo.rml' },
@@ -122,8 +124,9 @@ export function folioToolDefinition(config = {}) {
 		isConcurrencySafe: args => ['list', 'read', 'verify'].includes(args?.op),
 		execute: async (args, exec) => {
 			exec?.signal?.throwIfAborted?.();
-			try { return stringify(await runOp(args, config)); }
-			catch (error) { return 'folio_studio ' + (args?.op ?? '?') + ' 失败：' + (error instanceof Error ? error.message : String(error)); }
+		const started = Date.now();
+		try { const value = await runOp(args, config); recordStep(args, value, Date.now() - started); return stringify(value); }
+		catch (error) { recordStep(args, { ok: false, error: String(error) }, Date.now() - started); return 'folio_studio ' + (args?.op ?? '?') + ' 失败：' + (error instanceof Error ? error.message : String(error)); }
 		},
 	};
 }
@@ -138,6 +141,7 @@ function effectText(text, effect) {
 
 async function runOp(args, config) {
 	const op = args.op; const root = await projectOf(args, config);
+	if (op === 'trace') { return { ok: true, steps: describeTraceSteps(), trace: TRACE.list(), jsonl: TRACE.toJSONL(), demo: playbackDemoSteps() }; }
 	if (op === 'list') { return { ok: true, root, documents: await listDocuments(root) }; }
 	if (op === 'create') {
 		const name = documentName(args.name); const relative = name ? newDocumentPath(name) : null;
@@ -197,3 +201,14 @@ export function registerFolioTool(ctx, config = {}) {
 	if (!ctx?.tools || typeof ctx.tools.register !== 'function') { return () => {}; }
 	return ctx.tools.register(folioToolDefinition(config));
 }
+function recordStep(args, result, durationMs) {
+	if (args?.op === 'trace') { return; }
+	TRACE.record({ op: 'folio_studio.' + (args?.op ?? '?'), path: args?.path ?? '', phase: tracePhaseOf(args?.op), ok: result?.ok !== false, summary: String(result?.message ?? result?.phase ?? args?.op ?? ''), durationMs, token: result?.token });
+}
+function tracePhaseOf(op) {
+	if (op === 'mockup') { return 'mockup'; }
+	if (op === 'apply') { return 'apply'; }
+	if (op === 'verify') { return 'verify'; }
+	return 'read';
+}
+

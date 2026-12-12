@@ -70,6 +70,21 @@ test('apply 带正确 token 且 approved=true 才写回特效规则', async () =
 	// token 用后即失效
 	assert.match(await call({ op: 'apply', token: m.token, effect, approved: true }), /失败|token/);
 });
+test('trace op 返回标准步骤、真实轨迹与演示轨迹', async () => {
+	const before = JSON.parse(await call({ op: 'trace' }));
+	assert.equal(before.steps.length, 5);
+	assert.ok(Array.isArray(before.trace));
+	assert.ok(before.demo.length >= 5);
+	const out = JSON.parse(await call({ op: 'mockup', path: 'UI/screens/demo.rml', effect }));
+	assert.equal(out.ok, true);
+	const after = JSON.parse(await call({ op: 'trace' }));
+	assert.ok(after.trace.length > before.trace.length);
+	const last = after.trace[after.trace.length - 1];
+	assert.equal(last.op, 'folio_studio.mockup');
+	assert.equal(last.phase, 'mockup');
+	assert.equal(last.token, out.token);
+	assert.match(after.jsonl, /folio_studio\.mockup/);
+});
 test('mockup 后文件被改则 apply 拒绝', async () => {
 	const m = JSON.parse(await call({ op: 'mockup', path: 'UI/screens/demo.rml', effect }));
 	await fs.writeFile(path.join(root, 'UI/screens/demo.rml'), '<rml>external</rml>');

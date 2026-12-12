@@ -21,6 +21,7 @@ VsSaros 内置 Folio 右侧栏编辑器。
 | `create` | 新建 RML（`blankDocument`，不覆盖同名） | `folio-files.js` `blankDocument`/`newDocumentPath` |
 | `layout` | 按引擎 tree id 精确写回 left/top/width/height | `rml-layout.js` `layoutEdit` |
 | `verify` | 无头渲染并返回 tree/diagnostics/checks/hitTest/PNG 截图 base64 | `lib/folio-tools.js` `headlessRender` |
+| `trace` | 返回 5 个标准步骤、真实操作轨迹、JSONL 与演示轨迹（各 op 自动记录） | `lib/operation-trace.js` |
 | `mockup` | 交互特效：生成可交互 HTML 效果页 + token，**不写 RML** | `lib/mockup.js` `writeMockup` |
 | `apply` | 同意后携 token + `approved=true` 才写回特效 RCSS | `lib/folio-tools.js` 两阶段门禁 |
 
@@ -48,3 +49,6 @@ VsSaros 内置 Folio 右侧栏编辑器。
 ## 交互特效 mockup 门禁
 
 设计交互特效时必须两阶段：`mockup`（生成自包含 HTML：结构还原 + CSS 近似演示 transition/animation、播放/暂停/改前改后切换、RCSS 声明、folio-ui 合规提示、确认凭证）→ 向用户展示 → 用户同意后 `apply`（`token` 绑定目标文件+内容哈希+mtime，须 `approved=true` 且 effect 与 mockup 一致，文件被外部改动则失效）。`write`/`layout` 等普通编辑不经门禁。
+## Agent 操作动画表现
+
+调研文档见 `AGENT-OP-ANIMATION-RESEARCH.md`（业界一手来源 + 证据等级 + 实现方案）。mockup HTML 依次演示五类：AI 光标与目标高亮、操作步骤流/进度条、改动前后对比/差异高亮、轨迹回放/时间轴、同意门禁可视化；`AGENT_OP_SHOWCASE` 与 `playbackDemoSteps()` 分别提供清单与时间轴数据。

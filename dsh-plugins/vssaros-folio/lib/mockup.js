@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { describeTraceSteps, playbackDemoSteps } from './operation-trace.js';
 
 /** RCSS 合规提示（folio-ui SKILL.md 的硬约束）。 */
 export const EFFECT_RULES = [
@@ -69,10 +70,22 @@ const FX_KEYFRAMES = {
 	'hover-transition': '0%,100%{transform:scale(1)}50%{transform:scale(1.15)}',
 };
 
+/** 业界 agent 操作 web 的动画表现（调研后筛选的五类）。 */
+export const AGENT_OP_SHOWCASE = [
+	{ id: 'cursor', name: 'AI 光标与目标高亮', source: 'Anthropic computer use / ego-browser', note: '光标平滑移动 → 涟漪点击 → 目标元素描边定位框' },
+	{ id: 'steps', name: '操作步骤流 / 进度条', source: 'Devin / OpenAI Operator', note: '读取→生成→同意→写回→验收，逐步点亮与进度推进' },
+	{ id: 'diff', name: '改动前后对比 / 差异高亮', source: 'Playwright Trace Viewer', note: '改前改后并排，写入时源码差异行闪烁高亮' },
+	{ id: 'replay', name: '轨迹回放 / 时间轴', source: 'Browserbase Session Replay / Playwright Trace', note: '时间轴逐帧回放，可拖动定位任意一步' },
+	{ id: 'approval', name: '同意门禁可视化', source: '本工具 mockup→apply 两阶段', note: '待同意 → token 签发 → 同意徽章 → apply 执行' },
+];
+
+function agentOpHtml() {
+	return AGENT_OP_SHOWCASE.map((x, i) => `<div class="op-item" data-op="${x.id}"><div class="op-head"><span class="fx-no">${String(i + 1).padStart(2, '0')}</span><b>${escapeHtml(x.name)}</b></div><div class="op-source">${escapeHtml(x.source)}</div><div class="op-note">${escapeHtml(x.note)}</div><div class="op-demo" data-demo="${x.id}"></div></div>`).join('\n');
+}
+
 function showcaseKeyframes() {
 	return ANIMATION_SHOWCASE.map(({ id }) => `@keyframes fx-${id}{${FX_KEYFRAMES[id]}}`).join('\n');
 }
-
 function showcaseHtml() {
 	return ANIMATION_SHOWCASE.map((fx, i) => `<div class="fx-item" data-fx="${fx.id}"><div class="fx-head"><span class="fx-no">${String(i + 1).padStart(2, '0')}</span><b>${escapeHtml(fx.name)}</b><code>${escapeHtml(fx.prop)}</code></div><div class="fx-stage"><div class="fx-box">A</div></div><pre>${escapeHtml(fx.rcss)}</pre><div class="fx-note">${escapeHtml(fx.note)}</div></div>`).join('\n');
 }
@@ -80,6 +93,14 @@ function cssOf(effect) {
 	const rules = effectDeclarations(effect);
 	if (!rules.length) { return ''; }
 	return rules.map(({ name, value }) => `\t\t.demo-target { ${name}: ${value}; }`).join('\n');
+}
+
+function agentOpDemoHtml() {
+	return `<div class="op-demo-content" data-for="cursor"><div class="op-target">Start</div><div class="op-ring"></div><div class="op-cursor"></div></div>
+	<div class="op-demo-content" data-for="steps"><div class="op-steps">${describeTraceSteps().map(x => '<div class="op-step">' + escapeHtml(x.label) + '</div>').join('')}</div><div class="op-progress"><div class="op-progress-fill"></div></div></div>
+	<div class="op-demo-content" data-for="diff"><div class="op-diff"><pre>- width: 100dp;</pre><pre class="line-add">+ width: 240dp;</pre></div></div>
+	<div class="op-demo-content" data-for="replay"><div class="op-track"><div class="op-marker"></div></div><div class="op-ticks">${playbackDemoSteps().map((x, i) => '<span>' + (i + 1) + '</span>').join('')}</div></div>
+	<div class="op-demo-content" data-for="approval"><div class="op-gate"><span class="op-badge done">mockup</span>→<span class="op-badge now">token</span>→<span class="op-badge">apply</span></div></div>`;
 }
 
 function htmlOf({ relative, text, effect, rules, token, mtimeMs, changeNote }) {
@@ -140,6 +161,39 @@ ul{margin:6px 0;padding-left:20px}li{margin:2px 0}
 .fx-item pre{margin-top:8px;color:#ce9178}
 .fx-note{color:#858585;font-size:11px;margin-top:4px}
 ${showcaseKeyframes()}
+.op-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.op-status{color:#9cdcfe;font:12px ui-monospace,monospace}
+.op-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.op-item{background:#1f1f1f;border:1px solid #3c3c3c;border-radius:6px;padding:12px;transition:border-color .2s,box-shadow .2s}
+.op-item.active{border-color:#569cd6;box-shadow:0 0 0 1px #569cd6}
+.op-head{display:flex;gap:8px;align-items:center}
+.op-source{color:#858585;font-size:11px;margin:4px 0}.op-note{color:#d7ba7d;font-size:11px;margin-bottom:8px}
+.op-demo{position:relative;height:110px;background:#252526;border-radius:4px;overflow:hidden}
+.op-cursor{position:absolute;width:12px;height:12px;border:2px solid #fff;background:#0e639c;border-radius:50%;left:12px;top:60px;transition:left .5s cubic-bezier(.2,.8,.2,1),top .5s cubic-bezier(.2,.8,.2,1);box-shadow:0 0 8px #0e639c}
+.op-target{position:absolute;left:100px;top:40px;width:90px;height:32px;border-radius:4px;background:#0e639c;color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px}
+.op-item[data-op=cursor].active .op-cursor{left:145px;top:55px}
+.op-ring{position:absolute;left:135px;top:45px;width:30px;height:30px;border:2px solid #9cdcfe;border-radius:50%;opacity:0}
+.op-item[data-op=cursor].active .op-ring{animation:op-ring .8s ease-out infinite}
+@keyframes op-ring{0%{transform:scale(.4);opacity:1}100%{transform:scale(2.2);opacity:0}}
+.op-steps{display:flex;gap:6px;padding:14px 8px}.op-step{flex:1;height:22px;background:#333;border-radius:3px;color:#858585;font-size:9px;display:flex;align-items:center;justify-content:center;transition:background .3s,color .3s}
+.op-item[data-op=steps].active .op-step.on{background:#0e639c;color:#fff}
+.op-progress{height:4px;background:#333;margin:0 8px;border-radius:2px;overflow:hidden}.op-progress-fill{height:100%;width:0;background:#9cdcfe;transition:width 1.6s linear}
+.op-item[data-op=steps].active .op-progress-fill{width:100%}
+.op-diff{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px;font:10px/1.5 ui-monospace,monospace}
+.op-diff pre{margin:0;color:#9cdcfe;background:#333;padding:6px;border-radius:3px;max-height:70px}
+.op-diff .line-add{background:#1e4620;color:#b5cea8}
+.op-item[data-op=diff].active .line-add{animation:op-flash 1s ease-in-out infinite}
+@keyframes op-flash{0%,100%{opacity:1}50%{opacity:.35}}
+.op-track{height:6px;background:#333;margin:26px 10px 8px;border-radius:3px;position:relative}
+.op-marker{position:absolute;top:-6px;width:10px;height:18px;background:#9cdcfe;border-radius:2px;left:0;transition:left .6s ease}
+.op-item[data-op=replay].active .op-marker{animation:op-scrub 2s linear infinite}
+@keyframes op-scrub{from{left:0}to{left:95%}}
+.op-ticks{display:flex;justify-content:space-around;color:#858585;font:9px ui-monospace,monospace;padding:0 10px}
+.op-gate{display:flex;gap:6px;align-items:center;justify-content:center;height:100%;font-size:11px}
+.op-badge{padding:4px 8px;border-radius:10px;background:#333;color:#858585;transition:background .3s,color .3s}
+.op-item[data-op=approval].active .op-badge.done{background:#1e4620;color:#b5cea8}
+.op-item[data-op=approval].active .op-badge.now{animation:op-badge .8s ease-in-out infinite}
+@keyframes op-badge{0%,100%{background:#0e639c;color:#fff}50%{background:#569cd6}}
 </style></head><body><div class="wrap">
 <h1>Folio 交互特效 Mockup</h1>
 <div class="meta">目标：<code>${escapeHtml(relative)}</code> · 基准 mtime：<code>${escapeHtml(mtimeMs)}</code> · 改动说明：${escapeHtml(changeNote || '未填写')}</div>
@@ -151,10 +205,14 @@ ${showcaseKeyframes()}
 <h2 class="warn">合规提示（folio-ui 技能硬约束）</h2><ul>${rules.map(r => '<li>' + escapeHtml(r) + '</li>').join('')}</ul></div>
 </div>
 <h2>确认凭证（同意后把此 token 交给 folio_studio 的 apply op）</h2>
+<div class="token">${escapeHtml(token)}</div>
+<h2>agent 操作动画表现（业界借鉴 · 依次演示）</h2>
+<div class="op-bar"><button id="op-play-all">▶ 依次演示五类</button><button id="op-stop" class="ghost">停止</button><span class="op-status" id="op-status">共 ${AGENT_OP_SHOWCASE.length} 类 · 等待演示</span></div>
+<div class="op-grid" id="op-grid">${agentOpHtml()}</div>
+<div id="op-demos">${agentOpDemoHtml()}</div>
 <h2>动画表现清单（依次展示）</h2>
 <div class="fx-bar"><button id="fx-play-all">▶ 依次播放全部</button><button id="fx-stop" class="ghost">停止</button><span class="fx-status" id="fx-status">共 ${ANIMATION_SHOWCASE.length} 种表现 · 等待播放</span></div>
 <div class="fx-grid" id="fx-grid">${showcaseHtml()}</div>
-<div class="token">${escapeHtml(token)}</div>
 <h2>原始 RML 源码（只读）</h2><pre>${escapeHtml(text)}</pre>
 <h2>原 &lt;style&gt;（只读）</h2><pre>${escapeHtml(style)}</pre>
 </div><script>
@@ -179,6 +237,20 @@ document.getElementById('fx-play-all').onclick = () => {
 };
 document.getElementById('fx-stop').onclick = stopFx;
 items.forEach((el, i) => { el.onclick = () => { stopFx(); showFx(i); const box = el.querySelector('.fx-box'); box.style.animation = 'none'; void box.offsetWidth; box.style.animation = ''; }; });
+const opItems = [...document.querySelectorAll('.op-item')];
+const opDemos = [...document.querySelectorAll('.op-demo-content')];
+for (const el of opItems) { const d = opDemos.find(x => x.dataset.for === el.dataset.op); if (d) el.querySelector('.op-demo').appendChild(d); }
+const opStatus = document.getElementById('op-status');
+let opTimer = null, opIndex = 0;
+const showOp = i => { opItems.forEach((el, n) => el.classList.toggle('active', n === i)); const x = ${JSON.stringify(AGENT_OP_SHOWCASE.map(x => x.name))}[i]; opStatus.textContent = '[' + (i + 1) + '/' + opItems.length + '] ' + x; if (i === 1) { const ss = opItems[1].querySelectorAll('.op-step'); ss.forEach((s, n) => setTimeout(() => s.classList.add('on'), n * 260)); } };
+const stopOp = () => { if (opTimer) { clearTimeout(opTimer); opTimer = null; } opItems.forEach(el => el.classList.remove('active')); opItems[1]?.querySelectorAll('.op-step').forEach(s => s.classList.remove('on')); opStatus.textContent = '已停止 · 共 ' + opItems.length + ' 类'; };
+document.getElementById('op-play-all').onclick = () => {
+	stopOp(); opIndex = 0;
+	const tick = () => { if (opIndex >= opItems.length) { opStatus.textContent = '演示完毕 · 轨迹 ' + ${playbackDemoSteps().length} + ' 步'; return; } showOp(opIndex); opIndex++; opTimer = setTimeout(tick, 2200); };
+	tick();
+};
+document.getElementById('op-stop').onclick = stopOp;
+opItems.forEach((el, i) => { el.onclick = () => { stopOp(); showOp(i); }; });
 })();
 </script></body></html>`;
 }

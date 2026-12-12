@@ -10,7 +10,8 @@
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./folio-tools": "./lib/folio-tools.js",
-    "./mockup": "./lib/mockup.js"
+    "./mockup": "./lib/mockup.js",
+    "./operation-trace": "./lib/operation-trace.js"
   },
   "files": [
     "lib/index.js",
@@ -20,6 +21,8 @@
     "lib/frame.html.js",
     "lib/folio-tools.js",
     "lib/mockup.js",
+    "lib/operation-trace.js",
+    "AGENT-OP-ANIMATION-RESEARCH.md",
     "cordis.patch.yml",
     "README.md"
   ],
