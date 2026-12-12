@@ -4541,6 +4541,10 @@ var ProjectRegistry = class {
 	find(cwd) {
 		return this.byRoot(findProjectRoot(cwd));
 	}
+	/** 显式交接总管：只改注册表里的 master，不碰任务 / 认领 / 闸门。 */
+	setMaster(id, master) {
+		return Number(this.db.prepare("UPDATE projects SET master = ? WHERE id = ? AND status = 'active'").run(master, id).changes) > 0;
+	}
 	/** 登记（已登记就原样返回）：ID 撞了就加哈希。master：总管会话 ID（用户自己建的会话是宿主起的 ID；不给就等于项目 ID）。 */
 	ensure(cwd, master) {
 		const root = findProjectRoot(cwd);
@@ -4813,6 +4817,7 @@ function apply(ctx, config = {}) {
 				projectRoot: project.root,
 				memberPreset: config.projectMemberPreset ?? "workspace-write",
 				prepareBotMember: (member) => prepareBotMember(member.id, member.title, member.requirements),
+				handoverMaster: (input) => handoverMaster(u, input),
 				masterPreset: masterPresetOf(config)
 			} : {},
 			patrol: async () => ({
@@ -5114,6 +5119,27 @@ function apply(ctx, config = {}) {
 		}
 		return rec.result;
 	}
+	async function handoverMaster(u, input) {
+		const to = String(input?.to ?? "");
+		const from = String(input?.from ?? "");
+		const root = String(input?.cwd ?? "");
+		const p = u.project;
+		if (!p || p.root !== root) return { ok: false, error: "项目根不匹配，未交接" };
+		if (from !== p.master) return { ok: false, error: "调用方不是注册表里的当前总管，未交接" };
+		let observed;
+		try { observed = await ports.resolve(to); } catch { return { ok: false, error: "新总管会话不可解析，未交接" }; }
+		if (observed?.header?.agentPreset !== MASTER_PRESET || observed?.header?.cwd !== root) return { ok: false, error: "新总管必须是同项目根下的总管预设会话，未交接" };
+		if (!registry.setMaster(p.id, to)) return { ok: false, error: "项目注册表未更新，未交接" };
+		u.project = { ...p, master: to };
+		u.core.opts.masterId = to;
+		const oldAgent = ctx.agents.get?.(from);
+		if (oldAgent) undecorate(oldAgent);
+		if (u.core.store.getSession(from)) u.core.store.closeSession(from, bjtIso(systemClock()));
+		decorateLive(to);
+		log("总管交接 %s：%s -> %s", p.id, from, to);
+		return { ok: true, from, to, project: p.id, root };
+	}
+
 	async function openOrRecord(session, via) {
 		const id = String(session?.id ?? "");
 		const preset = session?.header?.agentPreset;
@@ -5150,7 +5176,7 @@ function apply(ctx, config = {}) {
 					existing: had.master
 				}
 			});
-			tellLoose(id, `second-master:${id}`, `这个目录属于项目 ${had.id}（项目根 ${had.root}），它已经有总管 ${had.master}。这个会话**不会**被当成总管：要派活、看看板请到总管会话里；要加成员，请总管用 master_spawn。`, "inject");
+			tellLoose(id, `second-master:${id}`, `这个目录属于项目 ${had.id}（项目根 ${had.root}），它已经有总管 ${had.master}。这个会话**不会**被当成总管：要派活、看看板请到总管会话里；要加成员，请总管用 master_spawn。若旧总管已归档，请总管用 master_handover 把项目交接给本会话。`, "inject");
 			return {
 				refused: "second-master",
 				project: had.id

@@ -157,6 +157,16 @@ test('foreign jobs and ordinary approval requests remain with the host', () => {
   assert.equal(guard('exec', 'owner', 'pwsh', { command: 'npm test', sandbox_permissions: 'workspace-write' }), undefined);
 });
 
+test('project master handover is an explicit master tool with roster and registry wiring', () => {
+  const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
+  const core = readFileSync(new URL('../vssaros-master/lib/doctor-Oan5BeeQ.js', import.meta.url), 'utf8');
+  assert.match(core, /name: "master_handover"/);
+  assert.match(source, /async function handoverMaster\(/);
+  assert.match(source, /registry\.setMaster\(/);
+  assert.match(core, /project\/handover/);
+  assert.match(source, /handoverMaster: \(input\) => handoverMaster\(u, input\)/);
+  assert.match(source, /master_handover 把项目交接给本会话/);
+});
 test('host wiring preserves prior checks, fallthrough and report protocol', () => {
   const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
   const hook = source.slice(source.indexOf('ctx.on("tools/pre-execute"'), source.indexOf('ctx.on("tools/post-execute"'));

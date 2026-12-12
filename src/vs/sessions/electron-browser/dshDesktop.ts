@@ -15,7 +15,7 @@
 
 import { popup } from '../../base/parts/contextmenu/electron-browser/contextmenu.js';
 import { ElectronIPCMainProcessService } from '../../platform/ipc/electron-browser/mainProcessService.js';
-import { localize } from '../../nls.js';
+import { getNLSMessages } from '../../nls.js';
 import { webFrame } from '../../base/parts/sandbox/electron-browser/globals.js';
 import { DSH_DESKTOP_CAPTION_H, DSH_DESKTOP_SPLIT_LIMIT, DSH_HARNESS_CHANNEL, DshHarnessChannelCommand, DshHarnessChannelEvent, IDshHostStatus, IDshViewBounds } from '../contrib/dshHarness/common/dshHarness.js';
 import type { IDshViewInfo } from '../contrib/dshHarness/common/dshHarness.js';
@@ -31,6 +31,20 @@ const SPLIT_GAP = 8;
 const MIN_CHAT_WIDTH = 200;
 const MIN_CHAT_HEIGHT = 160;
 const CLOSE_GRACE_MS = 15_000;
+
+/** B 方案轻壳由 `dshDesktopWindowMainService` 直接 `loadURL`，没有 `sessions.ts` 那步 NLS 注入
+ *  ⇒ `globalThis._VSCODE_NLS_MESSAGES` 缺位，而 esbuild --nls 把文案编译成 `localize(索引, null)`。
+ *  `lookupMessage` 在「消息缺失 + fallback 为 null」时会抛 `!!! NLS MISSING: n !!!`，
+ *  `layout()` 正是在 `panes.push` 处被它中断 ⇒ `chrome.update` 永不执行，标题栏整条消失（安装版空条事故）。
+ *  这里统一走带字符串兜底的包装：有语言包用语言包，没有就用源码里的文案，绝不抛错。 */
+function shellLocalize(index: number | string, fallback: string, ...args: unknown[]): string {
+	const localized = typeof index === 'number' ? getNLSMessages()?.[index] : undefined;
+	const message = typeof localized === 'string' ? localized : fallback;
+	return message.replace(/\{(\d+)\}/g, (match, rest: string) => {
+		const value = args[Number(rest[0])];
+		return typeof value === 'string' || typeof value === 'number' ? String(value) : match;
+	});
+}
 
 interface ISplitSnapshot {
 	readonly tree: DshSplitNode | undefined;
@@ -468,7 +482,7 @@ async function main(): Promise<void> {
 			const rect = hole?.id === id ? holeViewRect(geo, hole.zone) : geo.view;
 			if (rect) { place(id, rect, zoom); }
 			setVisible(id, !!rect);
-			panes.push({ id, title: titles.get(id) ?? localize('dsh.desktop.chatPane', "聊天"), meta: '', geo });
+			panes.push({ id, title: titles.get(id) ?? shellLocalize('dsh.desktop.chatPane', "聊天"), meta: '', geo });
 		}
 		const model: IDshChromeModel = { origin: main, zoom, main,
 			mainDivider: tree ? { x: main.x + main.width, y: main.y, width: SPLIT_GAP, height: main.height } : undefined,
@@ -476,7 +490,7 @@ async function main(): Promise<void> {
 		chrome.update(model);
 		lastChromeModel = model;
 	};
-	const noRoom = () => chrome.toast(localize('dsh.desktop.noSplitRoom', "空间不足，无法拆分窗格。"), false);
+	const noRoom = () => chrome.toast(shellLocalize('dsh.desktop.noSplitRoom', "空间不足，无法拆分窗格。"), false);
 	const fits = (candidate: DshSplitNode) => {
 		const { content } = getAreas(true);
 		return [...computePaneGeometry(candidate, content, SPLIT_GAP, DESKTOP_PANE_HEAD_H).panes.values()]
@@ -490,7 +504,7 @@ async function main(): Promise<void> {
 	const addChatPane = async (target?: string, zone?: DshDropZone) => {
 		if (adding || !viewVisible || disposed) { return; }
 		if (leaves().length >= DSH_DESKTOP_SPLIT_LIMIT) {
-			chrome.toast(localize('dsh.desktop.splitLimit', "最多可打开 {0} 个附加聊天窗格。", DSH_DESKTOP_SPLIT_LIMIT), false);
+			chrome.toast(shellLocalize('dsh.desktop.splitLimit', "最多可打开 {0} 个附加聊天窗格。", DSH_DESKTOP_SPLIT_LIMIT), false);
 			return;
 		}
 		const makeTree = (id: string) => {
@@ -517,13 +531,13 @@ async function main(): Promise<void> {
 			remember();
 			tree = next;
 			maxId = undefined;
-			titles.set(id, localize('dsh.desktop.numberedChatPane', "聊天 {0}", ++sequence));
+			titles.set(id, shellLocalize('dsh.desktop.numberedChatPane', "聊天 {0}", ++sequence));
 			layout();
 			activeViewId = id;
 			focusView();
 		} catch (error) {
 			log(error);
-			chrome.toast(localize('dsh.desktop.splitFailed', "无法打开新的聊天窗格。"), false);
+			chrome.toast(shellLocalize('dsh.desktop.splitFailed', "无法打开新的聊天窗格。"), false);
 		} finally {
 			adding = false;
 		}
@@ -568,7 +582,7 @@ async function main(): Promise<void> {
 		}
 		layout();
 		focusView();
-		chrome.toast(localize('dsh.desktop.paneClosed', "已关闭窗格，会话仍保留。"), true);
+		chrome.toast(shellLocalize('dsh.desktop.paneClosed', "已关闭窗格，会话仍保留。"), true);
 	};
 	const changeTree = (next: DshSplitNode | undefined) => {
 		if (!next) { return; }
@@ -614,22 +628,22 @@ async function main(): Promise<void> {
 			const multiple = leaves().length > 1;
 			const dock = (zone: DshDropZone) => { if (tree) { changeTree(dockSplitLeaf(tree, id, zone)); } };
 			return [
-				{ label: localize('dsh.desktop.splitRight', "向右拆分"), click: () => { void addChatPane(id, 'right'); } },
-				{ label: localize('dsh.desktop.splitDown', "向下拆分"), click: () => { void addChatPane(id, 'bottom'); } },
-				{ label: maxId === id ? localize('dsh.desktop.restorePane', "还原窗格") : localize('dsh.desktop.maximizePane', "最大化窗格"), click: () => toggleMax(id) },
+				{ label: shellLocalize('dsh.desktop.splitRight', "向右拆分"), click: () => { void addChatPane(id, 'right'); } },
+				{ label: shellLocalize('dsh.desktop.splitDown', "向下拆分"), click: () => { void addChatPane(id, 'bottom'); } },
+				{ label: maxId === id ? shellLocalize('dsh.desktop.restorePane', "还原窗格") : shellLocalize('dsh.desktop.maximizePane', "最大化窗格"), click: () => toggleMax(id) },
 				{ type: 'separator' },
-				{ label: localize('dsh.desktop.dockLeft', "停靠左侧"), enabled: multiple, click: () => dock('left') },
-				{ label: localize('dsh.desktop.dockRight', "停靠右侧"), enabled: multiple, click: () => dock('right') },
-				{ label: localize('dsh.desktop.dockTop', "停靠上方"), enabled: multiple, click: () => dock('top') },
-				{ label: localize('dsh.desktop.dockBottom', "停靠下方"), enabled: multiple, click: () => dock('bottom') },
-				{ label: localize('dsh.desktop.equalize', "平均分配"), enabled: multiple, click: () => { if (tree) { changeTree(equalizeSplitSizes(tree)); } } },
-				{ label: localize('dsh.desktop.arrange', "自动排列"), enabled: multiple, click: () => {
+				{ label: shellLocalize('dsh.desktop.dockLeft', "停靠左侧"), enabled: multiple, click: () => dock('left') },
+				{ label: shellLocalize('dsh.desktop.dockRight', "停靠右侧"), enabled: multiple, click: () => dock('right') },
+				{ label: shellLocalize('dsh.desktop.dockTop', "停靠上方"), enabled: multiple, click: () => dock('top') },
+				{ label: shellLocalize('dsh.desktop.dockBottom', "停靠下方"), enabled: multiple, click: () => dock('bottom') },
+				{ label: shellLocalize('dsh.desktop.equalize', "平均分配"), enabled: multiple, click: () => { if (tree) { changeTree(equalizeSplitSizes(tree)); } } },
+				{ label: shellLocalize('dsh.desktop.arrange', "自动排列"), enabled: multiple, click: () => {
 					const { content } = getAreas(true);
 					changeTree(buildArrangedTree(leaves(), content.width / Math.max(1, content.height)));
 				} },
 				{ type: 'separator' },
-				{ label: localize('dsh.desktop.closeOtherPanes', "关闭其他窗格"), enabled: multiple, click: () => close(leaves().filter(other => other !== id)) },
-				{ label: localize('dsh.desktop.closePane', "关闭窗格"), click: () => close([id]) },
+				{ label: shellLocalize('dsh.desktop.closeOtherPanes', "关闭其他窗格"), enabled: multiple, click: () => close(leaves().filter(other => other !== id)) },
+				{ label: shellLocalize('dsh.desktop.closePane', "关闭窗格"), click: () => close([id]) },
 			];
 		},
 		undo,

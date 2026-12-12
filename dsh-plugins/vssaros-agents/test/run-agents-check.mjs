@@ -672,6 +672,8 @@ check('侧栏 SSR 版（lib/sideview.js）已随工作台删除', !fs.existsSync
 		// ★ 2026-11-09：多飞书应用回归（幂等键按应用 / 辅助键隔离 / 锁原子）必须进 CI，
 		//   原来只在文件自身注释里写了跑法 ⇒ 默认 npm run check 根本不跑它。
 		'feishu-multi-app.test.mjs',
+		// ★ 2026-12-12：官方飞书插件统一认证链路（CLI 事件流 / 凭据回落 / 出站身份适配）
+		'feishu-official-cli.test.mjs',
 		// ★ 2026-11-10：IM 回复回收（真机「Bot 答了但飞书没收到」）必须进 CI。
 		'im-reply-collector.test.mjs',
 		'host-self-watch.test.mjs', 'rooms.test.mjs', 'rooms-restart.test.mjs', 'room-budget.test.mjs',

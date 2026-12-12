@@ -2061,6 +2061,12 @@ var Core = class {
 				run: (a, caller) => this.close(obj(a), caller)
 			},
 			{
+				name: "master_handover",
+				description: "把项目总管显式交接给同项目根下另一个总管预设会话；任务、认领、闸门保持不变。",
+				parameters: schema({ to: S("新总管会话 ID"), reason: S("交接原因（可选）") }, ["to"]),
+				run: (a, caller) => this.handover(obj(a), caller)
+			},
+			{
 				name: "master_review",
 				description: "验收：通过或打回一个闸门 / 任务，结果会发给负责的执行会话。final=true 表示整个任务完成。轻任务也要用它记一笔（回报「完成」时已结案，验收通过保持完成、打回会重新打开）。",
 				parameters: schema({
@@ -2705,6 +2711,25 @@ var Core = class {
 			id,
 			closed
 		};
+	}
+
+	/** 显式交接：注册表切换由宿主层完成；这里只更新花名册与事件，保持任务/认领/闸门不变。 */
+	async handover(a, caller) {
+		if (caller !== this.masterId) throw new ToolInputError("只有当前总管能交接项目");
+		const to = str(a, "to", { required: true });
+		const reason = str(a, "reason", { max: 200 }) ?? "";
+		if (to === this.masterId) throw new ToolInputError("新总管不能是当前总管");
+		const root = this.opts.projectRoot;
+		if (!root) throw new ToolInputError("旧单元不支持总管交接");
+		const handoverMaster = this.opts.handoverMaster;
+		if (typeof handoverMaster !== "function") throw new ToolInputError("当前宿主不支持总管交接");
+		const result = await handoverMaster({ to, reason, cwd: root, from: this.masterId });
+		if (!result?.ok) throw new ToolInputError(result?.error ?? "总管交接失败");
+		const at = bjtIso(this.clock());
+		this.store.upsertSession({ id: to, role: "master", title: "总管", cwd: root, handbook: null, created_at: at });
+		this.store.setMeta(`handover:${this.masterId}`, JSON.stringify({ from: this.masterId, to, at, reason }));
+		this.store.addEvent({ at, session: to, type: "project/handover", data: { from: this.masterId, to, reason, cwd: root } });
+		return { handedOver: true, from: this.masterId, to, reason };
 	}
 	async review(a, caller) {
 		const task = str(a, "task", {

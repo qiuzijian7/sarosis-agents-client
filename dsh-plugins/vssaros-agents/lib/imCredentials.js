@@ -27,6 +27,8 @@ import { renameWithRetry } from './atomicWrite.js';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { resolveOfficialAccount, resolveOfficialCli } from './adapters/feishuCliTransport.js';
+
 import { dataRootOf } from './store.js';
 import { IM_PLATFORM_KEYS, platformDefOf } from './imPlatforms.js';
 
@@ -120,6 +122,26 @@ export async function resolvePlatform(config, platform, deps = {}) {
 		return { platform: def.key, values: { ...envSec }, configured: true, source: 'env' };
 	}
 
+	/* ★ 2026-12-12「统一走官方飞书插件」：三档本地凭据都没有时，不再直接判未配置 ——
+	   官方插件（@deepseek-ai/dsh-feishu）在插件页完成的应用关联/用户登录同样能收发消息。
+	   这里只从官方 CLI 的 config show 读公开字段（appId / profile），不碰 secret；
+	   返回值里 appSecret 故意留空：出站与入站都改为 spawn 官方 CLI，不需要明文密钥。
+	   ⚠ 用户自填的 dsh/config/env 凭据仍优先（上面的顺序不变），老行为不受影响。 */
+	if (def.key === 'feishu') {
+		try {
+			const exe = await resolveOfficialCli(deps.larkCliPath);
+			const official = await resolveOfficialAccount({ executable: exe });
+			if (official.configured) {
+				return {
+					platform: def.key,
+					values: { appId: official.appId, appSecret: '', cliPath: exe, profile: official.profile },
+					configured: true,
+					source: 'official',
+				};
+			}
+		} catch { /* 官方 CLI 不可用 ⇒ 保持 none，不抛 */ }
+	}
+
 	return { platform: def.key, values: {}, configured: false, source: 'none' };
 }
 
@@ -129,6 +151,8 @@ export async function resolveFeishu(config, deps = {}) {
 	return {
 		appId: String(r.values.appId ?? ''),
 		appSecret: String(r.values.appSecret ?? ''),
+		cliPath: String(r.values.cliPath ?? ''),
+		profile: String(r.values.profile ?? ''),
 		configured: r.configured,
 		source: r.source,
 	};

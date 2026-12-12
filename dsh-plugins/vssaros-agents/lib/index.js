@@ -70,6 +70,8 @@ import { createFeishuGateway, createSdkTransport } from './adapters/feishuInboun
    这套协议（协议出处见 `feishuWsFrames.js` 头注释）是**真收到过事件**的。
    ⇒ 自研实现优先；`createSdkTransport` 保留在 `feishuInbound.js` 里，要切回改下面这一行即可。 */
 import { createRawWsTransport } from './adapters/feishuRawWs.js';
+/* ★ 2026-12-12「统一走官方飞书插件」：官方 lark-cli 的事件流 transport（凭据由官方插件保管）。 */
+import { createOfficialCliTransport } from './adapters/feishuCliTransport.js';
 /* Telegram 适配器（2026-10-27）：纯 HTTP 长轮询，不需要 SDK —— 用来证明"加渠道只写薄适配器"。 */
 import { createHttpTransport, createTelegramAdapter, createTelegramGateway } from './adapters/telegram.js';
 import { createDiscordAdapter, createDiscordGateway } from './adapters/discord.js';
@@ -1532,12 +1534,28 @@ function applyTopLevel(ctx, config) {
 		})
 		.catch(() => undefined);
 
+	/** 按凭据来源选 transport：官方插件登录态 ⇒ 官方 CLI 事件流；自填 App Secret ⇒ 原自研 WS。 */
+	const feishuTransportFor = async (credentialResolver) => {
+		const app = await credentialResolver().catch(() => null);
+		if (app && app.configured && !String(app.appSecret ?? '').trim()) {
+			return createOfficialCliTransport({
+				executable: String(app.cliPath ?? '').trim(),
+				profile: String(app.profile ?? '').trim(),
+			});
+		}
+		return createRawWsTransport({ resolve: credentialResolver });
+	};
+
 	state.feishuInbound = createFeishuGateway({
-		/* ★ 2026-10-29：默认**自研协议**实现（理由见上面 import 处注释）。
-		   要切回官方 SDK：把下面换成 `createSdkTransport({ resolve: () => resolveFeishu(config), importSdk: state.feishuImportSdk })`。 */
-		transport: createRawWsTransport({
-			resolve: () => resolveFeishu(config),
-		}),
+		/* ★ 2026-12-12：默认走官方 lark-cli 的 event consume（以官方飞书插件为认证基础）。
+		   官方插件在插件页完成应用关联/登录，凭据进 keychain；这里不再要求用户另填 App Secret。
+		   用户仍在「设置 → 渠道」自填 App ID/Secret 时，保留原来的自研 WS transport（老行为不变）。 */
+		transport: {
+			async start(params) {
+				const t = await feishuTransportFor(() => resolveFeishu(config));
+				return t.start(params);
+			},
+		},
 		/* ★ 2026-11-09：默认网关也必须**打上连接身份**。原来只传 msg（无 appId），
 		   路由把空应用折成「当前实时默认应用」；用户把默认应用 A 改成 B 但没重启连接时，
 		   A 连接收到的事件会被派给 B 的绑定并用 B 的 token 回复（串台）。
@@ -1567,7 +1585,12 @@ function applyTopLevel(ctx, config) {
 	state.feishuApps = createFeishuAppInbounds({
 		defaultGateway: state.feishuInbound,
 		makeGateway: (appId) => createFeishuGateway({
-			transport: createRawWsTransport({ resolve: () => resolveFeishuApp(config, appId) }),
+			transport: {
+				async start(params) {
+					const t = await feishuTransportFor(() => resolveFeishuApp(config, appId));
+					return t.start(params);
+				},
+			},
 			onMessage: (msg) => state.bindingHub.handleInbound({ ...msg, appId }),
 			onRaw: (payload) => feishuEventBus().publish(appId, payload),
 			log: (level, msg) => {

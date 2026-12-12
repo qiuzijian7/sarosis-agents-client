@@ -100,7 +100,7 @@ describe('the Feishu app of the Source', () => {
       .rejects.toEqual(setupError('feishuAppMissing', { app: 'cli_unknown' }))
     expect(profiles.create).not.toHaveBeenCalled()
   })
-  it('reports a profile lark-cli could not add, a profile of another app, and a profile allowing user identities', async () => {
+  it('reports a profile lark-cli could not add, a profile of another app, and accepts any strict mode (official plugin owns auth)', async () => {
     const failing: LarkProfiles = { secret: () => 's3cret', create: async () => { throw new Error('lark-cli profile add exited with 1: bad secret') } }
     await expect(resolveFeishuBot(machine(), { cli: 'lark-cli', appId: 'cli_new' }, lark([{ name: 'cli_main', appId: 'cli_main' }]).probe, dir, failing))
       .rejects.toEqual(setupError('feishuProfileFailed', { app: 'cli_new', output: expect.not.stringContaining('s3cret') }))
@@ -111,9 +111,10 @@ describe('the Feishu app of the Source', () => {
     odd.profiles[1]!.appId = 'cli_other'
     await expect(resolveFeishuBot(machine(), { cli: 'lark-cli', appId: 'cli_x' }, probe, dir, keeping({}).profiles))
       .rejects.toEqual(setupError('feishuAppMismatch', { app: 'cli_x', profile: 'cli_x', actual: 'cli_other' }))
+    /* ★ 2026-12-12：不再要求 strict-mode=bot；官方飞书插件用用户身份登录，off/user 均兼容。 */
     const loose = lark([{ name: 'cli_main', appId: 'cli_main' }, { name: 'cli_loose', appId: 'cli_loose', mode: 'off' }])
     await expect(resolveFeishuBot(machine(), { cli: 'lark-cli', appId: 'cli_loose' }, loose.probe, dir, keeping({}).profiles))
-      .rejects.toEqual(setupError('feishuUserIdentity', { mode: 'off' }))
+      .resolves.toMatchObject({ appId: 'cli_loose' })
   })
 })
 

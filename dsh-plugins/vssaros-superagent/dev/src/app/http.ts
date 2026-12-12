@@ -324,7 +324,7 @@ function routes(runtime: HttpHost): Routes {
     'POST sources/feishu/cli-check': async ({ body }) =>
       runtime.cli.check(z.object({ update: z.boolean().optional() }).parse(await body()).update ?? false, feishuAppOf(runtime)),
     'POST sources/feishu/cli-apply': async ({ body }) => {
-      const request = z.object({ action: z.enum(['strict-bot', 'update']), confirm: z.literal(true) }).parse(await body())
+      const request = z.object({ action: z.enum(['update']), confirm: z.literal(true) }).parse(await body())
       return runtime.cli.apply(request.action, request.confirm, feishuAppOf(runtime))
     },
     'GET sources/tapd/credentials': () => tapdCredentialStatus(),

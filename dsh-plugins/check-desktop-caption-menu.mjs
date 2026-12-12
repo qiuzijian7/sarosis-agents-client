@@ -213,6 +213,10 @@ check('B 方案壳：分屏格子标题栏兜底 + DOM 自愈（安装版空条�
 	assert.ok(/reconcilePanes/.test(shell) && /DshHarnessChannelCommand.ListViews/.test(shell), '壳页必须用 ListViews 反推与主进程脱节的 pane 视图');
 	assert.ok(/checkPaneHeads/.test(shell) && /setInterval\(\(\) => \{ layout\(\); checkPaneHeads\(\);/.test(shell), '自愈必须并进 500ms 巡检（不能挂在有防抖的 layout 里）');
 	assert.ok(/paneHeadRetries/.test(shell) && /chrome\.update\(model\)/.test(shell), '自愈必须重放同一个 model 且有次数上限');
+	// ★ 安装版空条真因：轻壳没有 NLS 注入，esbuild --nls 把文案编译成 localize(索引, null)，
+	//   lookupMessage 抛错 ⇒ layout() 在 panes.push 处中断 ⇒ chrome.update 从不执行。
+	assert.ok(/function shellLocalize\(/.test(shell) && /getNLSMessages\(\)\?\.\[index\]/.test(shell), '轻壳必须用带 fallback 的 shellLocalize（NLS 缺位时不抛错）');
+	assert.ok(!/[^n]localize\('dsh\.desktop\./.test(shell), '轻壳不许直接用会抛 NLS MISSING 的 localize(索引, ...)');
 });
 
 // ─── 执行 ──────────────────────────────────────────────────────────────────
