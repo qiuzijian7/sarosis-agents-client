@@ -243,6 +243,11 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 
 		function FolioDesigner(props) {
 			const [state, update] = useFolioState();
+			const [bootKey, setBootKey] = React.useState(0);
+			const [pickerOpen, setPickerOpen] = React.useState(false);
+			const [pickerProjects, setPickerProjects] = React.useState([]);
+			const [pickerInput, setPickerInput] = React.useState('');
+			const [pickerError, setPickerError] = React.useState('');
 			const frameRef = React.useRef(null);
 			const bootPayloadRef = React.useRef(null);
 			const nonceRef = React.useRef('folio-' + Math.random().toString(36).slice(2));
@@ -439,11 +444,6 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 		};
 		const TABS = { left: ['Files', 'Library'], center: ['Canvas', 'Docs'], bottom: ['Code', 'Problems', 'Activity', 'Screen Reader', 'Terminal'], rightTop: ['Outline'], rightBottom: ['Properties', 'Data'] };
 		const [ui, setUi] = React.useState({ left: 'Files', center: 'Canvas', bottom: 'Code', rightTop: 'Outline', rightBottom: 'Properties', mode: 'edit', canvasFullscreen: false });
-			const [bootKey, setBootKey] = React.useState(0);
-			const [pickerOpen, setPickerOpen] = React.useState(false);
-			const [pickerProjects, setPickerProjects] = React.useState([]);
-			const [pickerInput, setPickerInput] = React.useState('');
-			const [pickerError, setPickerError] = React.useState('');
 		const [hint, setHint] = React.useState('');
 		const [messagesOpen, setMessagesOpen] = React.useState(false);
 		const [messages, setMessages] = React.useState([]);
