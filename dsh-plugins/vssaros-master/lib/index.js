@@ -5232,6 +5232,29 @@ function apply(ctx, config = {}) {
 			master: id
 		};
 	}
+	/** 启动自愈：重启不会重放 agent-preset/selected 事件 ⇒ 已选总管预设却没登记的会话要重新判定一次。 */
+	async function reopenSelectedMasters() {
+		if (config.projects === false) return;
+		let items;
+		try { items = (await ctx.sessionController.list({}, AbortSignal.timeout(15e3)))?.items ?? []; }
+		catch (e) { warn("启动复查总管预设失败：%s", String(e)); return; }
+		for (const it of items) {
+			const id = String(it?.sessionId ?? "");
+			if (!id || unitList().some(u => u.core.roleOf(id))) continue;
+			let session;
+			try { const r = await ctx.sessionController.resolveAgent(id); if ("error" in r) continue; session = r.agent?.session; }
+			catch { continue; }
+			const preset = session?.header?.agentPreset;
+			const cwd = session?.header?.cwd ?? it.cwd;
+			if (preset !== MASTER_PRESET || !cwd) continue;
+			try {
+				const result = await onSessionCreated({ id, header: { ...session?.header ?? {}, cwd, agentPreset: preset } }, "startup-replay");
+				if (result?.refused) log("启动复查 %s：%s", id, String(result.refused));
+				else log("启动复查重新开张 %s（项目根 %s）", id, cwd);
+			} catch (e) { warn("启动复查开张失败 %s：%s", id, String(e?.stack ?? e)); }
+		}
+	}
+
 	if (config.projects !== false) ctx.on("session/created", (session) => {
 		onSessionCreated(session).catch((e) => warn("开张失败：%s", String(e?.stack ?? e)));
 	});
@@ -5710,6 +5733,7 @@ ${list}
 		} catch (e) {
 			warn("项目 %s 的总管：%s", u.key, String(e));
 		}
+		await reopenSelectedMasters();
 		decorateLive();
 		try {
 			const bound = ports.rebindSessionRoots(rosterIds());
