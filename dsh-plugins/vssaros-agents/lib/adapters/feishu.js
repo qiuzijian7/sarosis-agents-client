@@ -25,6 +25,8 @@
 //   ⇒ 路由层（bindings.js）不知道任何平台细节。
 import { createHmac } from 'node:crypto';
 
+import { resolveOfficialCli, runOfficialCli } from './feishuCliTransport.js';
+
 const FEISHU_API_ROOT = 'https://open.feishu.cn/open-apis';
 
 /**
@@ -73,10 +75,14 @@ export function createFeishuAdapter({ fetchImpl = globalThis.fetch, now = () => 
 	async function appCredentials(appId) {
 		if (typeof resolveApp !== 'function') { return null; }
 		const app = await resolveApp(String(appId ?? '').trim()).catch(() => null);
-		if (!app || !app.configured || !String(app.appId || '').trim() || !String(app.appSecret || '').trim()) {
-			return null;
-		}
-		return { appId: String(app.appId).trim(), appSecret: String(app.appSecret).trim() };
+		if (!app || !app.configured || !String(app.appId || '').trim()) { return null; }
+		return {
+			appId: String(app.appId).trim(),
+			appSecret: String(app.appSecret ?? '').trim(),
+			cliPath: String(app.cliPath ?? '').trim(),
+			profile: String(app.profile ?? '').trim(),
+			source: String(app.source ?? '').trim(),
+		};
 	}
 
 	async function tenantToken(app) {
@@ -108,6 +114,11 @@ export function createFeishuAdapter({ fetchImpl = globalThis.fetch, now = () => 
 				? `unavailable：这条绑定用的飞书应用 ${String(ctx.appId).trim()} 没有配置 App Secret`
 				: 'unavailable：这条绑定没有 webhook URL，且「设置 → 渠道」里没有飞书应用凭据（App ID / App Secret）');
 		}
+		/* ★ 2026-12-12：官方插件登录态（source=official）没有 App Secret 明文 ⇒
+		   用官方 lark-cli 的 im +messages-send 发送，凭据与登录完全由官方 CLI 保管。 */
+		if (!app.appSecret) {
+			return sendViaOfficialCli(app, ctx, text);
+		}
 		const chatId = String(ctx?.chatId ?? '').trim();
 		if (!chatId) { throw new Error('飞书应用模式：缺 chatId（receive_id）'); }
 		const token = await tenantToken(app);
@@ -135,6 +146,30 @@ export function createFeishuAdapter({ fetchImpl = globalThis.fetch, now = () => 
 			}
 		}
 		throw new Error(`飞书出站失败（应用模式）：${lastError}`);
+	}
+
+	/** 官方 CLI 出站：不换 token、不持密钥；失败必须抛（由 hub 记 failed / 死信）。 */
+	async function sendViaOfficialCli(app, ctx, text) {
+		const chatId = String(ctx?.chatId ?? '').trim();
+		if (!chatId) { throw new Error('飞书官方 CLI 模式：缺 chatId'); }
+		const exe = await resolveOfficialCli(app.cliPath);
+		const baseArgs = ['im', '+messages-send', '--chat-id', chatId, '--text', String(text ?? ''), '--json'];
+		if (app.profile) { baseArgs.push('--profile', app.profile); }
+		/* 官方插件的严格模式可能是 user / off / bot：按当前策略选身份，失败再回落另一身份。
+		   实测 strict-mode=user 时 --as bot 被 CLI 拒绝，而 --as user 正常（反之在 bot 模式亦然）。 */
+		let lastWhy = '';
+		for (const as of ['user', 'bot']) {
+			const r = await runOfficialCli({ executable: exe, args: [...baseArgs, '--as', as], timeoutMs: 30_000 });
+			let body = null;
+			try { body = JSON.parse(r.stdout); } catch { /* 非 JSON 时用退出码判断 */ }
+			if (r.exitCode === 0 && !(body && body.ok === false)) {
+				return { ok: true, via: 'official-cli', as };
+			}
+			lastWhy = String(body?.error?.message ?? body?.msg ?? r.stderr ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+			/* 不是身份策略问题 ⇒ 不必再试另一身份，避免同一条消息发两遍 */
+			if (!/strict mode|identity|not supported/i.test(lastWhy)) { break; }
+		}
+		throw new Error('飞书出站失败（官方 CLI）：' + (lastWhy || '未知错误'));
 	}
 
 	return {

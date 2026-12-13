@@ -70,7 +70,12 @@ import { DEFAULT_BATCH_LIMIT, GRANT_TTL_MS, clampBatch, consumeGrant, describeGr
 import { clearFeishuBinding, createKnowledgeBase, listKnowledgeBases, readFeishuBinding, writeFeishuBinding } from './core/kbLayoutOps.js';
 // ★ 2026-11-02：知识库主页（/x/kb/home）的 HTML 渲染，纯函数、可单测
 import { renderHomePage } from './homePage.js';
-import { DEFAULT_LARK_CLI, LARK_CLI_MISSING_HINT, SPACE_LIST_ARGS, describeLarkCliFailure, findSameNameSpace, parseCreatedSpaceId, parseSpaceList, sanitizeSpaceName, spaceCreateArgs } from './core/feishuSpaces.js';
+import { DEFAULT_LARK_CLI, LARK_CLI_MISSING_HINT, SPACE_LIST_ARGS, describeLarkCliFailure, findSameNameSpace, officialLarkCliPath, parseCreatedSpaceId, parseSpaceList, sanitizeSpaceName, spaceCreateArgs } from './core/feishuSpaces.js';
+/* ★ 2026-12-12「统一走官方飞书插件」：未显式配置 cliPath 时优先用官方插件装的那份 lark-cli。 */
+const KB_DEFAULT_LARK_CLI = (() => {
+	const p = officialLarkCliPath(fileURLToPath(import.meta.url));
+	return p !== DEFAULT_LARK_CLI && existsSync(p) ? p : DEFAULT_LARK_CLI;
+})();
 // ★ 2026-11-10：知识库设置页可指定飞书应用（appId / appSecret）⇒ 用 lark-cli profile 切换
 import { PROFILE_LIST_ARGS, credentialRefForApp, hasLarkProfile, isValidAppId, profileAddArgs, profileArgsOf, sanitizeAppId, secretIntentOf } from './core/kbFeishuApp.js';
 // ★ 2026-11-11：设置页飞书应用下拉（与 bot 设置页同源掩码列表）
@@ -5247,7 +5252,7 @@ function toolDefinitions(ctx, state, config) {
 		execute: async params => {
 			const target = parseDocTarget(params);
 			if (!target.url && !target.token) { throw new Error('feishu_doc_read 需要 doc_id：**文档 URL 或 token** ✓'); }
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			const r = await runLarkCli(exe, buildDocReadArgs(params), FEISHU_READ_TIMEOUT_MS);
 			if (r.missing) { return { ok: false, message: LARK_CLI_MISSING_HINT }; }
 			const doc = parseDocFetch(r.stdout, r.stderr);
@@ -5310,7 +5315,7 @@ function toolDefinitions(ctx, state, config) {
 		execute: async params => {
 			const target = parseDocTarget(params);
 			if (!target.url && !target.token) { throw new Error('feishu_drive_list_comments 需要 file_id：**文档 URL 或 token** ✓'); }
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			const r = await runLarkCli(exe, buildListCommentsArgs(params), FEISHU_READ_TIMEOUT_MS);
 			if (r.missing) { return { ok: false, message: LARK_CLI_MISSING_HINT }; }
 			const { items, parsed } = parseLarkItems(r.stdout);
@@ -5367,7 +5372,7 @@ function toolDefinitions(ctx, state, config) {
 			if (!commentId) { throw new Error('feishu_drive_list_comment_replies 需要 comment_id（先用 feishu_drive_list_comments 取 ✓）'); }
 			const target = parseDocTarget(params);
 			if (!target.url && !target.token) { throw new Error('feishu_drive_list_comment_replies 需要 file_id：**文档 URL 或 token** ✓'); }
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			const r = await runLarkCli(exe, buildListRepliesArgs(params), FEISHU_READ_TIMEOUT_MS);
 			if (r.missing) { return { ok: false, message: LARK_CLI_MISSING_HINT }; }
 			const { items, parsed } = parseLarkItems(r.stdout);
@@ -5416,7 +5421,7 @@ function toolDefinitions(ctx, state, config) {
 			if (!target.url && !target.token) { throw new Error('feishu_drive_reply_comment 需要 file_id：**文档 URL 或 token** ✓'); }
 			const contentJson = buildReplyElements(params?.content);
 			if (!contentJson) { throw new Error('feishu_drive_reply_comment 需要**非空** content ✓（空的会被拒绝，不喂空评论 ✗）'); }
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			return withContentFile(contentJson, async ref => {
 				const r = await runLarkCli(exe, buildAddReplyArgs(params, ref), FEISHU_WRITE_TIMEOUT_MS);
 				if (r.missing) { return { ok: false, message: LARK_CLI_MISSING_HINT }; }
@@ -5456,7 +5461,7 @@ function toolDefinitions(ctx, state, config) {
 			if (!target.url && !target.token) { throw new Error('feishu_drive_add_comment 需要 file_id：**文档 URL 或 token** ✓'); }
 			const contentJson = buildReplyElements(params?.content);
 			if (!contentJson) { throw new Error('feishu_drive_add_comment 需要**非空** content ✓'); }
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			return withContentFile(contentJson, async ref => {
 				const r = await runLarkCli(exe, buildAddCommentArgs(params, ref), FEISHU_WRITE_TIMEOUT_MS);
 				if (r.missing) { return { ok: false, message: LARK_CLI_MISSING_HINT }; }
@@ -5524,7 +5529,7 @@ function toolDefinitions(ctx, state, config) {
 		// 会写远端 ⇒ **不声明**可并行（与 kb_feishu_sync 同口径 ✓）
 		execute: async params => {
 			const action = params?.action === 'create' ? 'create' : 'list';
-			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || DEFAULT_LARK_CLI;
+			const exe = (typeof params?.cliPath === 'string' ? params.cliPath : '').trim() || KB_DEFAULT_LARK_CLI;
 			// ① **先校验输入**（在任何 I/O 之前 ✓）：输入就错的调用不该先跑一次 CLI ✓（而且这样
 			//    "名称非法"这条拒绝路径**不依赖 CLI 是否装好** ⇒ 能被探针直测 ✓）。
 			const name = action === 'create' ? sanitizeSpaceName(params?.name) : '';
@@ -6624,7 +6629,7 @@ async function readClipSettings(config) {
  */
 async function clipDeps(config, ctx) {
 	const cfg = await readFeishuSettings(config);
-	const cli = String(cfg.cliPath ?? '').trim() || DEFAULT_LARK_CLI;
+	const cli = String(cfg.cliPath ?? '').trim() || KB_DEFAULT_LARK_CLI;
 	const lark = async (args, opts = {}) => {
 		const r = await runLarkCli(cli, args, 60_000, opts);
 		return { code: r.code, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
@@ -7820,7 +7825,7 @@ export function apply(ctx, config = {}) {
 						//     （真机：profile 已 active/effective，却被误报「命令可能仍用旧应用」）✗。
 						let note = '';
 						if (appId && secret && (intent === 'set' || appId !== prevAppId)) {
-							const cli = String(next.feishu.cliPath || '').trim() || DEFAULT_LARK_CLI;
+							const cli = String(next.feishu.cliPath || '').trim() || KB_DEFAULT_LARK_CLI;
 							const listed = await runLarkCli(cli, PROFILE_LIST_ARGS, 15000, { skipProfile: true });
 							if (listed.code === 0 && hasLarkProfile(`${listed.stdout}\n${listed.stderr}`, appId)) {
 								note = `飞书应用 ${appId} 的 lark-cli profile 已存在，直接沿用；后续命令带 --profile ${appId}。`;
@@ -8611,7 +8616,7 @@ export function apply(ctx, config = {}) {
 								cliPath = String((obj && obj.feishu && obj.feishu.cliPath) || '').trim();
 							} catch { /* 无设置文件 ⇒ 走 PATH */ }
 						}
-						const exe = cliPath || DEFAULT_LARK_CLI;
+						const exe = cliPath || KB_DEFAULT_LARK_CLI;
 						if (action === 'upgrade') {
 							const up = await runLarkCli(exe, ['update'], 180000);
 							send(200, {
@@ -8653,7 +8658,7 @@ export function apply(ctx, config = {}) {
 								cli = String((obj && obj.feishu && obj.feishu.cliPath) || '').trim();
 							} catch { /* 无设置文件 */ }
 						}
-						const r = await runLarkCli(cli || DEFAULT_LARK_CLI, SPACE_LIST_ARGS, 30000);
+						const r = await runLarkCli(cli || KB_DEFAULT_LARK_CLI, SPACE_LIST_ARGS, 30000);
 						if (r.code !== 0) {
 							// ★ 2026-11-10（真机：飞书 99991672 缺 scope）：旧实现把整段原始 JSON 的
 							//   末尾 800 字直接塞进 error ⇒ 设置页里一坨乱码。改成解析出可读、可行动的

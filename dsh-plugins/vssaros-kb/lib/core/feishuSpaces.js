@@ -15,6 +15,27 @@
 /** lark-cli 的默认可执行名（照 IDE 真源 `DEFAULT_LARK_CLI` ✓）。 */
 export const DEFAULT_LARK_CLI = 'lark-cli';
 
+/**
+ * ★ 2026-12-12「统一走官方飞书插件」：官方插件把 lark-cli 装在
+ * `<profile>/node_modules/@larksuite/cli/bin/lark-cli[.exe]`，并在运行时上下文给出绝对路径。
+ * KB 未显式配置 cliPath 时优先用这一份（同一份登录态/凭据），找不到仍回落到裸名。
+ * 纯函数：不 import child_process，进程内可直测。
+ */
+export function officialLarkCliPath(filePath, env = process.env) {
+	const fromEnv = String(env.LARK_CLI_PATH ?? env.VSSAROS_LARK_CLI_PATH ?? '').trim();
+	if (fromEnv) { return fromEnv; }
+	const s = String(filePath ?? '');
+	/* 同时认 / 与 \：工作区源码可能以任一形状传入（测试夹具常用 POSIX 形状）。 */
+	const marker = /[\\/]node_modules[\\/]/g;
+	let idx = -1;
+	let m;
+	while ((m = marker.exec(s)) !== null) { idx = m.index; }
+	if (idx <= 0) { return DEFAULT_LARK_CLI; }
+	const exeName = process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli';
+	const sep = s.includes('\\') ? '\\' : '/';
+	return [s.slice(0, idx), 'node_modules', '@larksuite', 'cli', 'bin', exeName].join(sep);
+}
+
 /** 列表命令（照真源逐字 ✓：`--page-all` 取全量、`--format json` 可解析 ✓）。 */
 export const SPACE_LIST_ARGS = ['wiki', '+space-list', '--page-all', '--format', 'json'];
 /** 新建命令（照真源逐字 ✓：`--as user` = 以**用户**身份建，不是 bot ✓）。 */

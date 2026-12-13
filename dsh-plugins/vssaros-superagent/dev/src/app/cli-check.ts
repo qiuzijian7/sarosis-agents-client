@@ -33,7 +33,9 @@ export interface CliUpdateResult {
 }
 export interface CliApplyResult { ok: boolean; output: string }
 
-export type CliApplyAction = 'strict-bot' | 'update'
+/* ★ 2026-12-12：不再提供 strict-bot 写动作 —— 它改的是本机 lark-cli 全局/共享策略，
+   会把官方飞书插件的用户身份登录屏蔽（auth-login exit 2）。认证统一交给官方插件。 */
+export type CliApplyAction = 'update'
 
 const COMMAND = 'lark-cli'
 const ENV = { LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' }
@@ -91,7 +93,7 @@ export class CliCheck {
   async apply(action: CliApplyAction, confirm: boolean, profile = ''): Promise<CliApplyResult> {
     if (!confirm) throw new Error('Confirmation required before changing the local lark-cli')
     const resolved = executable(COMMAND, this.path, workerBin(this.stateDir))
-    const argv = action === 'strict-bot' ? [...profile ? ['--profile', profile] : [], 'config', 'strict-mode', 'bot'] : ['update']
+    const argv = ['update']
     const output = await this.probe([resolved, ...argv], ENV)
     return { ok: true, output: output.trim().slice(0, 4000) }
   }

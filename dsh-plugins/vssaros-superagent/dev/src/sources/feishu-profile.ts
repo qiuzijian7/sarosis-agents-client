@@ -43,6 +43,8 @@ export const larkProfiles = (): LarkProfiles => ({
   secret: appId => botsAppSecret(appId),
   async create(argv, appId, secret) {
     await runLark(argv, ['profile', 'add', '--name', appId, '--app-id', appId, '--app-secret-stdin', '--brand', 'feishu'], `${secret}\n`)
-    await runLark(argv, ['--profile', appId, 'config', 'strict-mode', 'bot'])
+    /* ★ 2026-12-12：不再强制把 profile 的 strict-mode 改成 bot。
+       官方飞书插件用同一份 lark-cli 配置登录用户身份；这里改策略会让它无法登录，
+       也会让其它插件的用户身份命令被拒。凭据与登录统一由官方插件管理。 */
   },
 })

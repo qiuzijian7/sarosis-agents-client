@@ -207,7 +207,8 @@ export async function resolveFeishuBot(machine: Machine, feishu: unknown, probe:
   if (appId && status.appId !== appId) fail(new SetupError('feishuAppMismatch', { app: appId, profile: profile ?? '', actual: status.appId }))
   if (status.identities.bot.status !== 'ready') fail(new SetupError('feishuBotNotReady', { app: status.appId, status: status.identities.bot.status }))
   const mode = /strict-mode:\s*(\w+)/.exec(await run('config', 'strict-mode'))?.[1]
-  if (mode !== 'bot') fail(new SetupError('feishuUserIdentity', { mode: mode ?? 'unknown' }))
+  /* ★ 2026-12-12 兼容官方飞书插件：认证登录统一走官方插件（用户身份），
+     strict-mode 可能是 user / off / bot，不再要求 bot，也不再自行改这个策略。 */
   // `--format json` unwraps only `data`, whereas this endpoint returns the payload under `bot`.
   const info = parsed(BotInfo, (await run('api', 'GET', '/open-apis/bot/v3/info', '--as', 'bot', '--format', 'ndjson')).split('\n')[0] ?? '')
   if (!info) return fail(new SetupError('feishuNoBot'))

@@ -65,7 +65,8 @@ import { orphanLeaseCandidates } from '../common/dshHostRunOwnership.js';
 import { allocateLoopbackHostPort, readPreferredHostPort, reclaimLoopbackPort, rememberHostPort, resolveHostPort } from './dshHostPortManager.js';
 import { prepareProfilePluginWrites, reapOrphanHosts } from './dshHostReaper.js';
 import { repairBundledPluginFiles, repairProfileDeps } from './dshProfileDepsRepair.js';
-import { detectBundledLockDrift, copyProfileSeed, hasBundledOfficialComputerUse, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
+import { detectBundledLockDrift, copyProfileSeed, hasBundledOfficialComputerUse, IBundledPluginSyncResult, isBundledRepoPluginName, planProfileRuntimeSync, profileSeedDirFor, readProfileRuntimeMarker, readProfileRuntimeVersion, syncBundledPluginDirs, syncProfilePluginLayer, writeProfileRuntimeMarker } from './dshProfileRuntimeSync.js';
+import { bundledArchiveConverged, bundledArchiveDriftText, readBundledArchiveReconcile } from './dshBundledArchiveReconcile.js';
 import { createSharedProfile, isSharedProfile, isSharedSeedInRuntimeTree, materializeSharedProfile, removeProfileSafely, sharedProfileEnabled, unlinkSharedNodeModules } from './dshSharedProfile.js';
 import { DshRuntimeError, DshRuntimeManager, injectBundledPnpm, IResolvedDsh, IResolvedNode, sanitizedEnv } from './dshRuntimeManager.js';
 import { IDshHealthReport, IHostActivity, summarizeHealth } from '../common/dshUpgrade.js';
@@ -2888,6 +2889,36 @@ export class DshHostSupervisor extends Disposable {
 	 *   重建之后 `_repairSeededStoreMetadata` / `_ensureProfileBundles` / 伴生插件安装链
 	 *   会把 `cordis.patch.yml` 的伴生行写回来 —— 手工搬目录正是缺了这条链（11-09 教训）。
 	 */
+	/**
+	 * 从种子就地同步插件层（rebuild 与「状态不收敛」共用）。
+	 * ★ 2026-12-13：旧 profile 重新打包安装后，靠状态收敛判据也能进这条路 ⇒ 第一次启动即生效。
+	 */
+	private async _syncProfilePluginLayerFromSeed(seedDir: string, dir: string, manifest: string, dshVersion: string, fingerprint: string | undefined, reason: string): Promise<void> {
+		this._progress('版本变更：正在同步内置运行时，可能需要几分钟，请勿关闭窗口');
+		this._appendLog(`profile runtime ${reason}：从 ${seedDir} 就地同步插件层`);
+		// ★ 2026-11-24：旧 keepAlive Host 会占住 profile/native 模块；先回收已无拥有者的 Host，
+		//   再覆盖文件。拥有者还活着的多实例一律不动（reapOrphanHosts 的既有安全判据）。
+		await this._killChild();
+		await reapOrphanHosts({
+			runDir: this._opts.runDir || tmpdir(),
+			selfAppPid: process.pid,
+			log: line => this._appendLog(line),
+		});
+		// 共享态先摘掉依赖树联接：否则就地复制会顺着 junction 写回安装目录。
+		await unlinkSharedNodeModules(dir);
+		const { restoredUserData } = await syncProfilePluginLayer(seedDir, dir);
+		// 就地覆盖不会删除旧 runtime / 旧 pnpm 版本留下的 `.pnpm` 目录；只诊断，不自动删用户数据。
+		const pnpmEntries = await fsp.readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[]);
+		if (pnpmEntries.length > 1000) {
+			this._appendLog(`⚠ profile .pnpm has ${pnpmEntries.length} entries after runtime sync；dev profile 已膨胀，建议在关闭全部 VsSaros/Host 后重建 profile 以缩短后续 pnpm/文件扫描`);
+		}
+		if (!existsSync(manifest)) {
+			throw new Error('profile 插件层同步后缺 package.json');
+		}
+		await writeProfileRuntimeMarker(dir, dshVersion, fingerprint);
+		this._pluginsStale = true;
+		this._appendLog(`profile plugin layer synced to ${dshVersion}；保留的用户数据条目：${restoredUserData.join(', ') || '(无)'}`);
+	}
 	private async _ensureProfile(node: IResolvedNode, dsh: IResolvedDsh, profile: string, env: NodeJS.ProcessEnv): Promise<void> {
 		const dir = this._profileDir(profile, env);
 		if (!this._pluginPatchRunning && existsSync(join(dir, DSH_PLUGIN_PATCH_LOCK))) {
@@ -2896,19 +2927,52 @@ export class DshHostSupervisor extends Disposable {
 		const manifest = this._profileManifest(profile, env);
 		const exists = existsSync(manifest);
 		const seedDir = this._profileSeedDir(profile, dsh);
+		// ★ 2026-12-12：同 dsh 版本内换了随包归档也要让插件层跟上（种子指纹，不只是 runtime 版本）。
+		const reconcile = await readBundledArchiveReconcile(seedDir, dsh.version);
+		const markerVersion = readProfileRuntimeVersion(dir);
+		const marker = readProfileRuntimeMarker(dir);
 		const plan = planProfileRuntimeSync({
 			profileExists: exists,
-			...(exists ? { markerVersion: readProfileRuntimeVersion(dir) } : {}),
+			...(markerVersion ? { markerVersion } : {}),
+			...(marker?.seedFingerprint ? { markerSeedFingerprint: marker.seedFingerprint } : {}),
 			dshVersion: dsh.version,
+			...(reconcile?.fingerprint ? { seedFingerprint: reconcile.fingerprint } : {}),
 			...(seedDir ? { seedDir } : {}),
 		});
 
 		if (plan.kind === 'keep') {
+			// ★ 2026-12-13：状态收敛取代「只比指纹」。老 marker 没有指纹也能在第一次启动收敛到种子。
+			if (reconcile) {
+				const state = await bundledArchiveConverged(dir, reconcile);
+				const text = bundledArchiveDriftText(state.drifts);
+				if (text) { this._appendLog(text); }
+				if (!state.converged && seedDir) {
+					// 不收敛 ⇒ 与 rebuild 同一条写锁/回收/同步链；失败不写指纹 ⇒ 下次启动自动重试。
+					const home = this.effectiveDshHome();
+					const leases = new DshHostLeaseStore(home, line => this._appendLog(line));
+					await leases.acquireStartLock(START_LOCK_WAIT_MS, true);
+					try {
+						await prepareProfilePluginWrites({
+							runDir: this._opts.runDir, profile, selfAppPid: process.pid,
+							lease: leases.read(), assertCurrent: () => undefined,
+							log: line => this._appendLog(line),
+						});
+						await this._materializeIfShared(dir);
+						await this._syncProfilePluginLayerFromSeed(seedDir, dir, manifest, dsh.version, reconcile.fingerprint, `归档状态收敛（${state.drifts.length} 项）`);
+						const after = await bundledArchiveConverged(dir, reconcile);
+						if (!after.converged) { this._appendLog(bundledArchiveDriftText(after.drifts)); }
+					} finally { await leases.releaseStartLock(); }
+				} else if (state.converged && marker?.seedFingerprint !== reconcile.fingerprint) {
+					// 收敛但 marker 没记账 ⇒ 只登记指纹，不复制任何文件。
+					await writeProfileRuntimeMarker(dir, dsh.version, reconcile.fingerprint);
+					this._appendLog(`bundled archive converged; stamped seed fingerprint ${reconcile.fingerprint.slice(0, 12)}`);
+				}
+			}
 			return;
 		}
 		if (plan.kind === 'stamp') {
 			// 老 profile 首次登记出身：只写 marker，绝不动其它文件 ⇒ 升级代码本身不会触发重建。
-			await writeProfileRuntimeMarker(dir, dsh.version);
+			await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 			this._appendLog(`profile runtime marker: ${dsh.version}（既有 profile 首次登记，未改动任何文件）`);
 			return;
 		}
@@ -2918,29 +2982,7 @@ export class DshHostSupervisor extends Disposable {
 			return;
 		}
 		if (plan.kind === 'rebuild') {
-			this._progress('版本变更：正在同步内置运行时，可能需要几分钟，请勿关闭窗口');
-			this._appendLog(`profile runtime ${plan.from} → ${dsh.version}：从 ${plan.seedDir} 就地同步插件层`);
-			// ★ 2026-11-24：旧 keepAlive Host 会占住 profile/native 模块；先回收已无拥有者的 Host，
-			//   再覆盖文件。拥有者还活着的多实例一律不动（reapOrphanHosts 的既有安全判据）。
-			await this._killChild();
-			await reapOrphanHosts({
-				runDir: this._opts.runDir || tmpdir(),
-				selfAppPid: process.pid,
-				log: line => this._appendLog(line),
-			});
-			// 共享态先摘掉依赖树联接：否则就地复制会顺着 junction 写回安装目录。
-			await unlinkSharedNodeModules(dir);
-			const { restoredUserData } = await syncProfilePluginLayer(plan.seedDir, dir);
-			// 就地覆盖不会删除旧 runtime / 旧 pnpm 版本留下的 `.pnpm` 目录；只诊断，不自动删用户数据。
-			const pnpmEntries = await fsp.readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[]);
-			if (pnpmEntries.length > 1000) {
-				this._appendLog(`⚠ profile .pnpm has ${pnpmEntries.length} entries after runtime sync；dev profile 已膨胀，建议在关闭全部 VsSaros/Host 后重建 profile 以缩短后续 pnpm/文件扫描`);
-			}
-			if (!existsSync(manifest)) {
-				throw new Error('profile 插件层同步后缺 package.json');
-			}
-			await writeProfileRuntimeMarker(dir, dsh.version);
-			this._appendLog(`profile plugin layer synced to ${dsh.version}；保留的用户数据条目：${restoredUserData.join(', ') || '(无)'}`);
+			await this._syncProfilePluginLayerFromSeed(plan.seedDir, dir, manifest, dsh.version, reconcile?.fingerprint, `profile runtime ${plan.from} → ${dsh.version}`);
 			return;
 		}
 
@@ -2961,7 +3003,7 @@ export class DshHostSupervisor extends Disposable {
 				try {
 					await createSharedProfile(plan.seedDir, dir);
 					if (existsSync(manifest)) {
-						await writeProfileRuntimeMarker(dir, dsh.version);
+						await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 						this._appendLog(`profile seeded as SHARED (read-only node_modules junction) in ${Date.now() - t0} ms (${plan.seedDir})`);
 						return;
 					}
@@ -2977,7 +3019,7 @@ export class DshHostSupervisor extends Disposable {
 				//   裸 fsp.cp 在 Windows 非管理员下会 EPERM ⇒ 首启崩溃（2026-11-09 真机）。
 				await copyProfileSeed(plan.seedDir, dir);
 				if (existsSync(manifest)) {
-					await writeProfileRuntimeMarker(dir, dsh.version);
+					await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 					this._appendLog(`profile seeded from bundled copy in ${Date.now() - t0} ms (${plan.seedDir})`);
 					return;
 				}
@@ -2992,7 +3034,7 @@ export class DshHostSupervisor extends Disposable {
 		if (!existsSync(manifest)) {
 			throw new Error(`profile 初始化失败：${r.trim().slice(-600)}`);
 		}
-		await writeProfileRuntimeMarker(dir, dsh.version);
+		await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 	}
 
 	/**

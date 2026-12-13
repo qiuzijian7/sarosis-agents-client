@@ -162,6 +162,21 @@ function ensureReactDom() {
 .wb-kbt .wb-toolbar button:hover, .wb-kbt .wb-field-row button:hover, .wb-kbt .wb-acts button:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.14)); }
 .wb-kbt button:disabled { opacity:.5; cursor:default; }
 .kbt-target { font-size:var(--wb-f-xs); color: var(--dsw-alias-label-tertiary, rgba(230,230,230,.6)); font-family: var(--wb-mono); }
+/* 会话产物自动入库回执：聊天卡片（整卡可点 ⇒ 打开知识库工作台里的那篇笔记，不开独立网页） */
+.vssKbArchiveCards { display:flex; flex-direction:column; gap:6px; margin:6px 0 2px; }
+.vssKbArchiveCard {
+	display:flex; align-items:center; gap:8px; width:100%; text-align:left; cursor:pointer;
+	padding:8px 10px; border-radius:10px; font:inherit; color:inherit;
+	border:.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,.28));
+	background:var(--dsw-alias-bg-layer-1, rgba(128,128,128,.06));
+	transition:background-color .12s;
+}
+.vssKbArchiveCard:hover { background:var(--dsw-alias-bg-layer-2, rgba(128,128,128,.14)); }
+.vssKbArchiveCard:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary, #4c9aff); outline-offset:1px; }
+.vssKbArchiveCardGlyph { flex:0 0 auto; opacity:.75; }
+.vssKbArchiveCardTitle { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+.vssKbArchiveCardOpen { flex:0 0 auto; font-size:11px; color:var(--dsw-alias-brand-text, #4c9aff); }
+.vssKbArchiveStatus { font-size:12px; color:var(--dsw-alias-label-tertiary, rgba(128,128,128,.9)); }
 `;
 
 		/**
@@ -2052,12 +2067,60 @@ s.src = '/x/kb/web/kbSideview.js?v=' + Date.now();
 				pickTag: (t) => { console.warn('[kb-workbench] 标签点击暂按关键词检索处理：' + t); },
 			};
 
-			remountRef.current = async () => {
+			/** 只认 scopedPath 同口径的笔记区相对 .md 路径，绝不把机器绝对路径写进设置文件。 */
+			const safeArchiveFocus = (value) => {
+				const note = String(value?.note || '');
+				const vaultId = String(value?.vaultId || '');
+				const safe = note.startsWith(NOTES_NAME + '/') && !note.includes('\\') && !note.includes('..') && note.endsWith('.md');
+				return safe && vaultId ? { vaultId, note } : null;
+			};
+			/** 焦点键只消费一次：未挂载（工作台刚打开）时由 remount 接住。 */
+			const readArchiveFocus = () => {
+				try {
+					const raw = sessionStorage.getItem(KB_ARCHIVE_FOCUS_KEY);
+					if (!raw) { return null; }
+					sessionStorage.removeItem(KB_ARCHIVE_FOCUS_KEY);
+					return safeArchiveFocus(JSON.parse(raw));
+				} catch { return null; }
+			};
+			/** 从聊天卡片跳进来：先切到目标库，再让侧栏视图的「恢复上次文档」打开这篇笔记。 */
+			const prepareArchiveFocus = async (focus) => {
+				if (String(vaultWantRef.current) !== focus.vaultId) {
+					vaultWantRef.current = focus.vaultId;
+					try { await reportCurrentVault(focus.vaultId); } catch { /* 库不可用时不改写当前库 */ }
+				}
+				try {
+					await fetch('/x/kb/api/last-doc', {
+						method: 'POST', credentials: 'same-origin',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ lastDoc: { path: focus.note, title: String(focus.note).split('/').pop() } }),
+					});
+				} catch { /* 写 lastDoc 失败：只影响跨重启恢复，不影响本次打开 */ }
+			};
+
+			/** remount 是唯一挂载点：焦点要么来自事件直达，要么来自一次性焦点键；只准备一次、不递归。 */
+			remountRef.current = async (initialFocus) => {
+				const focus = safeArchiveFocus(initialFocus) || readArchiveFocus();
+				if (focus) {
+					try { sessionStorage.removeItem(KB_ARCHIVE_FOCUS_KEY); } catch { /* 隐私模式 */ }
+					await prepareArchiveFocus(focus);
+				}
 				const data = await buildData();
+				if (focus) { data.selectedPath = focus.note; }
 				disposeRef.current?.();
 				disposeRef.current = window.__KB_SIDEVIEW_MOUNT__(hostRef.current, data, actions) || null;
 			};
 			const remount = () => remountRef.current();
+
+			/** 已挂载的工作台：卡片事件直达（不必重新打开工作台），同样按 vaultId + note 定位。 */
+			useEffect(() => {
+				const onFocus = (ev) => {
+					const focus = safeArchiveFocus(ev?.detail);
+					if (focus) { void remountRef.current?.(focus); }
+				};
+				window.addEventListener(KB_ARCHIVE_FOCUS_EVENT, onFocus);
+				return () => window.removeEventListener(KB_ARCHIVE_FOCUS_EVENT, onFocus);
+			}, []);
 
 			useEffect(() => {
 				let alive = true;
@@ -2256,21 +2319,59 @@ const archiveResultCopy = {
 	en: { archived: 'Archived', skipped: 'Not archived', failed: 'Archive failed', pending: 'Index pending', quota: 'Archive limit exceeded', scope: 'File not eligible for archiving', target: 'Check the target knowledge base and category', unavailable: 'Local archiving is unavailable' },
 };
 
+/*
+ * ★ 2026-12-12（用户：「已入库的超链接改为聊天卡片，点击跳转到知识库工作台对应页面，而不是打开网页」）：
+ *   旧版是 <a href="/x/kb/doc?..." target="_blank"> ⇒ 点了开一个独立网页（宿主里还会顶掉整个壳）。
+ *   现在与「自动化任务」卡片同款：**一次性焦点键 + 事件 + window.__vssarosOpenWorkbench('vssaros/kb')**。
+ *   ① 焦点键：工作台还没挂载时由 KbWorkbenchPanel 消费（切到目标库 + 打开那篇笔记）；
+ *   ② 事件：工作台已挂载时直达，不必重新打开；
+ *   ③ 工作台入口：chat-surface 的 workbenchNav 暴露，缺它时只是点不动，不回落开网页 ✗。
+ *   ⚠ 不用 #wb= 深链：dsh 的工作台路由会误解析附加参数（scheduler 已踩过）。
+ */
+const KB_ARCHIVE_FOCUS_KEY = 'vssaros.kb.session-archive.focus';
+const KB_ARCHIVE_FOCUS_EVENT = 'vssaros:kb-session-archive-focus';
+
+function openArchivedNote(item) {
+	const focus = { vaultId: String(item.vaultId || ''), note: String(item.note || ''), id: 'vssaros-kb-archive-' + Date.now() };
+	if (!focus.vaultId || !focus.note) { return false; }
+	try { sessionStorage.setItem(KB_ARCHIVE_FOCUS_KEY, JSON.stringify(focus)); } catch { /* 隐私模式：下面还有事件直达 */ }
+	try { window.dispatchEvent(new CustomEvent(KB_ARCHIVE_FOCUS_EVENT, { detail: focus })); } catch { /* 老内核 */ }
+	if (typeof window.__vssarosOpenWorkbench === 'function') {
+		try { return window.__vssarosOpenWorkbench('vssaros/kb'); } catch { return false; }
+	}
+	return false;
+}
+
+function archiveNoteTitle(item) {
+	return String(item.note || '').split('/').at(-1).replace(/--[0-9a-f]{64}(?:-\d+)?\.md$/, '').replace(/\.md$/i, '');
+}
+
 function ArchiveTurnResult(props) {
 	const view = typeof props.useProjection === 'function' ? props.useProjection('vssaros-session-archive') : undefined;
 	const items = view?.[props.turn?.turn];
 	if (!Array.isArray(items) || !items.length) { return null; }
 	const copy = /^zh/i.test(document.documentElement.lang) ? archiveResultCopy.zh : archiveResultCopy.en;
-	return h('div', { 'data-kb-session-archive-result': '1', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, items.map((item, i) => {
+	return h('div', { 'data-kb-session-archive-result': '1', className: 'vssKbArchiveCards' }, items.map((item, i) => {
 		if (item.status === 'archived') {
-			const route = '/x/kb/doc?' + new URLSearchParams({ archiveVault: item.vaultId, archiveNote: item.note });
-			return h('a', { key: i, href: route, target: '_blank', rel: 'noopener noreferrer', title: item.note },
-				`${copy.archived} · ${item.note.split('/').at(-1).replace(/--[0-9a-f]{64}(?:-\d+)?\.md$/, '')}${item.indexPending ? ' · ' + copy.pending : ''}`);
+			const title = archiveNoteTitle(item);
+			return h('button', {
+				key: i,
+				type: 'button',
+				className: 'vssKbArchiveCard',
+				'data-kb-session-archive-card': item.note,
+				'data-kb-session-archive-vault': item.vaultId,
+				title: '在知识库工作台中打开：' + item.note,
+				onClick: () => { openArchivedNote(item); },
+			},
+				h('span', { className: 'vssKbArchiveCardGlyph' }, '📚'),
+				h('span', { className: 'vssKbArchiveCardTitle' }, `${copy.archived} · ${title}`),
+				item.indexPending ? h('span', { className: 'vssKbArchiveStatus' }, copy.pending) : null,
+				h('span', { className: 'vssKbArchiveCardOpen' }, '打开'));
 		}
 		const reason = ['file-limit', 'item-limit', 'queue-limit'].includes(item.reason) ? copy.quota
 			: ['outside-workspace', 'unsupported-format', 'not-a-file', 'invalid-path'].includes(item.reason) ? copy.scope
 				: ['missing-target', 'unsafe-target'].includes(item.reason) ? copy.target : copy.unavailable;
-		return h('span', { key: i }, `${copy[item.status] ?? copy.failed} · ${reason}`);
+		return h('span', { key: i, className: 'vssKbArchiveStatus' }, `${copy[item.status] ?? copy.failed} · ${reason}`);
 	}));
 }
 

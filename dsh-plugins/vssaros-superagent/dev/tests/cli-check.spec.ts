@@ -73,15 +73,13 @@ describe('local lark-cli check', () => {
 
 describe('confirmed lark-cli maintenance', () => {
   it('refuses a write action without confirmation', async () => {
-    await expect(cli(probe()).apply('strict-bot', false)).rejects.toThrow(/Confirmation required/)
+    await expect(cli(probe()).apply('update', false)).rejects.toThrow(/Confirmation required/)
   })
 
-  it('sets strict mode to bot only after confirmation', async () => {
-    const run = probe({ 'config strict-mode bot': 'Strict mode set to bot (profile)' })
-    const result = await cli(run).apply('strict-bot', true)
-    expect(result).toEqual({ ok: true, output: 'Strict mode set to bot (profile)' })
-    expect(run).toHaveBeenCalledWith([resolved, 'config', 'strict-mode', 'bot'],
-      expect.objectContaining({ LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1' }))
+  it('never writes strict-mode (official Feishu plugin owns authentication)', async () => {
+    const run = probe({ update: 'ok' })
+    await expect(cli(run).apply('update', true)).resolves.toMatchObject({ ok: true })
+    expect(run).not.toHaveBeenCalledWith(expect.arrayContaining(['strict-mode']), expect.anything())
   })
 
   it('runs the CLI updater only after confirmation', async () => {

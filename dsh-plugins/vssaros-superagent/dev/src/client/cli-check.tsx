@@ -40,10 +40,7 @@ export function useFeishuCliCheck(onDetect: (command: string) => void): { action
   const details: ReactNode = <>
     {rows && <KeyValues rows={rows} />}
     {result?.error && <Hint>{result.error}</Hint>}
-    {result?.found && result.strictMode !== 'bot' && <div className="dt-row-buttons">
-      <ConfirmButton variant="outline" label={t('cliCheck.applyStrict')} title={t('cliCheck.applyStrictTitle')}
-        message={t('cliCheck.applyStrictConfirm')} onConfirm={() => apply('strict-bot')} />
-    </div>}
+    {/* ★ 2026-12-12：不再提供「应用 strict-mode bot」按钮 —— 认证登录统一走官方飞书插件。 */}
     {result?.found && result.update && result.update.action !== 'already_up_to_date' && <div className="dt-row-buttons">
       <ConfirmButton variant="outline" label={t('cliCheck.runUpdate')} title={t('cliCheck.runUpdateTitle')}
         message={t('cliCheck.runUpdateConfirm')} onConfirm={() => apply('update')} />

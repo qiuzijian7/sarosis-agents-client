@@ -176,6 +176,27 @@ test('queue_if_busy and existing-task resume keep the original recipient', async
   const resumed = await f.dispatch('L1211-5', { claims: ['out/a'] });
   assert.equal(resumed.to, first);
 });
+test('master_handover transfers the project master without touching tasks or claims', async t => {
+  const calls = [];
+  const f = setup(t, {
+    handoverMaster: async input => { calls.push(input); return { ok: true }; }
+  });
+  f.core.opts.masterId = 'master-old';
+  f.core.opts.handoverMaster = async input => { calls.push(input); return { ok: true }; };
+  f.store.upsertSession({ id: 'master-old', role: 'master', title: '总管', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-01-01' });
+  const tool = f.core.masterTools().find(x => x.name === 'master_handover');
+  assert.ok(tool);
+  const receipt = await tool.run({ to: 'master-new', reason: '归档交接' }, 'master-old');
+  assert.deepEqual(receipt, { handedOver: true, from: 'master-old', to: 'master-new', reason: '归档交接' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].from, 'master-old');
+  assert.equal(calls[0].to, 'master-new');
+  assert.equal(f.store.getSession('master-new')?.role, 'master');
+  assert.ok(f.store.events({ type: 'project/handover' }).length);
+  assert.equal(f.store.getTask('L1210-1'), undefined);
+
+  await assert.rejects(tool.run({ to: 'master-new' }, 'not-master'), /只有当前总管/);
+});
 test("automatic selection requires all declared skills and capabilities, not the Bot name", async t => {
   const f = autoFixture(t, [
     { botId: "folio-ui", name: "folio-ui analysis", skills: ["folio-ui-extra"], capabilities: ["analysis"], writable: true },

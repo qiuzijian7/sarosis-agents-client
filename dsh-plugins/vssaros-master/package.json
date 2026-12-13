@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-master",
-  "version": "0.6.21",
+  "version": "0.6.22",
   "description": "VsSaros 项目总管（vssaros-master）：多会话派活、闸门验收、开发记忆与任务看板（内置插件，0.6.10 迁入）。",
   "keywords": [
     "dsh-plugin",
