@@ -205,9 +205,14 @@ const AGENT_OVERLAY_HTML = `<div class="fa-cursor"></div><div class="fa-ring"></
 		const { layoutEdit } = layoutModule.exports;
 		const TAB_ID = 'vssaros-folio:design';
 		const ROUTE = '/x/folio';
+const PROJECT_KEY = 'vssaros-folio.projectRoot';
+function projectRootOf() { try { return window.localStorage.getItem(PROJECT_KEY) || ''; } catch { return ''; } }
+function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PROJECT_KEY, root); } else { window.localStorage.removeItem(PROJECT_KEY); } } catch { /* 忽略隐私模式 */ } }
 
 		function api(path, options = {}) {
-			return fetch(ROUTE + path, options).then(async response => {
+			const root = projectRootOf();
+			const url = root ? ROUTE + path + (path.includes('?') ? '&' : '?') + 'root=' + encodeURIComponent(root) : ROUTE + path;
+			return fetch(url, options).then(async response => {
 				const body = await response.json().catch(() => ({ ok: false, error: '响应不是 JSON' }));
 				if (!response.ok || body.ok === false) { throw new Error(body.error || body.code || ('HTTP ' + response.status)); }
 				return body;
@@ -313,7 +318,7 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 				}
 				boot();
 				return () => { disposed = true; post('dispose'); };
-			}, [post]);
+			}, [post, bootKey]);
 
 			React.useEffect(() => {
 				const onMessage = event => {
@@ -369,6 +374,29 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 			};
 			const setText = text => update({ text, dirty: text !== stateRef.current.savedText, message: '' });
 			const setZoom = zoom => { update({ zoom }); post('zoom', { scale: zoom }); };
+			const openPicker = async () => {
+				setPickerError(''); setPickerInput(projectRootOf()); setPickerOpen(true);
+				try { const list = await api('/api/projects'); setPickerProjects(list.projects || []); } catch (error) { setPickerError(String(error.message || error)); }
+			};
+			const chooseRoot = async root => {
+				const value = String(root || '').trim(); if (!value) { setPickerError('请填写项目根目录'); return; }
+				try {
+					const checked = await api('/api/project?root=' + encodeURIComponent(value));
+					if (!checked.ok) { setPickerError(checked.error || '该目录不是有效的 Folio 项目'); return; }
+					setProjectRoot(value); setPickerOpen(false); setPickerError('');
+					update({ path: '', text: '', savedText: '', dirty: false, selection: null, tree: null, phase: 'loading', message: '正在打开 ' + value });
+					post('dispose'); setBootKey(current => current + 1);
+				} catch (error) { setPickerError(String(error.message || error)); }
+			};
+			const pickerLayer = pickerOpen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: '#000a', display: 'flex', alignItems: 'center', justifyContent: 'center' }, 'data-vssaros-folio': 'project-picker' },
+				h('div', { style: { width: '520px', maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', background: C.window, border: '1px solid ' + C.line, borderRadius: '8px', padding: '16px', color: C.text } },
+					h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: '10px' } }, h('b', { style: { fontSize: '14px' } }, 'Open Folio project'), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setPickerOpen(false) }, '✕')),
+					h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '10px' } }, '选择已发现的 Folio 项目，或手动输入包含 UI/ 与 Plugins/Folio 的项目根目录。'),
+					pickerProjects.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' } }, pickerProjects.map((item, index) => h('button', { key: index, style: { ...S.button, height: 'auto', padding: '7px 9px', textAlign: 'left', whiteSpace: 'normal', wordBreak: 'break-all', opacity: item.ok ? 1 : .55 }, disabled: !item.ok, title: item.error || item.root, onClick: () => chooseRoot(item.root) }, item.root + (item.ok ? '' : '（无效：' + (item.error || '') + '）')))) : h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '12px' } }, '正在查找项目…'),
+					h('div', { style: { display: 'flex', gap: '6px' } }, h('input', { style: { ...S.input, flex: 1 }, value: pickerInput, placeholder: 'F:/path/to/project', onChange: event => setPickerInput(event.target.value) }), h('button', { style: S.button, onClick: () => chooseRoot(pickerInput) }, 'Open')),
+					pickerError ? h('div', { style: { color: C.warning, fontSize: '11px', marginTop: '10px' } }, pickerError) : null
+				)
+			) : null;
 		const C = { window: '#161616', panel: '#1e1e1e', raised: '#272727', hover: '#2e2e2e', selected: '#363b41', canvas: '#2a2a2a', line: '#323232', text: '#d2d2d2', dim: '#858585', faint: '#5e5e5e', accent: '#7d9bb8', warning: '#c2b577', error: '#c77878', mono: "'Roboto Mono', Consolas, Menlo, monospace" };
 		const S = {
 			root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.window, color: C.text, font: '12px/1.45 Inter, system-ui, sans-serif', userSelect: 'none' },
@@ -411,6 +439,11 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 		};
 		const TABS = { left: ['Files', 'Library'], center: ['Canvas', 'Docs'], bottom: ['Code', 'Problems', 'Activity', 'Screen Reader', 'Terminal'], rightTop: ['Outline'], rightBottom: ['Properties', 'Data'] };
 		const [ui, setUi] = React.useState({ left: 'Files', center: 'Canvas', bottom: 'Code', rightTop: 'Outline', rightBottom: 'Properties', mode: 'edit', canvasFullscreen: false });
+			const [bootKey, setBootKey] = React.useState(0);
+			const [pickerOpen, setPickerOpen] = React.useState(false);
+			const [pickerProjects, setPickerProjects] = React.useState([]);
+			const [pickerInput, setPickerInput] = React.useState('');
+			const [pickerError, setPickerError] = React.useState('');
 		const [hint, setHint] = React.useState('');
 		const [messagesOpen, setMessagesOpen] = React.useState(false);
 		const [messages, setMessages] = React.useState([]);
@@ -493,10 +526,10 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 		const codePanel = h('textarea', { style: S.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' });
 		const canvasPanel = h('div', { style: S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
 		const fullscreenLayer = ui.canvasFullscreen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text }, 'data-vssaros-folio': 'fullscreen' }, h('div', { style: { ...S.topbar, flex: 'none' } }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')), h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: C.window }, 'data-vssaros-folio': 'fullscreen-canvas' }, canvasPanel)) : null;
-		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, fullscreenLayer,
+		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, fullscreenLayer, pickerLayer,
 			h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
 				h('span', { style: S.brand }, 'Folio Studio'),
-				h('button', { style: S.button, title: state.project?.root || 'Open a project folder', onClick: () => update({ message: state.project?.root || '未发现 Folio 项目' }), 'data-vssaros-folio': 'project' }, state.project ? basename(state.project.root) : 'Open project…'),
+				h('button', { style: S.button, title: state.project?.root || 'Open a project folder', onClick: openPicker, 'data-vssaros-folio': 'project' }, state.project ? basename(state.project.root) : 'Open project…'),
 				h('button', { style: S.button, title: 'Save (Ctrl+S)', disabled: !state.dirty || !state.path, onClick: saveDocument, 'data-vssaros-folio': 'save' }, state.dirty ? 'Save 1' : 'Saved'),
 				state.dirty ? h('button', { style: S.button, title: 'Revert unsaved changes', onClick: () => { setText(state.savedText); post('draft', { text: state.savedText }); } }, 'Revert') : null,
 				h('div', { style: S.segmented, role: 'group', 'aria-label': 'Canvas mode' }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements', 'data-vssaros-folio': 'mode-edit' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would', 'data-vssaros-folio': 'mode-play' }, 'Play')),

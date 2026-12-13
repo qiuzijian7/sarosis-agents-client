@@ -78,7 +78,14 @@ export function apply(ctx, config = {}) {
 			if (rejected) { return send(res, rejected, String(rejected), { 'content-type': 'text/plain; charset=utf-8' }); }
 			const url = new URL(req.url ?? '/', 'http://127.0.0.1'); const endpoint = url.pathname.slice(ROUTE_PREFIX.length);
 			try {
-				const project = await resolveFolioProject(url.searchParams.get('cwd'), config.folioProjectRoot);
+				const requestedRoot = url.searchParams.get('root') || config.folioProjectRoot;
+			const project = await resolveFolioProject(url.searchParams.get('cwd'), requestedRoot);
+				if (endpoint === '/api/projects' && req.method === 'GET') {
+					const candidates = candidateRoots(url.searchParams.get('cwd'));
+					const inspected = [];
+					for (const candidate of candidates) { const checked = await inspectFolioProject(candidate); inspected.push({ root: candidate, ok: checked.ok, error: checked.error }); }
+					return send(res, 200, { ok: true, projects: inspected, current: project.ok ? project.root : null });
+				}
 				if (endpoint === '/api/project' && req.method === 'GET') { return project.ok ? send(res, 200, { ok: true, root: project.root, documents: await listDocuments(project.root), engine: { script: ENGINE_SCRIPT, wasm: ENGINE_WASM } }) : send(res, 200, project); }
 				if (!project.ok) { return send(res, 412, project); }
 				const root = project.root;

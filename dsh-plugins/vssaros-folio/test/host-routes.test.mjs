@@ -41,6 +41,16 @@ test('项目发现要求完整的 Folio 引擎与 UI 目录', async () => {
 	assert.equal((await resolveFolioProject(root, root)).root, root);
 	const state = (await call('/api/project')).json(); assert.equal(state.ok, true); assert.deepEqual(state.documents, ['UI/screens/existing.rml']);
 });
+test('/api/projects 列出候选项目并支持显式 root', async () => {
+	const list = (await call('/api/projects')).json();
+	assert.equal(list.ok, true);
+	assert.ok(list.projects.some(x => x.root === root && x.ok));
+	assert.equal(list.current, root);
+	const explicit = (await call('/api/project', { query: { root } })).json();
+	assert.equal(explicit.ok, true); assert.equal(explicit.root, root);
+	const invalid = (await call('/api/project', { query: { root: path.join(root, 'missing') } })).json();
+	assert.equal(invalid.ok, false);
+});
 test('引擎和资源只从确认的项目根读取', async () => {
 	const engine = (await call('/api/engine')).json(); assert.match(engine.script, /createFolioEngine/); assert.ok(engine.wasm.length > 0);
 	const assets = (await call('/api/assets')).json(); assert.ok(assets.assets.some(a => a.wasm === '/project/UI/screens/existing.rml'));
