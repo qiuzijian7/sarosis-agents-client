@@ -7,7 +7,7 @@ import assert from 'assert';
 import { promises as fs, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { bundledArchiveDriftText, detectBundledArchiveDrift, readBundledArchiveReconcile } from '../../electron-main/dshBundledArchiveReconcile.js';
+import { bundledArchiveConverged, bundledArchiveDriftText, detectBundledArchiveDrift, readBundledArchiveReconcile } from '../../electron-main/dshBundledArchiveReconcile.js';
 
 suite('dshBundledArchiveReconcile', () => {
 	const name = 'dsh-deep-ptc-mode';
@@ -77,5 +77,28 @@ suite('dshBundledArchiveReconcile', () => {
 		assert.strictEqual(await readBundledArchiveReconcile(seed, 'other'), undefined);
 		writeFileSync(join(seed, 'package.json'), JSON.stringify({ dependencies: { [name]: 'file:' + join(seed, archive) } }));
 		assert.strictEqual(await readBundledArchiveReconcile(seed, '0.2.3-alpha.4'), undefined);
+	});
+
+	test('source-directory spec is converged; digest-named archives and newer installs are accepted', async () => {
+		const digest = 'a'.repeat(64);
+		const digestArchive = `.vssaros/plugins/dsh-deep-ptc-mode-2.3.5-${digest}.tgz`;
+		writeFileSync(join(seed, digestArchive), 'archive');
+		writeFileSync(join(seed, 'package.json'), JSON.stringify({ dependencies: { [name]: 'file:' + digestArchive } }));
+		const reconcile = await readBundledArchiveReconcile(seed, '0.2.3-alpha.4');
+		assert.ok(reconcile);
+		assert.strictEqual(reconcile.entries[0].version, version);
+		install(version, 'file:D:/Program Files/VsSaros/resources/app/dsh-plugins/dsh-deep-ptc-mode');
+		assert.strictEqual((await bundledArchiveConverged(profile, reconcile)).converged, true, '源码直链同版 ⇒ 收敛');
+		install('2.6.9', 'file:' + digestArchive, 'file:' + digestArchive);
+		assert.strictEqual((await bundledArchiveConverged(profile, reconcile)).converged, true, '已装更新 ⇒ 不降级');
+	});
+
+	test('old archive spec is not converged and reported', async () => {
+		const reconcile = await readBundledArchiveReconcile(seed, '0.2.3-alpha.4');
+		assert.ok(reconcile);
+		install('2.3.2', 'file:C:/old/dsh-deep-ptc-mode-2.3.2.tgz', 'file:.vssaros/plugins/dsh-deep-ptc-mode-2.3.2.tgz');
+		const state = await bundledArchiveConverged(profile, reconcile);
+		assert.strictEqual(state.converged, false);
+		assert.strictEqual(state.drifts[0].name, name);
 	});
 });

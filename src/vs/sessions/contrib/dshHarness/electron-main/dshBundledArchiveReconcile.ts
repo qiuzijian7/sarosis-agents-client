@@ -40,7 +40,10 @@ export interface IBundledArchiveReconcile {
 	readonly fingerprint: string;
 }
 
-const ARCHIVE_SPEC = /^file:\.vssaros\/plugins\/[A-Za-z0-9@_.+-]+-(\d[\w.+-]*)\.tgz$/;
+/** 归档名允许带 `-<sha256>` 后缀（chat-surface / master 的受管归档形态）。 */
+const ARCHIVE_SPEC = /^file:\.vssaros\/plugins\/[A-Za-z0-9@_.+-]+-(\d[\w.+-]*?)(?:-[a-f0-9]{64})?\.tgz$/;
+/** dev / 安装版里 profile 直接指向 dsh-plugins 源码目录（不是 tgz），视为已收敛。 */
+const SOURCE_DIRECTORY_SPEC = /^file:[A-Za-z]:[\\/]/;
 
 function readJson(file: string): Record<string, unknown> | undefined {
 	try {
@@ -103,7 +106,7 @@ export async function readBundledArchiveReconcile(seedProfile: string | undefine
 	return { seedProfile, seedMarkerVersion: dshVersion, entries, drifts: [], fingerprint };
 }
 
-/** 对账 profile：返回种子已有但 profile 没跟上的随包条目。 */
+/** 对账 profile：返回种子已有但 profile 没跟上的随包条目（状态收敛判据）。 */
 export async function detectBundledArchiveDrift(profile: string, reconcile: IBundledArchiveReconcile): Promise<IBundledArchiveDrift[]> {
 	const manifest = readJson(join(profile, 'package.json'));
 	const lock = await fsp.readFile(join(profile, 'pnpm-lock.yaml'), 'utf8').catch(() => '');
@@ -115,6 +118,8 @@ export async function detectBundledArchiveDrift(profile: string, reconcile: IBun
 		const lockVer = lockVersion(lock, entry.name);
 		// 已装比种子新 ⇒ 沿用「不降级」口径，不报漂移。
 		if (installed && isVersionNewer(installed, entry.version)) { continue; }
+		// dev / 安装版把依赖指向源码目录，且已装版本等于种子版本 ⇒ 已收敛（不要求 tgz spec）。
+		if (installed === entry.version && profileSpec && SOURCE_DIRECTORY_SPEC.test(profileSpec) && !profileSpec.endsWith('.tgz')) { continue; }
 		let reason: IBundledArchiveDrift['reason'] | undefined;
 		if (!installed) { reason = 'missing'; }
 		else if (profileSpec !== seedSpec) { reason = 'spec'; }
@@ -123,6 +128,12 @@ export async function detectBundledArchiveDrift(profile: string, reconcile: IBun
 		if (reason) { drifts.push({ name: entry.name, seedVersion: entry.version, installedVersion: installed, seedSpec, profileSpec, reason }); }
 	}
 	return drifts;
+}
+
+/** 是否已收敛：没有漂移项。供 `_ensureProfile` 决定要不要同步插件层。 */
+export async function bundledArchiveConverged(profile: string, reconcile: IBundledArchiveReconcile): Promise<{ converged: boolean; drifts: readonly IBundledArchiveDrift[] }> {
+	const drifts = await detectBundledArchiveDrift(profile, reconcile);
+	return { converged: drifts.length === 0, drifts };
 }
 
 /** 整批收敛判据：profile 的 spec / lock / 已装版本都指向种子归档。 */
