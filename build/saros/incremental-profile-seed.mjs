@@ -31,6 +31,7 @@ import {
 import { delimiter, join, sep } from 'node:path';
 import { CHAT_SURFACE_SEED_PACKAGE, IMAGES_GEN_SEED_PACKAGE, SEED_GENERATOR_REVISION, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './seed-package.mjs';
 import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './official-experimental-bundles.mjs';
+import { OFFICIAL_EXPERIMENTAL_BUNDLES } from './official-experimental-bundles.mjs';
 
 /** 与 prepack 的 discoverRepoPluginDirs 同口径，foundation 排第一（marker 的键序必须稳定）。 */
 function discoverRepoPluginDirs(baseDir) {
@@ -57,10 +58,8 @@ function officialPluginSources(runtimeDir) {
 	return [
 		'dsh-web-app',
 		// 与 prepack-dsh-runtime.mjs 的 OFFICIAL_BUNDLES 同源：首启必装项漏了就会 wants > 0。
-		'dsh-experimental-session-search',
-		'dsh-experimental-voice-input-bundle',
-		'dsh-experimental-forge-bundle',
-		'dsh-timeline',
+		// 官方实验 bundle 与 prepack 的 OFFICIAL_BUNDLES 同源（单一真源，不再各抄字面量）。
+		...OFFICIAL_EXPERIMENTAL_BUNDLES.map(name => name.replace('@deepseek-ai/', '')),
 		'dsh-experimental-forge',
 		'dsh-experimental-forge-github',
 		'dsh-experimental-forge-session',
@@ -74,8 +73,8 @@ function officialPluginSources(runtimeDir) {
 }
 
 /** 增量种子沿用同一个官方实验 bundle 默认口径（构建期断言，避免与全量清单漂移）。 */
-assertOfficialExperimentalNames(['dsh-experimental-session-search', 'dsh-experimental-voice-input-bundle', 'dsh-experimental-forge-bundle', 'dsh-timeline']);
-assertOfficialExperimentalBundles(['@deepseek-ai/dsh-experimental-session-search', '@deepseek-ai/dsh-experimental-voice-input-bundle', '@deepseek-ai/dsh-experimental-forge-bundle', '@deepseek-ai/dsh-timeline']);
+assertOfficialExperimentalNames(OFFICIAL_EXPERIMENTAL_BUNDLES.map(name => name.replace('@deepseek-ai/', '')));
+assertOfficialExperimentalBundles(OFFICIAL_EXPERIMENTAL_BUNDLES);
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 const dependencyShape = pkg => ['dependencies', 'peerDependencies', 'optionalDependencies', 'bundleDependencies']

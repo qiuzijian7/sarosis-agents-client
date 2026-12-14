@@ -511,6 +511,18 @@ test('plugin manager settings tab is shipped with the runtime and guarded at rel
 	assert.match(guard, /path\.join\(nodeModules, \.\.\.name\.split\('\/'\)\)/);
 	assert.match(guard, /readJson\(path\.join\(dir, 'package\.json'\)\)/);
 	assert.match(guard, /path\.join\(dir, main\.replace/);
+	// ⑤ 0.3.0-rc.1：上游移除了设置页「插件管理」入口，VsSaros 侧栏又隐藏「插件」行 ⇒ 发布守卫必须核对补丁后的设置入口仍在。
+	assert.match(guard, /name:`settings\.section`,id:PANEL_ID,order:15/);
+	assert.match(guard, /VssarosPluginsSettingsLink/);
+	assert.match(guard, /profile-seed.*缺少设置页/);
+	// ⑥ 种子由上游包复制而来，会在运行时补丁之后生成/覆盖 ⇒ safeBuildProfileSeed 完成后必须重新补种子副本。
+	const seedFnStart = prepack.indexOf('async function safeBuildProfileSeed');
+	const seedFnEnd = prepack.indexOf('function pinnedPnpmVersion');
+	assert.ok(seedFnStart > 0 && seedFnEnd > seedFnStart, 'safeBuildProfileSeed 函数边界找不到');
+	const seedFn = prepack.slice(seedFnStart, seedFnEnd);
+	const cleanupAt = seedFn.indexOf("removeTree(join(runtimeDir, 'profile-seed'))");
+	const seedPatchAt = seedFn.indexOf('patchDshPluginTabs(runtimeDir)');
+	assert.ok(cleanupAt > 0 && seedPatchAt > cleanupAt, '种子构建/清理后必须重新调用 patchDshPluginTabs(runtimeDir)，否则全新构建的 profile-seed 缺设置入口');
 });
 
 test('official experimental bundle defaults use one shared manifest', () => {
@@ -1056,6 +1068,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 			let approvalPatchCalls = 0;
 			let chatFileLinkPatchCalls = 0;
 			let modelEffortPatchCalls = 0;
+			let sessionQueryStabilityPatchCalls = 0;
 			return runInNewContext(`(async () => {\n${program}\n})()`, {
 				join: path.join, dirname: path.dirname, sep: path.sep, delimiter: path.delimiter,
 				UNSCOPED_SEED_PLUGINS,
@@ -1067,13 +1080,16 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 				patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
 				patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {},
 				patchDshChatFileLinks() { chatFileLinkPatchCalls++; },
-				patchDshModelEffort() { modelEffortPatchCalls++; }, patchDshPluginTabs() {}, prune() {}, dirSize: () => 0,
+				patchDshModelEffort() { modelEffortPatchCalls++; },
+				patchDshSessionQueryStability() { sessionQueryStabilityPatchCalls++; },
+				patchDshPluginTabs() {}, prune() {}, dirSize: () => 0,
 				assertOfficialExperimentalNames() {}, assertOfficialExperimentalBundles() {},
 				pruneOtherRuntimeVersions: () => [],
 				probeSeed(discoverPlugins) {
 					assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
 					assert.equal(chatFileLinkPatchCalls, 1, `apply chat file link patch before seed work (reused=${reused})`);
 					assert.equal(modelEffortPatchCalls, 1, `apply model effort patch before seed work (reused=${reused})`);
+					assert.equal(sessionQueryStabilityPatchCalls, 1, `apply session query stability patch before seed work (reused=${reused})`);
 					return discoverPlugins();
 				},
 				process: { argv: [], platform: 'win32', execPath: 'node.exe', exit: () => { throw new Error('unexpected early exit'); } },

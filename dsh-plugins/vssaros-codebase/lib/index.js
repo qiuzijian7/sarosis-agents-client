@@ -91,6 +91,48 @@ export function pageConfigOf(config, workspaceId, ctx) {
 	return { ...config, workspaceRoot: root, relatedRoots: [], workspaceId: found.id, pageWorkspaceRoot: root };
 }
 
+/**
+ * ★ 2026-12-14：工具调用按**当前会话所属工作区**取图谱根（与页面 pageConfigOf 同口径 ✓）。
+ *
+ * 背景（真机：桌面窗口启动时 folder[0] 是 AIDemo，用户在窗口里切到 sarosis-agents-client
+ * 工作区的会话 ⇒ 工具仍读全局 config.workspaceRoot=AIDemo，看到的是别的仓库的图 ✗）：
+ *   · 页面已经按「当前选中会话 → dsh workspaceRegistry.sessionIds → 该 workspace.path」取根；
+ *   · 工具此前只看全局 config / 运行期窗口上下文（宿主最后推送的那个窗口）⇒ 会话与窗口不一定是同一个工作区。
+ *
+ * 解析顺序：
+ *   1. `exec.agent.id` 在 `workspaceRegistry.list()` 的某条 `sessionIds` 里 ⇒ 用该条 `path`（权威归属）；
+ *   2. 否则会话 header 的 `cwd`（会话自己声明的规范工作目录）；
+ *   3. 都没有（探针 / 老 Host / 无会话上下文）⇒ 原样返回 config（既有行为不变 ✓）。
+ * 返回**局部 config**（不改全局 config）；显式带 `pageWorkspaceRoot` 让 workspaceRootOf/relatedRootsOf
+ * 以它为准（清空 relatedRoots，避免把别的目录的图混进来 ✗），并保留原 config 的其余字段（indexTarget/indexWatch 等）。
+ */
+export function toolConfigOf(config, exec, ctx) {
+	const session = exec?.agent?.session;
+	const sessionId = typeof exec?.agent?.id === 'string' && exec.agent.id.trim()
+		? exec.agent.id.trim()
+		: (typeof session?.id === 'string' && session.id.trim() ? session.id.trim() : '');
+	const cwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim()
+		? session.header.cwd.trim()
+		: (typeof exec?.cwd === 'string' && exec.cwd.trim() ? exec.cwd.trim() : '');
+	let root = '';
+	try {
+		const registry = ctx?.get?.('workspaceRegistry') ?? null;
+		const items = registry?.list?.() ?? [];
+		if (sessionId) {
+			const owner = items.find(item => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId));
+			if (typeof owner?.path === 'string' && owner.path.trim()) { root = owner.path.trim(); }
+		}
+		if (!root && cwd) {
+			const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+			const byPath = items.find(item => typeof item?.path === 'string' && norm(item.path) === norm(cwd));
+			if (typeof byPath?.path === 'string' && byPath.path.trim()) { root = byPath.path.trim(); }
+		}
+	} catch { root = ''; }
+	if (!root) { root = cwd; }
+	if (!root) { return config; }
+	return { ...config, workspaceRoot: root, relatedRoots: [], pageWorkspaceRoot: root };
+}
+
 const WEB_ROUTE_OWNERS_KEY = Symbol.for('vssaros.webRouteOwners');
 /** 双 plane 挂载时同一 prefix 只注册一次；effect 撤销时释放，HMR 仍可重新注册。 */
 function registerPageRouteOnce(page, route) {
@@ -1146,7 +1188,7 @@ export const GUIDANCE_TEXT = [
 	'并改用文件工具，不要假设「查不到 = 没有这个符号」。',
 ].join('\n');
 
-function toolDefinitions(ctx, state, config) {
+function toolDefinitions(ctx, state, baseConfig) {
 	const clamp = (value, fallback, max) => Math.min(max, Math.max(1, Number.isFinite(value) ? Math.floor(value) : fallback));
 	return [{
 		name: 'codebase_overview',
@@ -1220,7 +1262,8 @@ function toolDefinitions(ctx, state, config) {
 			},
 		},
 		isConcurrencySafe: () => true,
-		execute: async () => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const overview = await readOverview(config);
 			if (overview.error) {
 				return { error: overview.error };
@@ -1288,7 +1331,8 @@ function toolDefinitions(ctx, state, config) {
 			}],
 		},
 		isConcurrencySafe: () => true,
-		execute: async (params) => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) {
 				throw new Error(loaded.error);
@@ -1333,7 +1377,8 @@ function toolDefinitions(ctx, state, config) {
 			}],
 		},
 		isConcurrencySafe: () => true,
-		execute: async (params) => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const nodeId = Number.isFinite(params?.nodeId) ? Math.floor(params.nodeId) : undefined;
 			const filePath = typeof params?.filePath === 'string' && params.filePath.trim() ? params.filePath.trim() : undefined;
 			if (nodeId === undefined && !filePath) {
@@ -1389,7 +1434,8 @@ function toolDefinitions(ctx, state, config) {
 			}],
 		},
 		isConcurrencySafe: () => true,
-		execute: async (params) => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) {
 				throw new Error(loaded.error);
@@ -1488,7 +1534,8 @@ function toolDefinitions(ctx, state, config) {
 				].filter(Boolean).join('\n'),
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const scope = normalizeScope(params?.path);
 			if (scope === undefined) {
 				throw new Error(`path 必须是**工作区内的相对路径** ✗（收到 ${String(params?.path)}）—— 绝对路径 / 「..」会被拒 ✓`);
@@ -1585,7 +1632,8 @@ function toolDefinitions(ctx, state, config) {
 				].filter(Boolean).join('\n'),
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const since = typeof params?.since === 'string' && params.since.trim() ? params.since.trim() : 'HEAD';
 			if (!isSafeGitRef(since)) {
 				throw new Error(`since 形态不合法：${since} ✗（git 引用只允许字母/数字/._/-/~/^/@{}/+ ✓，且**不能以「-」开头** ✗ —— 那会被 git 当选项解析）`);
@@ -1684,7 +1732,8 @@ function toolDefinitions(ctx, state, config) {
 				].filter(Boolean).join('\n'),
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) { throw new Error(`${loaded.error}（先确认这个工作区已建索引 ✓）`); }
 			const result = traceFrom(loaded.graph, {
@@ -1739,7 +1788,8 @@ function toolDefinitions(ctx, state, config) {
 					+ (value.truncated ? `\n（列表已截断：只列了前 ${SCHEMA_LIST_LIMIT} 条 ✓，总数见上 ✓）` : ''),
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) { throw new Error(`${loaded.error}（先确认这个工作区已建索引 ✓）`); }
 			const limit = Math.min(200, Math.max(1, Number.isFinite(params?.limit) ? Math.floor(params.limit) : SCHEMA_LIST_LIMIT));
@@ -1790,7 +1840,8 @@ function toolDefinitions(ctx, state, config) {
 							+ `${value.note ? `\n${value.note}` : ''}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const action = String(params?.action ?? '');
 			const id = typeof params?.id === 'string' ? params.id : undefined;
 			const title = typeof params?.title === 'string' ? params.title : undefined;
@@ -1852,7 +1903,8 @@ function toolDefinitions(ctx, state, config) {
 					+ `\n支持的写法：\n${(value.supported ?? []).map(entry => `· \`${entry.usage}\` — ${entry.desc}`).join('\n')}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const parsed = parseShapeQuery(params?.query);
 			if (!parsed.ok) {
 				// ★ 拒绝的**正文**就是那份支持清单 ✓（"支持什么"必须在出错的地方说，而不是藏在文档里 ✓）
@@ -1939,7 +1991,8 @@ function toolDefinitions(ctx, state, config) {
 						+ `\n${(value.files ?? []).slice(0, 30).map(entry => (typeof entry === 'string' ? entry : `${entry.relPath}${entry.lines !== undefined ? `（${entry.lines} 行）` : ''}`)).join('\n') || '（没有命中 ✓）'}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const allowed = ['content', 'files', 'files_with_matches', 'count'];
 			const mode = allowed.includes(params?.mode) ? params.mode : 'content';
 			const limit = Number.isFinite(params?.limit) ? params.limit : undefined;
@@ -2038,7 +2091,8 @@ function toolDefinitions(ctx, state, config) {
 					+ `\n\`${(value.notes ?? []).join('` · `')}\``,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const got = await searchCode(config, {
 				query: params?.query,
 				regex: params?.regex === true,
@@ -2083,7 +2137,8 @@ function toolDefinitions(ctx, state, config) {
 					+ `\n${value.note}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const got = await exportIndexArtifacts(config, { toDir: params?.toDir });
 			if (got.error) { throw new Error(String(got.error)); }
 			return got;
@@ -2121,7 +2176,8 @@ function toolDefinitions(ctx, state, config) {
 					+ `\n${value.note}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const got = await importIndexArtifacts(config, { fromDir: params?.fromDir });
 			if (got.error) { throw new Error(String(got.error)); }
 			return got;
@@ -2181,7 +2237,8 @@ function toolDefinitions(ctx, state, config) {
 						: `没有删除任何东西：${value.reason}\n目录：${value.dir}${value.note ? `\n${value.note}` : ''}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const got = await deleteIndexArtifacts(config, { force: params?.force === true, which: params?.which });
 			if (got.error) { throw new Error(String(got.error)); }
 			return got;
@@ -2236,7 +2293,8 @@ function toolDefinitions(ctx, state, config) {
 					+ `\n${value.method}\ncodebase_coverage_json: ${JSON.stringify({ ok: value.ok, root: value.root, graphFileCount: value.graphFileCount, scannedFileCount: value.scannedFileCount, coveredCount: value.coveredCount, coveragePct: value.coveragePct, staleGraph: value.staleGraph, truncated: value.truncated, maxFiles: value.maxFiles, missingOnDiskReliable: value.missingOnDiskReliable, missingInGraph: value.missingInGraph, missingOnDisk: value.missingOnDisk })}`,
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) { throw new Error(`${loaded.error}（先确认这个工作区已建索引 ✓）`); }
 			// ★ 2026-10-20：缺省上限不再写死 1500 —— 直接给到**插件上限**（20000）。
@@ -2286,7 +2344,8 @@ function toolDefinitions(ctx, state, config) {
 					: '图谱里没有任何节点（可能是空图 ✓）。',
 			}],
 		},
-		execute: async () => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) { throw new Error(`${loaded.error}（先确认这个工作区已建索引 ✓）`); }
 			const projects = projectsOf(loaded.graph);
@@ -2345,7 +2404,8 @@ function toolDefinitions(ctx, state, config) {
 				].filter(Boolean).join('\n'),
 			}],
 		},
-		execute: async params => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const loaded = await loadGraph(config);
 			if (loaded.error) { throw new Error(`${loaded.error}（先确认这个工作区已建索引 ✓）`); }
 			const picked = resolveSymbol(loaded.graph, { qualifiedName: params?.qualifiedName });
@@ -2422,7 +2482,8 @@ function toolDefinitions(ctx, state, config) {
 			}],
 		},
 		isConcurrencySafe: () => true,
-		execute: async (params) => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const root = workspaceRootOf(config);
 			if (!root) {
 				throw new Error('未配置 workspaceRoot：Host 进程的 cwd 不是工作区，所以不猜要扫哪里（VsSaros 经 --patch 注入 config.workspaceRoot）。');
@@ -2493,7 +2554,8 @@ function toolDefinitions(ctx, state, config) {
 		},
 		// 拿锁 + 写盘 ⇒ **不是**并发安全（两个索引并排跑只会互相等锁 ✓）
 		isConcurrencySafe: () => false,
-		execute: async (params) => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const got = await runShadowIndexInWorker(config, {
 				maxFiles: params?.maxFiles,
 				incremental: params?.incremental !== false,
@@ -2603,7 +2665,8 @@ function toolDefinitions(ctx, state, config) {
 			}],
 		},
 		isConcurrencySafe: () => true,
-		execute: async () => {
+		execute: async (params, exec, scopedConfig) => {
+			const config = scopedConfig ?? toolConfigOf(baseConfig, exec, ctx);
 			const status = await shadowStatus(config);
 			if (!status.ok) {
 				throw new Error(`读不到索引状态（${status.kind}）：${status.why}`);
@@ -2852,7 +2915,14 @@ export function apply(ctx, config = {}) {
 		if (hostHalf) { return undefined; }
 		const disposers = toolDefinitions(ctx, state, config).map(definition => ctx.tools.register(
 			typeof definition?.execute === 'function'
-				? { ...definition, execute: (...args) => { state.releaseIndexHold?.(); return definition.execute(...args); } }
+				? {
+					...definition,
+					// ★ 2026-12-14：按调用会话所属工作区收窄根（`exec.agent.session`）；不改全局 config / watcher。
+					execute: (args, exec) => {
+						state.releaseIndexHold?.();
+						return definition.execute(args, exec, toolConfigOf(config, exec, ctx));
+					},
+				}
 				: definition));
 		state.tools = ctx.tools;
 		return () => {
@@ -2881,7 +2951,8 @@ export function apply(ctx, config = {}) {
 			return next(); // 只读工具（overview / search / … / index_status）⇒ 默认放行 ✓
 		}
 		const args = /** @type {{maxFiles?: unknown, incremental?: unknown, fullRescan?: unknown, force?: unknown, toDir?: unknown, fromDir?: unknown, which?: unknown, action?: unknown, id?: unknown, title?: unknown}} */ (exec.arguments ?? {});
-		const root = workspaceRootOf(config);
+		// ★ 2026-12-14：审批理由必须点名**本次调用真正会写的那个根** ⇒ 与工具执行同口径按会话解析。
+		const root = workspaceRootOf(toolConfigOf(config, exec, ctx));
 		// ADR 的写动作：理由要**点名动作与 id** ✓（"某个工具想改点东西"不是可批准的对象 ✗）。
 		if (exec.name === 'codebase_manage_adr') {
 			const action = String(args.action ?? '(未给)');

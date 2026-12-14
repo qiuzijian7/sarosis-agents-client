@@ -62,12 +62,10 @@ export const DEFAULT_OFF_BUNDLED_PLUGINS: readonly string[] = [
 	// ⚠ 2026-11-28：`dsh-better-sidebar` 已用**两种指标**验证过，均无收益 ⇒ 不要重复尝试：
 	//   ① 页面资源数：115 → 117（不佳）；② Host 内装配：13.79s → 14.28s（不佳，波动范围内）。
 	//   结论：它的 11.2MB 模块并不在冷启动装配路径上（可能按需 import），关掉只会少功能。
-	// ★ 2026-11-28（Host 启动期 CPU 采样实测，`VSSAROS_HOST_CPU_PROF`）：
-	//   `@deepseek-ai/dsh-experimental-inspector` 单包占 **10.7s CPU**（其中 `jsonByteLength`
-	//   逐项算上下文 JSON 字节数 8.1s），是 Host 内装配 14s 的绝对大头。它是官方**实验性调试检查器**，
-	//   官方 `dsh-official-bundles` 本就把它列在 `OPTIONAL_BUNDLES`（默认关闭）⇒ 我们对齐官方默认。
-	//   需要调试上下文时：`VSSAROS_ENABLE_OPTIONAL_PLUGINS=@deepseek-ai/dsh-experimental-inspector-profile`。
-	'@deepseek-ai/dsh-experimental-inspector-profile',
+	// ★ 2026-12-14：`@deepseek-ai/dsh-experimental-inspector-profile`（开发者工具）不再列在这里 ——
+	//   用户截图要求「实验性插件」里开启的项在安装时默认开启；它改由
+	//   `migrateOfficialExperimentalDefaults` 在受管 profile 里默认启用一次，用户关闭后保留。
+	//   （它曾因 Host 启动期 CPU 采样成本被归入默认关闭；这是用户明确要求开启的产品默认。）
 	// ★ 2026-11-28（按 bundle 归并的 Host 启动 CPU 采样，44 个里只有少数有可测成本）：
 	//   · `dsh-ego-browser` **不再默认关闭**：它的 1.8s 全是启动期子进程（FFmpeg 探测 + 录屏 worker），
 	//     已按官方 `dsh-sandbox-local`「首次使用才探测」的方式延后（`common/dshEgoBrowserLazy.ts`）。
@@ -87,6 +85,22 @@ export const DSH_RETIRED_COMPUTER_BUNDLE = '@vssaros/dsh-computer';
 const OFFICIAL_CUA_DEFAULT_APPLIED = 'officialComputerUseDefaultApplied';
 const IMAGES_GEN_DEFAULT_APPLIED = 'imagesGenDefaultApplied';
 const BROWSER_DEFAULT_APPLIED = 'browserDefaultApplied';
+const OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED = 'officialExperimentalDefaultApplied';
+
+/**
+ * 「实验性插件」页里截图开启的其余官方实验 bundle（2026-12-14）：
+ * 语音输入、变更请求与工作树、连接器在种子/运行时已默认；这里补齐
+ * 自动授权审查、开发者工具、持久终端、随对话更新的标题、Office 只读预览。
+ * 自动电脑操作（`DSH_OFFICIAL_CUA_BUNDLE`）由 {@link migrateOfficialComputerUse} 单独默认启用。
+ * 构建期默认装配由 `build/saros/official-experimental-bundles.mjs` 单一真源负责。
+ */
+export const DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES: readonly string[] = [
+	'@deepseek-ai/dsh-experimental-auto-review',
+	'@deepseek-ai/dsh-experimental-inspector-profile',
+	'@deepseek-ai/dsh-experimental-terminal-bundle',
+	'@deepseek-ai/dsh-experimental-session-titles-bundle',
+	'@deepseek-ai/dsh-office-frame-forwarding-bundle',
+];
 
 /** 0.2.2-rc.2 官方实验会话搜索 bundle：会挂 `optional-tool-session-query` 并注册 `session_search`。 */
 export const DSH_OFFICIAL_SESSION_SEARCH_BUNDLE = '@deepseek-ai/dsh-experimental-session-search';
@@ -179,8 +193,71 @@ export function migrateBrowserDefault(profilePackageJson: Record<string, unknown
 	return migrateInstalledBundleDefault(profilePackageJson, installed, DSH_BROWSER_PLUGIN_NAME, BROWSER_DEFAULT_APPLIED);
 }
 
+/**
+ * Apply the product default for the remaining experimental bundles once, in a managed profile,
+ * only after the caller confirmed they are shipped by the runtime (not a user install).
+ * A later manual disable is preserved by the marker: `vssaros.officialExperimentalDefaultApplied`.
+ */
+export function migrateOfficialExperimentalDefaults(profilePackageJson: unknown, available: boolean):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean; readonly enabled: readonly string[] } {
+	const pkg = readObject(profilePackageJson) ?? {};
+	const state = readObject(pkg['vssaros']);
+	if (!available || state?.[OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED] === true) {
+		return { packageJson: pkg, changed: false, enabled: [] };
+	}
+	const current = parseProfileBundles(pkg);
+	const enabled: string[] = [];
+	for (const bundle of DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES) {
+		if (!current.includes(bundle)) {
+			current.push(bundle);
+			enabled.push(bundle);
+		}
+	}
+	const next = enabled.length ? withProfileBundles(pkg, current) : { ...pkg };
+	next['vssaros'] = { ...state, [OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED]: true };
+	return { packageJson: next, changed: true, enabled };
+}
+
 export function preserveBrowserChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown) {
 	return preserveBundleChoice(seedPackageJson, currentPackageJson, DSH_BROWSER_PLUGIN_NAME, BROWSER_DEFAULT_APPLIED);
+}
+
+/**
+ * Seed composition must not turn the experimental defaults into a user-visible switch again:
+ * carry the current profile's membership and the one-shot marker for all five bundles.
+ */
+export function preserveOfficialExperimentalChoice(seedPackageJson: Record<string, unknown>, currentPackageJson: unknown):
+	{ readonly packageJson: Record<string, unknown>; readonly changed: boolean } {
+	const seedBundles = parseProfileBundles(seedPackageJson);
+	const current = readObject(currentPackageJson);
+	const currentApplied = readObject(current?.['vssaros'])?.[OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED] === true;
+	const seedState = readObject(seedPackageJson['vssaros']);
+	const cleaned = seedBundles.filter(name => !DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.includes(name));
+	for (const bundle of DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES) {
+		if (isBundleEnabled(current, bundle)) {
+			cleaned.push(bundle);
+		}
+	}
+	const bundlesChanged = cleaned.length !== seedBundles.length || cleaned.some((name, i) => name !== seedBundles[i]);
+	const markerChanged = currentApplied || (seedState !== undefined && OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED in seedState);
+	if (!bundlesChanged && !markerChanged) {
+		return { packageJson: seedPackageJson, changed: false };
+	}
+	const next = bundlesChanged ? withProfileBundles(seedPackageJson, cleaned) : { ...seedPackageJson };
+	if (markerChanged) {
+		const state = { ...seedState };
+		if (currentApplied) {
+			state[OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED] = true;
+		} else {
+			delete state[OFFICIAL_EXPERIMENTAL_DEFAULT_APPLIED];
+		}
+		if (Object.keys(state).length) {
+			next['vssaros'] = state;
+		} else {
+			delete next['vssaros'];
+		}
+	}
+	return { packageJson: next, changed: true };
 }
 
 function migrateInstalledBundleDefault(profilePackageJson: Record<string, unknown>, installed: boolean, bundle: string, marker: string):

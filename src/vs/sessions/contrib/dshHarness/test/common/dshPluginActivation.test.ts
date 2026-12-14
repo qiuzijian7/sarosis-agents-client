@@ -8,7 +8,7 @@ import { DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_NAME } from '../..
 import {
 	DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_ROW_ID, syncOfficialSessionSearchRows,
 	DSH_UNDISABLABLE_BUNDLES, isBundleDisableForbidden, isBundleEnabled, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseHmrPatchState, parseProfileBundles, serializeProfilePackageJson, setBundleEnabled, setRowDisabledOverride,
-	migrateImagesGenDefault, migrateOfficialComputerUse,
+	migrateImagesGenDefault, migrateOfficialComputerUse, migrateOfficialExperimentalDefaults, preserveOfficialExperimentalChoice, DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES,
 } from '../../common/dshPluginActivation.js';
 
 /** 真实 profile package.json 的形态（取自 poc/dsh-p0/.dsh-home/profiles/vssaros/package.json）。 */
@@ -189,6 +189,26 @@ suite('dshPluginActivation（启停 = profile 组合的 bundles 成员）', () =
 		assert.strictEqual(untouched.text, disabled);
 	});
 
+	test('截图里开启的其余实验性插件：受管 profile 首次安装/升级默认启用一次，用户关闭后不重开', () => {
+		const pkg = profile(['base', 'other']);
+		const migrated = migrateOfficialExperimentalDefaults(pkg, true);
+		assert.strictEqual(migrated.changed, true);
+		assert.deepStrictEqual(parseProfileBundles(migrated.packageJson), ['base', 'other', ...DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES]);
+		assert.deepStrictEqual(migrated.packageJson['vssaros'], { officialExperimentalDefaultApplied: true });
+		assert.deepStrictEqual(parseProfileBundles(pkg), ['base', 'other'], '入参不被改写');
+		// 用户手动关闭其中任意一项后，迁移标记仍在 ⇒ 不重新打开。
+		const off = setBundleEnabled(migrated.packageJson, '@deepseek-ai/dsh-experimental-inspector-profile', false).packageJson;
+		const restarted = migrateOfficialExperimentalDefaults(off, true);
+		assert.strictEqual(restarted.changed, false);
+		assert.deepStrictEqual(parseProfileBundles(restarted.packageJson), ['base', 'other', ...DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.filter(b => b !== '@deepseek-ai/dsh-experimental-inspector-profile')]);
+		// 不可用（未随包安装）时不落标记，之后可用时才启用。
+		const unavailable = migrateOfficialExperimentalDefaults(pkg, false);
+		assert.strictEqual(unavailable.changed, false);
+		assert.strictEqual(unavailable.packageJson, pkg);
+		// 幂等：已全部默认启用时再跑无变更。
+		assert.strictEqual(migrateOfficialExperimentalDefaults(migrated.packageJson, true).changed, false);
+	});
+
 	test('缺失 dsh 结构时能补出来（不破坏其它字段）', () => {
 		const { packageJson, changed } = setBundleEnabled({ name: 'p', dependencies: {} }, '@vssaros/dsh-kb', true);
 		assert.strictEqual(changed, true);
@@ -329,5 +349,29 @@ suite('setRowDisabledOverride（行级启停的文件级通路）', () => {
 			assert.ok(!DSH_UNDISABLABLE_BUNDLES.includes(name), `${name} 与不可禁用清单冲突`);
 		}
 		assert.ok(DEFAULT_OFF_BUNDLED_PLUGINS.length >= 5, '默认关闭清单不能退化成空集');
+	});
+
+	test('开发者工具不在默认关闭清单里（截图里它是开启的，由一次性默认启用负责）', () => {
+		assert.ok(!DEFAULT_OFF_BUNDLED_PLUGINS.includes('@deepseek-ai/dsh-experimental-inspector-profile'));
+	});
+
+	test('preserveOfficialExperimentalChoice：种子升级不覆盖用户关闭的实验插件选择', () => {
+		const seed = { ...profile(['base', ...DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES]), vssaros: { unrelated: 1 } };
+		const current = { dsh: { profile: { bundles: ['base', '@deepseek-ai/dsh-experimental-auto-review'] } }, vssaros: { officialExperimentalDefaultApplied: true } };
+		const kept = preserveOfficialExperimentalChoice(seed, current);
+		const keptState = kept.packageJson['vssaros'] as Record<string, unknown>;
+		assert.strictEqual(kept.changed, true);
+		const bundles = parseProfileBundles(kept.packageJson);
+		assert.ok(bundles.includes('@deepseek-ai/dsh-experimental-auto-review'));
+		for (const closed of DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.slice(1)) {
+			assert.ok(!bundles.includes(closed), `用户关闭的 ${closed} 不得被种子重新打开`);
+		}
+		assert.strictEqual(keptState['officialExperimentalDefaultApplied'], true);
+		assert.strictEqual(keptState['unrelated'], 1);
+		// 多次同步后组合与选择保持不变（已应用的标记与当前选择一致，不会把用户关闭的再打开）
+		const again = preserveOfficialExperimentalChoice(kept.packageJson, current);
+		const againState = again.packageJson['vssaros'] as Record<string, unknown>;
+		assert.deepStrictEqual(parseProfileBundles(again.packageJson), bundles);
+		assert.strictEqual(againState['officialExperimentalDefaultApplied'], true);
 	});
 });
