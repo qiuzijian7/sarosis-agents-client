@@ -17,7 +17,12 @@ before(async () => {
 	await put('UI/screens/existing.rml', '<rml><head></head><body></body></rml>');
 	await put('UI/mock/demo.json', '{"Health":100}');
 	const registered = [];
-	apply({ effect: () => () => {}, inject: (keys, callback) => { assert.deepEqual(keys, ['webServer', 'connection']); callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { registered.push(route); return () => {}; } }, effect: fn => { disposeEffect = fn(); } }); } }, { folioProjectRoot: root });
+	const registeredTools = [];
+	apply({ effect: fn => fn(), inject: (keys, callback) => {
+		if (keys.length === 1 && keys[0] === 'tools') { callback({ tools: { register: definition => { registeredTools.push(definition); return () => {}; } }, effect: fn => fn() }); return; }
+		assert.deepEqual(keys, ['webServer', 'connection']); callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { registered.push(route); return () => {}; } }, effect: fn => { disposeEffect = fn(); } });
+	} }, { folioProjectRoot: root });
+	assert.equal(registeredTools.length, 1); assert.equal(registeredTools[0].name, 'folio_studio');
 	assert.equal(registered.length, 1); assert.equal(registered[0].path, '/x/folio'); handler = registered[0].handler;
 });
 after(async () => { disposeEffect?.(); await fs.rm(root, { recursive: true, force: true }); });

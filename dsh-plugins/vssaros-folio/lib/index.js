@@ -70,7 +70,7 @@ function registerPageRouteOnce(page, route) {
 	return () => { try { dispose?.(); } finally { owners.delete(key); } };
 }
 export function apply(ctx, config = {}) {
-	ctx.effect(() => registerFolioTool(ctx, config), 'vssaros-folio: folio_studio tool');
+	ctx.inject(['tools'], toolsCtx => toolsCtx.effect(() => registerFolioTool(toolsCtx, config), 'vssaros-folio: folio_studio tool'));
 	ctx.inject(['webServer', 'connection'], page => page.effect(() => registerPageRouteOnce(page, {
 		kind: 'prefix', path: ROUTE_PREFIX, auth: 'required',
 		handler: async (req, res, peer) => {
