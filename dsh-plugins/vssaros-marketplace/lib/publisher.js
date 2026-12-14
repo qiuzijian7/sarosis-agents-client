@@ -62,7 +62,7 @@ const EXCLUDE_FILES = new Set(['.DS_Store', 'Thumbs.db', '.market.json']);
  * ⚠ 绝不能用 `currentDshVersion()`：那是单机运行时版本、可能为空、有进程缓存，
  *   拿来当「最低要求」会误拒老宿主，还会破坏 `tar.js` 的确定性打包字节 ✗
  */
-const DSH_SUPPORTED_RANGE = '>=0.1.7-0 <0.3.0-0';
+const DSH_SUPPORTED_RANGE = '>=0.1.7-0 <0.4.0-0';
 
 /**
  * ★ 2026-10-31：知识库打包的**额外排除项**（与 KB 的 `.gitignore` 同口径）。

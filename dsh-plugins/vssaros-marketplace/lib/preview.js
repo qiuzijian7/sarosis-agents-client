@@ -9,7 +9,7 @@ import { satisfies } from './hostVersion.js';
 /**
  * ★ 2026-11-24：解析 `distribution.peerRange`。
  * 它是 `peerRangeOf()` 压出来的一行 `name@range name@range`（最多 500 字符），
- * 而 range 自身可能含空格分隔的多个比较器（`>=0.1.7-0 <0.3.0-0`）
+ * 而 range 自身可能含空格分隔的多个比较器（`>=0.1.7-0 <0.4.0-0`）
  * ⇒ 只按「下一条 name@ 的起点」切段，绝不按空格硬切。
  * 只保留 `@deepseek-ai/dsh*` 前缀（与 hostVersion.js 的 HOST_PEERS 同口径）。
  */

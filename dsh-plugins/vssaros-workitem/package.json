@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-workitem",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "VsSaros work-item kernel for DeepSeek Harness: the shared, stateless judgement layer behind unattended loops and agent group chat — ledger state machine (dedupe / backoff / attempts / crash recovery), per-round picking with exclusion reasons, completion contract [item:...], #task tag parsing, ring-storm budget, and the system-message gate. Consumers bind it via the cordis service `vssarosWorkItems`; it owns no storage and registers no tools.",
   "private": true,
   "type": "module",
@@ -20,7 +20,7 @@
     "cordis.patch.yml"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

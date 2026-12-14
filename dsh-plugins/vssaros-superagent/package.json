@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-superagent",
-  "version": "0.1.164",
+  "version": "0.1.165",
   "description": "VsSaros built-in: SuperAgent, the supervisor of the VsSaros Bots. It takes requests from Feishu, GitHub, TAPD and its own desk, evaluates them under a Policy, staffs a team of Bots that a person agrees to, runs each step in its Bot's Session, and leaves skills and team workflows behind. Source, tests and build tools are in dev/ (not shipped).",
   "private": true,
   "type": "module",
@@ -32,7 +32,7 @@
     "check": "pnpm --dir dev run check"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

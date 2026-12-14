@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const REVIEWED_VERSION = '0.2.3-alpha.4';
+const REVIEWED_VERSION = '0.3.0-rc.1';
 
 // Forward only a payload-free invalidation. Skill names and paths still come from the
 // access-checked, session-scoped skills/list RPC; the existing client owns refetch and repaint.

@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const PACKAGE = '@deepseek-ai/dsh-experimental-forge-github';
-const VERSION = '0.2.3-alpha.4';
+const VERSION = '0.3.0-rc.1';
 const RUNNER_START = 'return async (args, signal, input) => {\n\t\tconst result = await execa(config.ghCommand, args, {';
 const PATCHED_RUNNER_START = String.raw`return async (args, signal, input) => {
 		// Windows can reject multiline process arguments. gh accepts field values through stdin.

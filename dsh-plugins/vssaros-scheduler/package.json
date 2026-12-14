@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-scheduler",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "VsSaros Scheduler: independent vssarosScheduler service and vssaros_schedule_* tools, compatible with the official schedule service. Existing tasks and Dream actions remain in <dataRoot>/scheduler/tasks.json; workbench APIs remain /x/scheduler/api/*.",
   "private": true,
   "type": "module",
@@ -25,7 +25,7 @@
     "cordis.patch.yml"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

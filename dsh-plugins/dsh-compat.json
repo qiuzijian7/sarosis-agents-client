@@ -1,8 +1,23 @@
 {
   "schema": 1,
   "generatedAt": "2026-12-06T00:00:00Z",
-  "bundled": "0.2.3-alpha.4",
+  "bundled": "0.3.0-rc.1",
   "versions": [
+    {
+      "version": "0.3.0-rc.1",
+      "verifiedAt": "2026-12-14",
+      "checks": [
+        "registry-dist-tag",
+        "engines-node",
+        "runtime-smoke",
+        "runtime-version-selfreport",
+        "profile-seed-build",
+        "profile-seed-host-boot",
+        "check-dsh-release-require-runtime"
+      ],
+      "bridgePlugin": ">=0.1.2",
+      "notes": "npm next（0.3.0-rc.1，2026-12-12 发布）。engines.node 与 0.2.3-alpha.4 相同（^24.22.3 || >=26.13.1）。跨大版本变更已探测：① 10 个 build/saros/patch-dsh-*.mjs 中 9 个的源码锚点在 0.3.0-rc.1 里全部原样存在且唯一（仅 REVIEWED_VERSION 白名单需扩到本版），pi-ai 补丁无版本守卫、直接命中；② prepack 的 14 项 OFFICIAL_BUNDLES 在新版全部存在；③ 包结构变化：dsh-environment / dsh-environment-ssh / dsh-environment-ssh-config / dsh-fs-env / dsh-tool-environment / dsh-client-ui-environment 六个包被 dsh-exec-host* 系列取代，官方 bundle 清单里 dsh-client-ui-environment 换成 dsh-client-ui-exec-host + dsh-sdk-preset，仓库内对旧包零引用。"
+    },
     {
       "version": "0.2.3-alpha.4",
       "verifiedAt": "2026-12-06",

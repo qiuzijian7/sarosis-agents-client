@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-office-template",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "VsSaros Office template module: edits a user-supplied DOCX at paragraph/run granularity and verifies native layout retention. No bundled cases; the user's own file is the template.",
   "private": true,
   "type": "module",
@@ -15,7 +15,7 @@
     "cordis.patch.yml"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

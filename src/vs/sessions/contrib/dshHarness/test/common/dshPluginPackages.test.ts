@@ -127,7 +127,7 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 	},
 	'dsh-vision-router': {
 		upstream: 'dsh-vision-router',
-		version: '3.4.1',
+		version: '3.4.2',
 		why: '视觉路由随包内置（MIT，上游 ysr666/dsh-vision-router；图片轮视觉模型路由 + 14 个 vision_* 像素工具）。用户 2026-11-19 要求"vssaros 内置 dsh-visison-router"（笔误，npm 真包是 dsh-vision-router）。与 vssaros-media 的 vision_analyze 不重名 ⇒ 并存。provenance 见该目录 VENDOR.md。',
 	},
 	'dsh-deep-ptc-mode': {

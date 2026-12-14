@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const REVIEWED_VERSION = '0.2.3-alpha.4';
+const REVIEWED_VERSION = '0.3.0-rc.1';
 
 // Keep DSH's existing ask/never tuples and replay semantics. Add a managed mode
 // that decides only after explicit Host answerers had the opportunity to claim

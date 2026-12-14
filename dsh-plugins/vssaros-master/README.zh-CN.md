@@ -12,7 +12,9 @@ Node 22.19+，pnpm 10.28.2。运行 `pnpm install --frozen-lockfile`、`pnpm typ
 
 项目首次开张成功后，总管会收到开张通知并自动开始首轮对话，无需先发送消息。已有总管或目录被其他实例占用时不会自动开聊。
 
-状态目录为 `$DSH_HOME/vssaros-master/`（由 `cordis.patch.yml` 的 `dshHomePath('vssaros-master')` 解析，与 `~/.vssaros` 数据根不是同一个目录），项目文档为 `<项目根>/.vssaros-master/`；默认不创建旧全局总管，总管和成员使用 workspace-write。界面读取真实任务数据，不自动创建演示任务。
+状态目录为 `$DSH_HOME/vssaros-master/`（由 `cordis.patch.yml` 的 `dshHomePath('vssaros-master')` 解析，与 `~/.vssaros` 数据根不是同一个目录），项目文档为 `<项目根>/.vssaros-master/`；默认不创建旧全局总管。界面读取真实任务数据，不自动创建演示任务。
+
+沙箱权限：项目总管默认 `workspace-write`，项目执行会话默认 `danger-full-access`（要完整权限才能编译与跑测试）；可用 `projectMasterPreset` / `projectMemberPreset` 调整，受管 Bot 始终强制 `workspace-write`。
 
 ## 使用项目已授权的 Bot
 

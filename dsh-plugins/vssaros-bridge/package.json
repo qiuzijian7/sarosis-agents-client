@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-bridge",
-  "version": "0.2.61",
+  "version": "0.2.62",
   "description": "VsSaros companion plugin for DeepSeek Harness: control bridge (host half) and page-bridge client (browser half). Protocol: src/vs/sessions/contrib/dshHarness/common/dshBridgeProtocol.ts",
   "private": true,
   "type": "module",
@@ -27,7 +27,7 @@
     "cordis.patch.yml"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

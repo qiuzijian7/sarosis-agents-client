@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const COMPAT_SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'assets', 'session-surface-compat.js');
-const REVIEWED_VERSION = '0.2.3-alpha.4';
+const REVIEWED_VERSION = '0.3.0-rc.1';
 
 export function patchDshSessionSurfaceSource(manifestText) {
 	const manifest = JSON.parse(manifestText);

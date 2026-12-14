@@ -44,6 +44,7 @@ import { patchDshChatFileLinks } from './saros/patch-dsh-chat-file-links.mjs';
 import { patchDshModelEffort } from './saros/patch-dsh-model-effort.mjs';
 import { patchDshPluginTabs } from './saros/patch-dsh-plugin-tabs.mjs';
 import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './saros/official-experimental-bundles.mjs';
+import { pruneOtherRuntimeVersions } from './saros/single-bundled-runtime.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UNSCOPED_VENDORED = new Set(UNSCOPED_SEED_PLUGINS);
@@ -62,6 +63,16 @@ if (!manifest.versions?.some(v => v.version === version)) {
 
 
 const target = join(root, 'dsh-runtime', version);
+
+// ★ 2026-12-14（Build #448）：升级 bundled 版本后，构建机复用的工作区仍留着上一版目录
+//   （`dsh-runtime/` 被 .gitignore ⇒ git 检出不会清）。prepack 只管 target 那一版，
+//   verify-staging 的单版本硬门就会报「还残留 0.2.3-alpha.4」并禁止出包。
+//   ⇒ 在任何安装/种子分支之前先清掉非 bundled 的版本目录（幂等；删不掉时 removeTree
+//   会挪成 *.deleting-<pid>，不符合版本正则，同样满足单版本模型）。
+const staleRuntimeDirs = pruneOtherRuntimeVersions(join(root, 'dsh-runtime'), version, dir => removeTree(dir));
+if (staleRuntimeDirs.length) {
+	console.log(`[prepack-dsh] 单版本模型：已清掉旧运行时目录 ${staleRuntimeDirs.join(', ')}`);
+}
 
 /**
  * 首启**必装**的官方 bundle 清单（与 `dshHostSupervisor` 的伴生清单同源）。

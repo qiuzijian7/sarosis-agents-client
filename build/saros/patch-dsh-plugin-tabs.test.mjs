@@ -10,9 +10,10 @@ import { join } from 'node:path';
 
 const patch = readFileSync(join(process.cwd(), 'build/saros/patch-dsh-plugin-tabs.mjs'), 'utf8');
 const prepack = readFileSync(join(process.cwd(), 'build/prepack-dsh-runtime.mjs'), 'utf8');
-const bundle = readFileSync(join(process.cwd(), 'dsh-runtime/0.2.3-alpha.4/node_modules/@deepseek-ai/dsh-client-ui-plugin-manager/lib/client.js'), 'utf8');
+const bundledVersion = JSON.parse(readFileSync(join(process.cwd(), 'dsh-plugins/dsh-compat.json'), 'utf8')).bundled;
+const bundle = readFileSync(join(process.cwd(), `dsh-runtime/${bundledVersion}/node_modules/@deepseek-ai/dsh-client-ui-plugin-manager/lib/client.js`), 'utf8');
 
-assert.match(patch, /REVIEWED_VERSION = '0\.2\.3-alpha\.4'/, '补丁必须逐版本校验');
+assert.ok(patch.includes(`REVIEWED_VERSION = '${bundledVersion}'`), '补丁的逐版本校验必须与随包版本一致');
 assert.match(patch, /tabs\.length>0\?/, '必须保留上游旧条件的锚点（上游换了形态会在这里红）');
 assert.match(patch, /ClientSyncNotice/, '必须钉住三元尾部的闭合锚点');
 assert.equal((prepack.match(/patchDshPluginTabs\(target\)/g) ?? []).length, 2, 'prepack 两条安装路径都要调用');

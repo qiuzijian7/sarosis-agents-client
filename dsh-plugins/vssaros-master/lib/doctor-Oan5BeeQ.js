@@ -1752,6 +1752,23 @@ function parsePlan(a) {
 		...oracle ? { oracle } : {}
 	};
 }
+/** 结构化验收条目：编号唯一、必填 text；缺 id 时按 A1..An 补齐。 */
+function parseAcceptance(raw) {
+	if (!Array.isArray(raw)) return [];
+	const seen = new Set();
+	const out = [];
+	for (const item of raw.slice(0, 50)) {
+		if (!item || typeof item !== "object") continue;
+		const text = String(item.text ?? "").trim().slice(0, 500);
+		if (!text) continue;
+		let id = String(item.id ?? "").trim().slice(0, 16) || `A${out.length + 1}`;
+		while (seen.has(id)) id = `${id}x`;
+		seen.add(id);
+		const how = String(item.how ?? "").trim().slice(0, 500);
+		out.push({ id, text, ...how ? { how } : {} });
+	}
+	return out;
+}
 /** 正文 / 回报里以 # 开头的行加转义：渲染出来的任务书里只有插件写的那几个标题是真标题。 */
 function escapeHeadings(text) {
 	return text.replace(/^(\s*)(#{1,6}\s)/gm, "$1\\$2");
@@ -2080,6 +2097,20 @@ var Core = class {
 					verdict: S("通过 或 打回", { enum: ["通过", "打回"] }),
 					gate: S("闸门，如 G1"),
 					notes: S("验收意见（打回时逐条写具体问题）"),
+					checks: {
+						type: "array",
+						description: "（推荐）按验收条目逐条核对。每条的 id 对应任务书 acceptance 的编号；判「通过」时插件会拒绝存在未核对条目的验收，避免漏项。",
+						items: {
+							type: "object",
+							properties: {
+								id: S("条目编号，如 A1"),
+								ok: { type: "boolean", description: "这一条是否通过" },
+								evidence: S("证据：命令 + 读数、看的文件、截图路径（可选但强烈建议）")
+							},
+							required: ["id", "ok"],
+							additionalProperties: false
+						}
+					},
 					final: {
 						type: "boolean",
 						description: "通过且整个任务完成"
@@ -2123,7 +2154,21 @@ var Core = class {
 					},
 					layer: S("（v0.4.0 可选）分层名，如 platform / leaf；缺省由蓝图按拓扑深度派生"),
 					budget: S("（v0.4.0 可选）预算，如 2d / 3 小时；甘特画「预计」条"),
-					oracle: S("（v0.4.0 可选）验收命令 / 证据，如 typecheck + vitest；蓝图节点上标注")
+					oracle: S("（v0.4.0 可选）验收命令 / 证据，如 typecheck + vitest；蓝图节点上标注"),
+					acceptance: {
+						type: "array",
+						description: "（推荐）结构化验收条目：一条一件可核对的事，每条给出怎么算通过。写了之后 master_review 必须逐条核对才能判通过。",
+						items: {
+							type: "object",
+							properties: {
+								id: S("条目编号，如 A1、A2"),
+								text: S("这一条要满足什么"),
+								how: S("怎么验（命令 / 看哪个文件 / 什么读数算过）")
+							},
+							required: ["id", "text"],
+							additionalProperties: false
+						}
+					}
 				}, [
 					"task",
 					"title",
@@ -2778,12 +2823,29 @@ var Core = class {
 		const notes = str(a, "notes", { required: true });
 		const cur = this.requireTask(task);
 		const gate = normGate(str(a, "gate", { max: 40 })) ?? cur.gate;
+		// 结构化验收：任务书写了 acceptance 时，判「通过」必须逐条核对，避免漏项。
+		const required = this.spec(task)?.acceptance ?? [];
+		const checks = Array.isArray(a.checks) ? a.checks.filter((c) => c && typeof c === "object") : [];
+		const checked = new Map();
+		for (const c of checks) {
+			const id = String(c.id ?? "").trim();
+			if (id) checked.set(id, { ok: c.ok === true, evidence: String(c.evidence ?? "").trim().slice(0, 1000) });
+		}
+		if (verdict === "通过" && required.length) {
+			const missing = required.map((it) => it.id).filter((id) => !checked.has(id));
+			if (missing.length) throw new ToolInputError(`验收条目还没逐条核对：${missing.join("、")}。用 master_review 的 checks 逐条给 id + ok（可以带 evidence），再判通过。`);
+			const failed = required.filter((it) => checked.get(it.id)?.ok !== true);
+			if (failed.length) throw new ToolInputError(`这些验收条目没通过：${failed.map((it) => it.id).join("、")}。要么改完再验，要么这一闸门判「打回」并逐条写具体问题。`);
+		}
+		const acceptedLine = required.length
+			? `验收条目：${required.map((it) => `${it.id} ${checked.get(it.id)?.ok ? "通过" : verdict === "打回" ? "未通过" : "未核对"}`).join("；")}`
+			: "";
 		const light = cur.kind === "light";
 		const final = a.final === true || light;
 		const state = verdict === "打回" ? "打回" : final ? "完成" : "进行中";
 		const now = this.clock();
 		const at = bjtIso(now);
-		const text = `验收：${task}${gate ? ` 闸门 ${gate}` : ""} ${verdict}${final && verdict === "通过" ? "（任务完成）" : ""}\n\n${notes}\n\n` + (verdict === "打回" ? "按上面逐条改，改完再用 master_report(state=就绪) 回报。" : final ? "任务到此结束，记得把这次的经验写进专题手册。" : "可以继续下一个闸门。");
+		const text = `验收：${task}${gate ? ` 闸门 ${gate}` : ""} ${verdict}${final && verdict === "通过" ? "（任务完成）" : ""}\n\n${notes}${acceptedLine ? `\n\n${acceptedLine}` : ""}\n\n` + (verdict === "打回" ? "按上面逐条改，改完再用 master_report(state=就绪) 回报。" : final ? "任务到此结束，记得把这次的经验写进专题手册。" : "可以继续下一个闸门。");
 		return this.store.tx(() => {
 			const r = this.enqueue({
 				key: `review:${task}:${gate ?? "-"}:${verdict}:${hash(notes)}`,
@@ -2806,10 +2868,11 @@ var Core = class {
 						verdict,
 						gate,
 						final,
-						notes
+						notes,
+						...checked.size ? { checks: [...checked].map(([id, v]) => ({ id, ok: v.ok, ...v.evidence ? { evidence: v.evidence } : {} })) } : {}
 					}
 				});
-				this.appendSpec(task, "review", `- ${bjtStamp(now)} ${gate ?? ""} ${verdict}${final && verdict === "通过" ? "（任务完成）" : ""}：${notes.split("\n").join(" ")}`);
+				this.appendSpec(task, "review", `- ${bjtStamp(now)} ${gate ?? ""} ${verdict}${final && verdict === "通过" ? "（任务完成）" : ""}：${notes.split("\n").join(" ")}${acceptedLine ? `（${acceptedLine}）` : ""}`);
 			}
 			const note = this.openAsksNote(task);
 			return {
@@ -3544,6 +3607,7 @@ var Core = class {
 			});
 		}
 		const plan = parsePlan(a);
+		const acceptance = parseAcceptance(a.acceptance);
 		const meta = {
 			file,
 			title,
@@ -3554,7 +3618,8 @@ var Core = class {
 			writtenAt: bjtStamp(now),
 			caller,
 			body,
-			...plan ? { plan } : {}
+			...plan ? { plan } : {},
+			...acceptance.length ? { acceptance } : {}
 		};
 		this.store.setMeta(`spec:${task}`, JSON.stringify(meta));
 		this.store.setGates(task, gates, bjtIso(now));
@@ -3597,6 +3662,12 @@ var Core = class {
 				escapeHeadings(sp.body[k] ?? ""),
 				""
 			]),
+			...sp.acceptance?.length ? [
+				"## 验收条目",
+				"",
+				...sp.acceptance.flatMap((it) => [`- [${it.id}] ${escapeHeadings(it.text)}`, ...it.how ? [`  - 怎么验：${escapeHeadings(it.how)}`] : []]),
+				""
+			] : [],
 			...sp.plan ? [
 				"## 计划",
 				"",

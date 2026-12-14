@@ -411,6 +411,31 @@ for (const file of fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).s
 		if (a !== '1 分 05 秒') { problems.push(`${file}: durationLabel(65000ms) 期望 "1 分 05 秒"，实际 "${a}"`); }
 		if (t.durationLabel(null) !== null) { problems.push(`${file}: durationLabel(null) 必须是 null（没有时长就不许编造 ✗）`); }
 	}
+	// ★ 2026-12-14（用户要求「缓存命中率低」要诚实显示）：hy4std 多数请求不上报 cacheReadTokens，
+	//   deriveTurnFooter 必须把「字段缺失」显示成 `—`，不能摊薄成假低命中率。
+	if (file === 'client.usage.js') {
+		const check = (ok, reason) => { if (!ok) { problems.push(`${file}: ${reason}`); } };
+		check(typeof t.hasSparseCacheReadings === 'function', '缺 __test.hasSparseCacheReadings（稀疏缓存读数判定不可单测 ✗）');
+		if (typeof t.hasSparseCacheReadings === 'function') {
+			const dense = [{ cacheReadTokens: 82880 }, { cacheReadTokens: 83968 }, { cacheReadTokens: 140800 }];
+			const sparse = [{ inputTokens: 100 }, {}, { inputTokens: 120 }, { cacheReadTokens: 2048 }];
+			check(t.hasSparseCacheReadings(dense) === false, '全部上报缓存读数时不得判定为稀疏');
+			check(t.hasSparseCacheReadings(sparse) === true, '3/4 步骤缺缓存读数时必须判定为稀疏');
+			check(t.hasSparseCacheReadings([{}, { cacheReadTokens: 2048 }]) === false, '恰好一半缺失时保守不判定');
+			check(t.hasSparseCacheReadings([{}]) === false, '单步骤不得判定');
+			check(t.hasSparseCacheReadings(null) === false, '空输入不得判定');
+		}
+		const footer = { start: { time: 100 }, end: { time: 200 } };
+		const denseSteps = [{ inputTokens: 100, cacheReadTokens: 900, outputTokens: 2 }, { inputTokens: 100, cacheReadTokens: 900, outputTokens: 2 }];
+		const sparseSteps = [{ inputTokens: 1000, outputTokens: 2 }, { inputTokens: 1000, outputTokens: 2 }, { inputTokens: 1000, outputTokens: 2 }];
+		check(typeof t.deriveTurnFooter({ turn: footer, tailUsage: null, stepUsages: denseSteps }).hitRateText === 'string',
+			'稳定上报缓存读数时命中率必须是百分比文本');
+		check(t.deriveTurnFooter({ turn: footer, tailUsage: null, stepUsages: sparseSteps }).hitRateText === null,
+			'多数步骤缺缓存读数时命中率必须是 null（显示 `—`）');
+		// 反向：把判定改回「永远不稀疏」时这两条守卫必须变红（本断言即钉子）。
+		check(t.deriveTurnFooter({ turn: footer, tailUsage: { inputTokens: 100, cacheReadTokens: 900 }, stepUsages: denseSteps }).hitRateText !== null,
+			'权威 tailUsage 有缓存读数且步骤稳定时不得显示 `—`');
+	}
 }
 
 const isBaseline = (e) => OUR_BASELINE.some(b => b.slot === e.slot && b.id === e.id);

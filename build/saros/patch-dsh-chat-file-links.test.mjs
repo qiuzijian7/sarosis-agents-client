@@ -12,9 +12,10 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { patchDshChatFileLinks } from './patch-dsh-chat-file-links.mjs';
 
+const bundledVersion = JSON.parse(readFileSync(new URL('../../dsh-plugins/dsh-compat.json', import.meta.url))).bundled;
 const stagedRuntime = process.env.VSSAROS_STAGED_DSH_RUNTIME;
 const runtime = stagedRuntime ? pathToFileURL(`${join(stagedRuntime, 'node_modules/@deepseek-ai')}/`)
-	: new URL('../../dsh-runtime/0.2.3-alpha.4/node_modules/@deepseek-ai/', import.meta.url);
+	: new URL(`../../dsh-runtime/${bundledVersion}/node_modules/@deepseek-ai/`, import.meta.url);
 const chatBundle = readFileSync(new URL('dsh-client-ui-chat/lib/client.js', runtime), 'utf8');
 const manifest = readFileSync(new URL('dsh-client-ui-chat/package.json', runtime), 'utf8');
 const previewBundle = readFileSync(new URL('dsh-client-ui-sidebar-documentpreview/lib/client.js', runtime), 'utf8');

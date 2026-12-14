@@ -45,7 +45,7 @@ suite('dshBundledPlugins（随包模块清单）', () => {
 
 	test('★ 只列模块插件：有 `vssaros.module` 的进清单，伴生插件与坏包进 problems', () => {
 		makeBundledDir(root, {
-			'vssaros-kanban': { name: '@vssaros/dsh-kanban', version: '0.2.9', description: '看板', vssaros: { module: 'kanban' }, peerDependencies: { '@deepseek-ai/dsh': '>=0.1.7-0 <0.3.0-0' } },
+			'vssaros-kanban': { name: '@vssaros/dsh-kanban', version: '0.2.9', description: '看板', vssaros: { module: 'kanban' }, peerDependencies: { '@deepseek-ai/dsh': '>=0.1.7-0 <0.4.0-0' } },
 			'vssaros-mcp': { name: '@vssaros/dsh-mcp', version: '0.1.0', vssaros: { module: 'mcp' } },
 			// 伴生插件：没有 vssaros.module ⇒ 不该出现在"可安装"清单里
 			'vssaros-bridge': { name: '@vssaros/dsh-bridge', version: '0.2.16' },
@@ -57,7 +57,7 @@ suite('dshBundledPlugins（随包模块清单）', () => {
 		assert.deepStrictEqual(packages.map(p => p.module).sort(), ['kanban', 'mcp']);
 		assert.strictEqual(packages.find(p => p.module === 'kanban')?.description, '看板');
 		// peer 范围要带出来（运行时升级预检用）；没声明的就是 undefined（当无约束，不误报）
-		assert.strictEqual(packages.find(p => p.module === 'kanban')?.peerRange, '>=0.1.7-0 <0.3.0-0');
+		assert.strictEqual(packages.find(p => p.module === 'kanban')?.peerRange, '>=0.1.7-0 <0.4.0-0');
 		assert.strictEqual(packages.find(p => p.module === 'mcp')?.peerRange, undefined);
 		assert.ok(problems.some(p => p.includes('vssaros-bridge') && p.includes('非模块插件')), `伴生插件应记 problem：${problems.join(' | ')}`);
 		assert.ok(problems.some(p => p.includes('broken')), `坏包应记 problem：${problems.join(' | ')}`);

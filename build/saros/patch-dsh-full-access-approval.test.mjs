@@ -51,13 +51,17 @@ async function boot(t, { mode = 'danger-full-access', policy = 'ask', managed = 
 	const approvalUrl = await fixture('dsh-user-approval', {});
 	const permissionUrl = await fixture('dsh-permission-presets', { '@deepseek-ai/dsh-user-approval': approvalUrl });
 	const remoteUrl = await fixture('dsh-api-remotes', {});
-	const [{ Context }, { Session }, { checkSessionLog }, { ArraySessionData }, { SessionProjectionRegistry },
+	const [{ Context }, { Session }, { checkSessionLog }, { ArraySessionData }, { SessionProjectionRegistry }, { SessionDataService },
 		{ ApprovalService }, { PermissionPresetService }, { apply }, { scopeTarget }] = await Promise.all([
-		load('cordis'), load('dsh-session-store'), load('dsh-session'), load('dsh-session-data'), load('dsh-session-projection'),
+		load('cordis'), load('dsh-session-store'), load('dsh-session'), load('dsh-session-data'), load('dsh-session-projection'), load('dsh-session-data'),
 		import(approvalUrl), import(permissionUrl), import(remoteUrl), load('dsh-scope'),
 	]);
 	const ctx = new Context();
 	async function mount(plugin, config) { await ctx.plugin(plugin, config).await(); }
+	// dsh 0.3.0: SessionProjectionRegistry now injects `sessionData`, so the data service must
+	// be mounted before it. Without it the registry stays pending and every dependent service
+	// (approval, permissionPresets) is invisible to the test harness.
+	await mount(SessionDataService);
 	await mount(SessionProjectionRegistry);
 	const agents = { list: () => [] };
 	ctx.provide('agents', agents);

@@ -259,3 +259,75 @@ test('only registered execution members can receive complete bounded SVG for HTM
   const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
   assert.match(source, /conclusionSvg\(role, exec, result, decision\)/);
 });
+
+function reviewFixture(acceptance) {
+  const task = { id: 'T009', owner: 'exec-a', gate: 'G1', state: '进行中', kind: 'heavy' };
+  const meta = new Map();
+  const events = [{ type: 'task/dispatched', seq: 1 }];
+  if (acceptance) meta.set('spec:T009', JSON.stringify({ title: 'fixture', body: {}, acceptance }));
+  const store = {
+    getTask: () => task,
+    events: ({ type } = {}) => (type ? events.filter(e => e.type === type) : events).slice(-1),
+    getMeta: key => meta.get(key),
+    setMeta: (key, value) => meta.set(key, value),
+    tx: fn => fn(),
+    updateTask: (_, fields) => Object.assign(task, fields),
+    addEvent: event => events.push({ ...event, seq: events.length + 1 }),
+    setLastReport: () => {},
+  };
+  const core = {
+    store, requireTask: () => task, roleOf: () => 'exec', clock: () => 0, masterId: 'master',
+    enqueue: () => ({ status: 'queued' }), appendSpec: () => {}, renderBoard: () => {},
+    openAsksNote: () => undefined, spec: Core.prototype.spec,
+    get opts() { return {}; },
+  };
+  const review = (args) => Core.prototype.review.call(core, args, 'master');
+  return { task, events, store, review };
+}
+
+test('acceptance items must be checked one by one before a gate can pass', async () => {
+  const acceptance = [{ id: 'A1', text: 'typecheck 通过' }, { id: 'A2', text: '单测全绿' }];
+  const missing = reviewFixture(acceptance);
+  await assert.rejects(() => missing.review({ task: 'T009', verdict: '通过', notes: 'ok', gate: 'G1', checks: [{ id: 'A1', ok: true }] }), /还没逐条核对：A2/);
+  assert.equal(missing.task.state, '进行中', 'a rejected review must not advance the task');
+
+  const failed = reviewFixture(acceptance);
+  await assert.rejects(() => failed.review({ task: 'T009', verdict: '通过', notes: 'ok', gate: 'G1', checks: [{ id: 'A1', ok: true }, { id: 'A2', ok: false }] }), /没通过：A2/);
+  assert.equal(failed.task.state, '进行中');
+
+  const ok = reviewFixture(acceptance);
+  const res = await ok.review({ task: 'T009', verdict: '通过', notes: 'ok', gate: 'G1', final: true, checks: [{ id: 'A1', ok: true, evidence: 'tsc exit 0' }, { id: 'A2', ok: true }] });
+  assert.equal(res.verdict, '通过');
+  assert.equal(ok.task.state, '完成');
+  const ev = ok.events.at(-1);
+  assert.equal(ev.type, 'task/reviewed');
+  assert.deepEqual(ev.data.checks.map(c => [c.id, c.ok]), [['A1', true], ['A2', true]]);
+});
+
+test('rejection needs no per-item checks and tasks without acceptance stay unchanged', async () => {
+  const rejected = reviewFixture([{ id: 'A1', text: 'typecheck 通过' }]);
+  const r = await rejected.review({ task: 'T009', verdict: '打回', notes: 'A1 挂了', gate: 'G1' });
+  assert.equal(r.verdict, '打回');
+  assert.equal(rejected.task.state, '打回');
+
+  const legacy = reviewFixture(undefined);
+  const res = await legacy.review({ task: 'T009', verdict: '通过', notes: '没有验收条目', gate: 'G1', final: true });
+  assert.equal(legacy.task.state, '完成');
+  assert.equal(legacy.events.at(-1).data.checks, undefined);
+});
+
+test('prompts and tool schemas teach the structured acceptance loop', () => {
+  const root = new URL('../vssaros-master/', import.meta.url);
+  const source = readFileSync(new URL('lib/index.js', root), 'utf8');
+  const core = readFileSync(new URL('lib/doctor-Oan5BeeQ.js', root), 'utf8');
+  const rolePrompt = source.slice(source.indexOf('function rolePrompt('), source.indexOf('// src/heavy.ts'));
+  const [masterPrompt, execPrompt] = rolePrompt.split('# 你是执行会话');
+  assert.match(masterPrompt, /acceptance 条目/, 'the master must be told to split acceptance criteria into items');
+  assert.match(masterPrompt, /checks 必须逐条给 id \+ ok/, 'the master must be told to check every item');
+  assert.match(execPrompt, /验收条目[^\n]*按条目编号逐条给出证据/, 'members must report evidence per acceptance item');
+  assert.match(core, /\bacceptance: \{/);
+  assert.match(core, /\bchecks: \{/);
+  assert.match(core, /验收条目还没逐条核对/);
+  assert.match(source, /超过 30 秒[^\n]*run_in_background: true/, 'the member prompt states the 30 second background rule');
+  assert.match(source, /10 秒内最多查询 3 次/);
+});
