@@ -2410,7 +2410,7 @@ var Core = class {
 			cwd,
 			title,
 			role: "exec",
-			preset: root ? this.opts.memberPreset ?? "workspace-write" : void 0
+			preset: root ? this.opts.memberPreset ?? "danger-full-access" : void 0
 		});
 		this.ensureHandbook(id);
 		return {

@@ -520,6 +520,8 @@ function toolOutput(v) {
 * G10 公开版的默认值和卸载判断（纯函数，接线在 index.ts）。
 * - 旧单元（只有一个总管、不分项目的早期形态）：新装默认 off，不建旧总管；状态目录里已经有旧花名册的老用户保持 active。
 * - 项目总管的权限预设默认 workspace-write；要完全权限就在 profile 里配 projectMasterPreset: danger-full-access。
+* - 项目执行会话（master_spawn / 自动分流新建的普通成员）权限预设默认 danger-full-access（完全权限）；
+*   受管 Bot 仍强制 workspace-write；要收紧就配 projectMemberPreset: workspace-write。
 * - 插件停用时判断「还选着吗」：没选（卸载 / 取消选择 / 关掉这一行）⇒ 删自己建的定时保底；选着（重启 / 热重载）⇒ 保留。
 */
 /** 旧单元模式：存档标记或配置 archived 最优先；其次照配置；都没有时看状态目录里有没有旧花名册。 */
@@ -4815,7 +4817,7 @@ function apply(ctx, config = {}) {
 				masterId: project.master,
 				memberPrefix: memberPrefixOf(project),
 				projectRoot: project.root,
-				memberPreset: config.projectMemberPreset ?? "workspace-write",
+				memberPreset: config.projectMemberPreset ?? "danger-full-access",
 				prepareBotMember: (member) => prepareBotMember(member.id, member.title, member.requirements),
 				handoverMaster: (input) => handoverMaster(u, input),
 				masterPreset: masterPresetOf(config)

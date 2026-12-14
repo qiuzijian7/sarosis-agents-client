@@ -183,6 +183,13 @@ test('master_reassign is an explicit master tool that keeps G2 resume semantics'
   assert.match(core, /task\/reassigned/);
   assert.match(core, /G2 不支持改派/);
 });
+test('ordinary member sessions default to full permissions, Bot cap stays workspace-write', () => {
+  const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
+  const core = readFileSync(new URL('../vssaros-master/lib/doctor-Oan5BeeQ.js', import.meta.url), 'utf8');
+  assert.match(source, /memberPreset: config\.projectMemberPreset \?\? "danger-full-access"/);
+  assert.match(core, /preset: root \? this\.opts\.memberPreset \?\? "danger-full-access" : void 0/);
+  assert.match(source, /const cap = "workspace-write";/);
+});
 test('host wiring preserves prior checks, fallthrough and report protocol', () => {
   const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
   const hook = source.slice(source.indexOf('ctx.on("tools/pre-execute"'), source.indexOf('ctx.on("tools/post-execute"'));
