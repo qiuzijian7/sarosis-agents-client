@@ -1049,6 +1049,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 				patchDshChatFileLinks() { chatFileLinkPatchCalls++; },
 				patchDshModelEffort() { modelEffortPatchCalls++; }, patchDshPluginTabs() {}, prune() {}, dirSize: () => 0,
 				assertOfficialExperimentalNames() {}, assertOfficialExperimentalBundles() {},
+				pruneOtherRuntimeVersions: () => [],
 				probeSeed(discoverPlugins) {
 					assert.equal(approvalPatchCalls, 1, `apply approval policy before seed work (reused=${reused})`);
 					assert.equal(chatFileLinkPatchCalls, 1, `apply chat file link patch before seed work (reused=${reused})`);

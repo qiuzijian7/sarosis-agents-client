@@ -118,6 +118,34 @@ window.__ModuleLoader__.load({
 			const one = pct.toFixed(1);
 			return (one === "100.0" ? pct.toFixed(2) : one) + "%";
 		}
+
+		/**
+		 * 是否「多数步骤没上报缓存读数」（2026-12-14 用户：命中率低要诚实显示）。
+		 *
+		 * 背景：`hy4std` 路由下多数请求的 usage 里没有 cacheReadTokens（网关只在命中时给字段），
+		 * 而 `sumUsage` 把缺失当成 0 计入分母 ⇒ 页脚显示 28.8% 这种「假低命中率」。
+		 * 判据：至少 2 个步骤、且严格过半的步骤**任何缓存字段都没有**（cacheRead 与 cacheWrite 皆缺失）
+		 * ⇒ 认定该 provider 未稳定上报缓存读数，命中率应显示 `—` 而非把缺失当 0。
+		 * 单步骤不判定（一条没字段不足以代表 provider），恰好一半也不判定（保守，避免误伤真实低命中）。
+		 */
+		function hasSparseCacheReadings(stepUsages) {
+			const list = Array.isArray(stepUsages) ? stepUsages : [];
+			if (list.length < 2) {
+				return false;
+			}
+			let missing = 0;
+			for (const u of list) {
+				if (!u || typeof u !== "object") {
+					continue;
+				}
+				const hasRead = typeof u.cacheReadTokens === "number" && isFinite(u.cacheReadTokens);
+				const hasWrite = typeof u.cacheWriteTokens === "number" && isFinite(u.cacheWriteTokens);
+				if (!hasRead && !hasWrite) {
+					missing++;
+				}
+			}
+			return missing * 2 > list.length;
+		}
 		/** 三段条宽度（命中 / 写入 / 未命中）；没有输入量时不出条。 */
 		function hitRateSegments(info) {
 			const prompt = info && info.prompt ? info.prompt : 0;
@@ -276,7 +304,8 @@ window.__ModuleLoader__.load({
 				tokens: usage && usage.total !== null ? usage.total : null,
 				credit: pickCredit(input.tailUsage),
 				creditWindow: window,
-				hitRateText: usage ? cacheHitRateText(usage.cacheRead, usage.prompt) : null,
+				// 多数步骤未上报缓存读数 ⇒ 命中率显示 `—`，不把「字段缺失」摊薄成假低命中率。
+				hitRateText: usage && !hasSparseCacheReadings(input.stepUsages) ? cacheHitRateText(usage.cacheRead, usage.prompt) : null,
 			};
 		}
 
@@ -735,6 +764,7 @@ window.__ModuleLoader__.load({
 		// 仅测试用：纯逻辑直接断言（插件装载只读 install，见 dsh client-modules 契约）。
 		exports.__test = {
 			num, formatTokenValue, summarizeTurnUsage, sumUsage, cacheHitRateText, hitRateSegments,
+			hasSparseCacheReadings,
 			usageKeyOf, deriveTurnFooter, creditInWindow, normalizeCreditSample,
 			formatTurnMs, formatTurnTokens, formatTurnCredit, pickCredit,
 			pushCreditSample, creditSamples,
