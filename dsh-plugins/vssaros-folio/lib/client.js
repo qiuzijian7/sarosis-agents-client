@@ -228,16 +228,7 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 			return [state, (patch) => setState(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }))];
 		}
 
-		const FOLIO_SINGLETON_KEY = Symbol.for('vssaros.folio.designerSingleton');
 		function FolioDesignerHost(props) {
-			const registry = globalThis[FOLIO_SINGLETON_KEY] || (globalThis[FOLIO_SINGLETON_KEY] = { owner: null, count: 0 });
-			const [primary, setPrimary] = React.useState(registry.owner === null);
-			React.useEffect(() => {
-				registry.count += 1;
-				if (registry.owner === null) { registry.owner = registry.count; setPrimary(true); }
-				return () => { registry.count -= 1; if (registry.count === 0) { registry.owner = null; } };
-			}, []);
-			if (!primary) { return h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#858585', background: '#161616', font: '12px system-ui' }, 'data-vssaros-folio': 'duplicate' }, 'Folio Studio is already open in another panel.'); }
 			return h(FolioDesigner, props);
 		};
 
@@ -554,7 +545,11 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 				if (!sidebar || typeof sidebar.registerTab !== 'function') { return () => {}; }
 				try {
 					return sidebar.registerTab({
-						id: TAB_ID, title: 'Folio', description: '不启动 UE 创建、编辑并调整 Folio 界面', order: 85, single: true,
+						id: TAB_ID, title: 'Folio', description: '不启动 UE 创建、编辑并调整 Folio 界面', order: 85,
+						createTab: () => {
+							const instanceId = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
+							return { tab: { id: TAB_ID + ':' + instanceId, type: TAB_ID, title: 'Folio', meta: { instanceId } } };
+						},
 						component: FolioDesignerHost,
 					});
 				} catch (error) { console.warn('[vssaros-folio] 右栏注册失败：' + String(error && error.message || error)); return () => {}; }
