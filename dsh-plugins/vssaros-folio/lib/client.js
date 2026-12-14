@@ -253,6 +253,7 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 			const nonceRef = React.useRef('folio-' + Math.random().toString(36).slice(2));
 			const stateRef = React.useRef(state);
 			stateRef.current = state;
+			const uiRef = React.useRef(null);
 			const post = React.useCallback((type, payload = {}) => {
 				const frame = frameRef.current;
 				if (frame && frame.contentWindow) {
@@ -330,13 +331,14 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
 						const payload = data.payload || {};
-					if (data.type === 'viewport-request') { sendViewport(ui.canvasFullscreen); return; }
+					if (data.type === 'viewport-request') { sendViewport(uiRef.current.canvasFullscreen); return; }
 					if (data.type === 'ping') {
 					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
-					sendViewport(ui.canvasFullscreen);
+					sendViewport(uiRef.current.canvasFullscreen);
 				} else if (data.type === 'ready') {
 						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
 						const current = stateRef.current;
+						post('mode', { mode: uiRef.current.mode === 'play' ? 'play' : 'edit' });
 						if (current.path) { post('open', { path: current.path, text: current.text, size: current.size }); }
 						else if (current.documents[0]) { void openDocument(current.documents[0]).catch(error => update({ message: String(error.message || error) })); }
 					} else if (data.type === 'selection') {
@@ -444,15 +446,17 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 			) : null;
 		const TABS = { left: ['Files', 'Library'], center: ['Canvas', 'Docs'], bottom: ['Code', 'Problems', 'Activity', 'Screen Reader', 'Terminal'], rightTop: ['Outline'], rightBottom: ['Properties', 'Data'] };
 		const [ui, setUi] = React.useState({ left: 'Files', center: 'Canvas', bottom: 'Code', rightTop: 'Outline', rightBottom: 'Properties', mode: 'edit', canvasFullscreen: false });
+		uiRef.current = ui;
 		const [hint, setHint] = React.useState('');
 		const [messagesOpen, setMessagesOpen] = React.useState(false);
 		const [messages, setMessages] = React.useState([]);
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
+			post('mode', { mode: ui.mode === 'play' ? 'play' : 'edit' });
 			const timer = window.setTimeout(() => sendViewport(ui.canvasFullscreen), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
 
-		}, [ui.canvasFullscreen, state.size.width, state.size.height, post]);
+		}, [ui.canvasFullscreen, ui.mode, state.size.width, state.size.height, post]);
 		React.useEffect(() => {
 			const frame = frameRef.current;
 			if (!frame || typeof ResizeObserver === 'undefined') { return; }
@@ -524,9 +528,11 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 			return h('div', { style: S.panel }, 'No panel.');
 		};
 		const codePanel = h('textarea', { style: S.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' });
-		const canvasPanel = h('div', { style: S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
-		const fullscreenLayer = ui.canvasFullscreen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text }, 'data-vssaros-folio': 'fullscreen' }, h('div', { style: { ...S.topbar, flex: 'none' } }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')), h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', background: C.window }, 'data-vssaros-folio': 'fullscreen-canvas' }, canvasPanel)) : null;
-		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, fullscreenLayer, pickerLayer,
+		const canvasInner = h('div', { style: ui.canvasFullscreen ? { flex: 1, minHeight: 0, overflow: 'auto', background: C.window, position: 'relative' } : { position: 'relative' } }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
+		const canvasPanel = h('div', { style: ui.canvasFullscreen ? { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text } : S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') },
+			ui.canvasFullscreen ? h('div', { style: { ...S.topbar, flex: 'none' }, 'data-vssaros-folio': 'canvas-toolbar' }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')) : null,
+			canvasInner);
+		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, pickerLayer,
 			h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
 				h('span', { style: S.brand }, 'Folio Studio'),
 				h('button', { style: S.button, title: state.project?.root || 'Open a project folder', onClick: openPicker, 'data-vssaros-folio': 'project' }, state.project ? basename(state.project.root) : 'Open project…'),
@@ -537,7 +543,7 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 				h('span', { style: S.spacer }), h('button', { style: S.button, title: 'Show the canvas fullscreen', onClick: () => setUi(current => ({ ...current, canvasFullscreen: true })), 'data-vssaros-folio': 'fullscreen' }, '⛶ Fullscreen'), h('button', { style: S.version, title: 'Folio Studio 2.1.0 layout', onClick: () => update({ message: 'Folio Studio 2.1.0 layout' }) }, 'v2.1.0')),
 			h('div', { style: S.workspace, 'data-vssaros-folio': 'workspace' },
 				h('div', { style: S.left }, tabBar('left', TABS.left), body(ui.left)),
-				h('div', { style: S.center }, h('div', { style: { ...S.group, ...S.groupFill } }, tabBar('center', TABS.center), ui.center === 'Canvas' && !ui.canvasFullscreen ? canvasPanel : (ui.center === 'Canvas' ? h('div', { style: { ...S.panel, color: C.dim } }, 'Canvas is shown fullscreen.') : body(ui.center))), h('div', { style: { ...S.group, ...S.groupBottom } }, tabBar('bottom', TABS.bottom), ui.bottom === 'Code' ? codePanel : body(ui.bottom))),
+				h('div', { style: S.center }, h('div', { style: { ...S.group, ...S.groupFill } }, tabBar('center', TABS.center), ui.center === 'Canvas' ? canvasPanel : body(ui.center)), h('div', { style: { ...S.group, ...S.groupBottom } }, tabBar('bottom', TABS.bottom), ui.bottom === 'Code' ? codePanel : body(ui.bottom))),
 				h('div', { style: S.right }, h('div', { style: { ...S.group, flex: '0 0 46%' } }, tabBar('rightTop', TABS.rightTop), body(ui.rightTop)), h('div', { style: { ...S.group, flex: 1, borderTop: '1px solid ' + C.line } }, tabBar('rightBottom', TABS.rightBottom), body(ui.rightBottom)))),
 			h('footer', { style: S.hintbar, 'data-vssaros-folio': 'hintbar' }, h('span', { style: S.hint, 'data-vssaros-folio': 'hint' }, hint || 'Click preview elements to inspect; drag to adjust layout; use Save to write the RML draft.'), h('button', { style: S.link, title: 'Every status message this session', onClick: () => setMessagesOpen(value => !value) }, 'Messages' + (messages.length ? ' (' + messages.length + ')' : '')),
 				messagesOpen ? h('div', { style: { position: 'absolute', right: '8px', bottom: '26px', width: '360px', maxHeight: '220px', overflow: 'auto', background: C.raised, border: '1px solid ' + C.line, padding: '8px', zIndex: 30, whiteSpace: 'pre-wrap', userSelect: 'text' } }, messages.join('\n') || 'No messages.') : null),
