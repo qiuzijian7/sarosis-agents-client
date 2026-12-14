@@ -63,24 +63,44 @@ function assertOrdered(source, first, second, message = 'required tokens are mis
 	assert.ok(a >= 0 && b >= 0 && a < b, `${message}: ${first}@${a}, ${second}@${b}`);
 }
 
+/**
+ * A Windows PowerShell 5.1 process can fail to start at all (Build #421 / #435 / #449):
+ * "The type initializer for ...InitialSessionState threw an exception", exit 4294901760.
+ * That is a build-machine runtime fault, not a wrapper regression — retry only this shape,
+ * and keep every other failure (including a wrong exit code) as a hard gate.
+ */
+const PS_STARTUP_STATUS = 4294901760;
+const PS_STARTUP_RETRIES = 3;
+function isPowerShellStartupFailure(status, detail = '') {
+	return status === PS_STARTUP_STATUS || /Windows PowerShell terminated|type initializer for/i.test(detail);
+}
+
 /** Each wrapper remains a real isolated process; cap concurrent subprocesses and drain on failure. */
-async function checkPowerShellWrappers(cases) {
+async function runPowerShellWrapperOnce({ run, code }) {
+	const child = Buffer.from(`exit ${code}`, 'utf16le').toString('base64');
+	const wrapper = run.replace(/^powershell [^\r\n]+/, `powershell -NoLogo -NoProfile -NonInteractive -EncodedCommand ${child}`);
+	let status = 0;
+	let detail;
+	try {
+		const result = await promisify(execFile)('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapper, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+		detail = result.stderr;
+	} catch (error) { status = error.code; detail = error.stderr || error.message; }
+	return { status, detail };
+}
+
+async function checkPowerShellWrappers(cases, runOnce = runPowerShellWrapperOnce) {
 	let next = 0;
 	let failure;
 	await Promise.all(Array.from({ length: Math.min(3, cases.length) }, async () => {
 		for (;;) {
 			const entry = cases[next++];
 			if (!entry) { return; }
-			const { run, code } = entry;
-			const child = Buffer.from(`exit ${code}`, 'utf16le').toString('base64');
-			const wrapper = run.replace(/^powershell [^\r\n]+/, `powershell -NoLogo -NoProfile -NonInteractive -EncodedCommand ${child}`);
-			let status = 0;
-			let detail;
-			try {
-				const result = await promisify(execFile)('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapper, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15000, windowsHide: true });
-				detail = result.stderr;
-			} catch (error) { status = error.code; detail = error.stderr || error.message; }
-			try { assert.equal(status, code, detail); } catch (error) { failure ??= error; }
+			let last;
+			for (let attempt = 0; attempt < PS_STARTUP_RETRIES; attempt++) {
+				last = await runOnce(entry);
+				if (last.status === entry.code || !isPowerShellStartupFailure(last.status, last.detail)) { break; }
+			}
+			try { assert.equal(last.status, entry.code, last.detail); } catch (error) { failure ??= error; }
 		}
 	}));
 	if (failure) { throw failure; }
@@ -1118,6 +1138,25 @@ test('all Windows pipeline PowerShell wrappers preserve child success and failur
 		return [0, 23].map(code => ({ run, code }));
 	});
 	await checkPowerShellWrappers(cases);
+});
+
+test('wrapper checks retry only PowerShell startup failures', async () => {
+	const entry = { run: 'powershell -File probe.ps1', code: 23 };
+	const startup = () => ({ status: PS_STARTUP_STATUS, detail: 'Windows PowerShell terminated with the following error' });
+	let calls = 0;
+	await checkPowerShellWrappers([entry], async () => {
+		calls++;
+		return calls < 3 ? startup() : { status: 23, detail: '' };
+	});
+	assert.equal(calls, 3, 'startup faults are retried up to the cap');
+
+	calls = 0;
+	await assert.rejects(checkPowerShellWrappers([entry], async () => { calls++; return startup(); }), /4294901760/);
+	assert.equal(calls, 3, 'retries are bounded');
+
+	calls = 0;
+	await assert.rejects(checkPowerShellWrappers([entry], async () => { calls++; return { status: 1, detail: 'wrapper failed' }; }), /1 !== 23/);
+	assert.equal(calls, 1, 'a real wrapper failure is never retried or swallowed');
 });
 
 test('PowerShell target CLI output is ASCII-only and contains no localization fields', () => {
