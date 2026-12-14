@@ -8,7 +8,7 @@
 与 `dsh-plugins/dsh-ego-browser/` 同一取舍：装进 profile 后和 npm 上是同一个包，用户别处再装一份
 不会变成两个 provider。
 
-VsSaros 本地版 3.4.1 适配 DSH 0.2.3 的本地设置路由鉴权与 Cordis 根作用域。
+VsSaros 本地版 3.4.2 适配 DSH 0.3.0 的本地设置路由鉴权与 Cordis 根作用域（视界上界放宽到 <0.4.0-0）。
 
 产品要求：**VsSaros 内置 `dsh-vision-router`**。本仓「内置」的定义（见 `dsh-plugins/README.md`
 与 `vssaros-archify/VENDOR.md`）是随产品分发的 `dsh-plugins/` 目录 + 启动序列默认自动安装，

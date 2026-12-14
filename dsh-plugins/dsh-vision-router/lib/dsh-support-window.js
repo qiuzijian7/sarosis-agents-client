@@ -17,7 +17,7 @@ export const DSH_VERIFICATION_EVIDENCE = Object.freeze({
   previewCanaryDistTag: 'alpha',
 })
 
-export const DSH_SUPPORTED_RANGE = '>=0.2.1-rc.5 <0.3.0-0'
+export const DSH_SUPPORTED_RANGE = '>=0.2.1-rc.5 <0.4.0-0'
 
 /** Version evidence does not replace a required-capability check. */
 export function supportWindowUpgradeAdvice(capabilities = {}, {

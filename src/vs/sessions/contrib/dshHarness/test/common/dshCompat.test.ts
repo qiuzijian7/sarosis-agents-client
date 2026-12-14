@@ -18,14 +18,14 @@ const MANIFEST: IDshCompatManifest = {
 	blocked: [{ version: '0.2.0-rc.1', reason: 'session migration bug' }],
 };
 const TAGS = { latest: '0.2.0-rc.2', next: '0.2.0-rc.2', alpha: '0.2.1-alpha.1' };
-const base: IDshUpdateInput = { channel: 'stable', installed: ['0.1.7-rc.2'], current: '0.1.7-rc.2', distTags: TAGS, manifest: MANIFEST, bridgePeerRange: '>=0.1.7-0 <0.3.0-0', bridgeVersion: '0.1.1', nodeVersion: 'v24.9.0' };
+const base: IDshUpdateInput = { channel: 'stable', installed: ['0.1.7-rc.2'], current: '0.1.7-rc.2', distTags: TAGS, manifest: MANIFEST, bridgePeerRange: '>=0.1.7-0 <0.4.0-0', bridgeVersion: '0.1.1', nodeVersion: 'v24.22.3' };
 
 suite('dshHarness / update discovery', () => {
 
 	test('semver ranges (prereleases compare normally)', () => {
-		assert.strictEqual(satisfiesRange('0.2.1-alpha.1', '>=0.1.7-0 <0.3.0-0'), true);
-		assert.strictEqual(satisfiesRange('0.1.6-alpha.2', '>=0.1.7-0 <0.3.0-0'), false);
-		assert.strictEqual(satisfiesRange('0.3.0', '>=0.1.7-0 <0.3.0-0'), false);
+		assert.strictEqual(satisfiesRange('0.2.1-alpha.1', '>=0.1.7-0 <0.4.0-0'), true);
+		assert.strictEqual(satisfiesRange('0.1.6-alpha.2', '>=0.1.7-0 <0.4.0-0'), false);
+		assert.strictEqual(satisfiesRange('0.4.0', '>=0.1.7-0 <0.4.0-0'), false);
 		assert.strictEqual(satisfiesRange('1.2.3', '<1.0.0 || >=1.2.0'), true);
 		assert.strictEqual(satisfiesRange('0.1.1', '>=0.1.1'), true);
 		assert.strictEqual(satisfiesRange('0.1.0', '>=0.1.1'), false);
@@ -46,7 +46,7 @@ suite('dshHarness / update discovery', () => {
 	// 而用户只看到"某个模块凭空消失"✗。这条问题会由版本选择器展示并置灰那一项（它已展示 `problems`）。
 
 	test('★ 模块插件 peer 不兼容 ⇒ 该候选被点名，且不再被推荐', () => {
-		// ⚠ 用**真的不兼容**的范围（要求 0.3+，而候选是 0.2.0-rc.2）；写 `>=0.1.7-0 <0.3.0-0` 是兼容的，
+		// ⚠ 用**真的不兼容**的范围（要求 0.3+，而候选是 0.2.0-rc.2）；写 `>=0.1.7-0 <0.4.0-0` 是兼容的，
 		//   那样这条用例会"绿着空跑"（初版就是这么写错的 ✗）。
 		const d = discoverUpdates({ ...base, modulePluginPeerRanges: [{ name: '@vssaros/dsh-kanban', range: '>=0.3.0-0' }] });
 		const c = d.candidates.find(x => x.version === '0.2.0-rc.2');
@@ -58,8 +58,8 @@ suite('dshHarness / update discovery', () => {
 	});
 
 	test('兼容 / 空范围 / 解析不了的范围 / 不传该字段 ⇒ 一律不报问题（宁可漏报不误报）', () => {
-		// 随包模块插件**当下真实**的范围就是这一条（`>=0.1.7-0 <0.3.0-0` 含 0.2.0-rc.2）⇒ 不该有任何问题
-		const ok = discoverUpdates({ ...base, modulePluginPeerRanges: [{ name: 'a', range: '>=0.1.7-0 <0.3.0-0' }] });
+		// 随包模块插件**当下真实**的范围就是这一条（`>=0.1.7-0 <0.4.0-0` 含 0.2.0-rc.2）⇒ 不该有任何问题
+		const ok = discoverUpdates({ ...base, modulePluginPeerRanges: [{ name: 'a', range: '>=0.1.7-0 <0.4.0-0' }] });
 		assert.deepStrictEqual(ok.candidates.find(x => x.version === '0.2.0-rc.2')!.problems, []);
 		assert.strictEqual(ok.recommended, '0.2.0-rc.2', '兼容时应照常推荐');
 
@@ -112,20 +112,20 @@ suite('dshHarness / update discovery', () => {
 		const withBlocked = discoverUpdates({ ...base, installed: ['0.1.7-rc.2', '0.2.0-rc.1'] });
 		assert.strictEqual(withBlocked.candidates.find(c => c.version === '0.2.0-rc.1')?.blocked, 'session migration bug');
 
-		const outOfRange = discoverUpdates({ ...base, channel: 'preview', distTags: { latest: '0.3.0' } });
-		const v030 = outOfRange.candidates.find(c => c.version === '0.3.0')!;
-		assert.match(v030.problems.join(), /伴生插件只支持/);
+		const outOfRange = discoverUpdates({ ...base, channel: 'preview', distTags: { latest: '0.4.0' } });
+		const v040 = outOfRange.candidates.find(c => c.version === '0.4.0')!;
+		assert.match(v040.problems.join(), /伴生插件只支持/);
 		assert.strictEqual(outOfRange.recommended, '0.2.0-rc.2', 'falls back to the next eligible tagged/verified version');
 
 		const oldBridge = discoverUpdates({ ...base, bridgeVersion: '0.1.0' });
 		assert.strictEqual(oldBridge.recommended, undefined);
 		assert.match(oldBridge.candidates[0].problems.join(), /需要伴生插件 >=0.1.1/);
 
-		const oldNode = discoverUpdates({ ...base, nodeVersion: 'v24.8.0' });
+		const oldNode = discoverUpdates({ ...base, nodeVersion: 'v24.22.2' });
 		assert.strictEqual(oldNode.recommended, undefined);
 
-		const boundaryNode = discoverUpdates({ ...base, nodeVersion: 'v24.9.0' });
-		assert.strictEqual(boundaryNode.recommended, '0.2.0-rc.2', '24.9.0 is the supported floor');
+		const boundaryNode = discoverUpdates({ ...base, nodeVersion: 'v24.22.3' });
+		assert.strictEqual(boundaryNode.recommended, '0.2.0-rc.2', '24.22.3 is the supported floor');
 	});
 
 	test('current version flagged as blocked produces a note', () => {

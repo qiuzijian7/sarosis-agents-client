@@ -26,7 +26,7 @@ console.log('  peerRange 展示 / 兼容性提示 — 守卫');
 console.log('================================================');
 
 const dist = (peerRange) => ({ type: 'npm', name: '@x/wb', ...(peerRange ? { peerRange } : {}) });
-const RANGE = '@deepseek-ai/dsh@>=0.1.7-0 <0.3.0-0';
+const RANGE = '@deepseek-ai/dsh@>=0.1.7-0 <0.4.0-0';
 
 // ── A. 展示 ────────────────────────────────────────────────
 check('summarizeDistribution 把 peerRange 展成「宿主版本要求」', () => {
@@ -38,7 +38,7 @@ check('无 peerRange ⇒ 不新增字段（老商品形状不变）', () => {
   assert.equal(s.fields.some(f => f.k === '宿主版本要求'), false);
 });
 check('真实 peerRangeOf 输出可被展示', () => {
-  const raw = peerRangeOf({ '@deepseek-ai/dsh': '>=0.1.7-0 <0.3.0-0', react: '^18' });
+  const raw = peerRangeOf({ '@deepseek-ai/dsh': '>=0.1.7-0 <0.4.0-0', react: '^18' });
   assert.match(raw, /@deepseek-ai\/dsh@/);
   const s = summarizeDistribution(dist(raw));
   assert.equal(s.fields.find(f => f.k === '宿主版本要求').v, raw);
@@ -50,17 +50,17 @@ check('不传宿主版本 ⇒ 不判定（向后兼容现有守卫）', () => {
   assert.equal(pinned.length, 0);
   assert.equal(distributionWarnings(dist(RANGE), 'plugin').length, 0);
 });
-check('宿主 0.3.1 不满足 AND 区间 ⇒ warn 级，不是 danger', () => {
-  const w = distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.3.1' });
+check('宿主 0.4.0 不满足 AND 区间 ⇒ warn 级，不是 danger', () => {
+  const w = distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.4.0' });
   const hit = w.filter(x => /不满足发布源登记/.test(x.text));
   assert.equal(hit.length, 1);
   assert.equal(hit[0].level, 'warn');
   assert.match(hit[0].text, /仅提示，不阻断安装/);
-  assert.match(hit[0].text, /0\.3\.1/);
+  assert.match(hit[0].text, /0\.4\.0/);
   assert.equal(w.some(x => x.level === 'danger'), false);
 });
 check('finishPreview 不因兼容性提示禁用安装按钮', () => {
-  const r = finishPreview({ ok: true, warnings: distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.3.1' }) }, null);
+  const r = finishPreview({ ok: true, warnings: distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.4.0' }) }, null);
   assert.equal(r.blocked, false);
 });
 check('宿主 0.2.2-rc.5 满足区间 ⇒ 零额外告警', () => {
@@ -72,7 +72,7 @@ check('宿主过老（0.1.0）也被下界拦出提示', () => {
 
 // ── C. 解析与保守口径 ──────────────────────────────────────
 check('range 含空格 AND 不被误切成两个条目', () => {
-  const w = distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.3.1' });
+  const w = distributionWarnings(dist(RANGE), 'plugin', { runtimeVersion: '0.4.0' });
   assert.equal(w.filter(x => /不满足发布源登记/.test(x.text)).length, 1);
 });
 check('多条 peer 只判 @deepseek-ai/dsh*，忽略其它包', () => {

@@ -7,7 +7,8 @@ import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { patchDshModelEffort, patchDshModelEffortSource, revertDshModelEffortSource } from './patch-dsh-model-effort.mjs';
 
-const runtime = new URL('../../dsh-runtime/0.2.3-alpha.4/', import.meta.url);
+const bundledVersion = JSON.parse(readFileSync(new URL('../../dsh-plugins/dsh-compat.json', import.meta.url))).bundled;
+const runtime = new URL(`../../dsh-runtime/${bundledVersion}/`, import.meta.url);
 const packageDir = 'node_modules/@deepseek-ai/dsh-client-ui-model-selection';
 // CI's prepack patches this file in place before the gate runs; derive a pristine
 // source so the assertions below do not depend on the build machine's state.

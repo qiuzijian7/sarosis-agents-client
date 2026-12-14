@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const PACKAGE = '@deepseek-ai/dsh-client-ui-chat';
-const REVIEWED_VERSION = '0.2.3-alpha.4';
+const REVIEWED_VERSION = '0.3.0-rc.1';
 const BEFORE = 'openFile:async(path,options)=>{const url=fileAddressFor(sessionId,sessionDirectory(ctx.sessions,sessionId),path);';
 // Normalize at the chat click boundary before any tab type claims the address.
 // /F:/... is ambiguous on POSIX, so only do this for a known Windows directory.

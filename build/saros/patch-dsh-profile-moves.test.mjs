@@ -10,6 +10,8 @@ import { join, sep } from 'node:path';
 import { test } from 'node:test';
 import { patchDshProfileMoves, patchDshProfileMovesSource } from './patch-dsh-profile-moves.mjs';
 
+const bundledVersion = JSON.parse(readFileSync(new URL('../../dsh-plugins/dsh-compat.json', import.meta.url))).bundled;
+
 const fixture = '\t\tthis.linkedTargets = new Map(resolution.linkedRoots.map((root) => [root.name, root.realPath]));\n\t\tfor (const { name, realPath } of successor.linkedRoots) targets.set(name, realPath);\n\t\t\tconst target = root?.realPath ?? (entry?.scope === "profile" ? canonicalPath(entry.packageDir) : void 0);';
 
 test('runtime patch is idempotent and refuses drift or partially patched input', () => {
@@ -29,8 +31,8 @@ test('file repair is version guarded and build reuse and fresh paths both call i
 	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }));
 	writeFileSync(join(pkg, 'lib/index.js'), fixture);
 	assert.deepEqual([patchDshProfileMoves(runtime), patchDshProfileMoves(runtime)], [{ patched: true, version: '0.2.2-rc.5' }, { patched: false, version: '0.2.2-rc.5' }]);
-	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.3-alpha.4' }));
-	assert.deepEqual(patchDshProfileMoves(runtime), { patched: false, version: '0.2.3-alpha.4' });
+	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: bundledVersion }));
+	assert.deepEqual(patchDshProfileMoves(runtime), { patched: false, version: bundledVersion });
 	writeFileSync(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.3' }));
 	assert.throws(() => patchDshProfileMoves(runtime), /requires reviewed/);
 	const prepack = readFileSync(new URL('../prepack-dsh-runtime.mjs', import.meta.url), 'utf8');

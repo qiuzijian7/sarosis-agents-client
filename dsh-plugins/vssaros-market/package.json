@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-market",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "VsSaros workbench market host half: published catalog API + install channel (npm / GitHub Release / GitHub source) with pre-install compatibility / host-singleton checks; installs go through the IDE (ide.request capability 'workbenches') with user consent.",
   "private": true,
   "type": "module",
@@ -9,9 +9,20 @@
     ".": "./lib/index.js",
     "./package.json": "./package.json"
   },
-  "files": ["lib/index.js", "lib/catalog.js", "lib/remoteCatalog.js", "lib/installTargets.js", "lib/inspect.js", "lib/foundationRef.js", "lib/profileWritable.js", "catalog/index.json", "catalog/policy.json", "cordis.patch.yml"],
+  "files": [
+    "lib/index.js",
+    "lib/catalog.js",
+    "lib/remoteCatalog.js",
+    "lib/installTargets.js",
+    "lib/inspect.js",
+    "lib/foundationRef.js",
+    "lib/profileWritable.js",
+    "catalog/index.json",
+    "catalog/policy.json",
+    "cordis.patch.yml"
+  ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
@@ -26,7 +37,9 @@
     "view": {
       "kind": "none"
     },
-    "ideCapabilities": ["workbenches"]
+    "ideCapabilities": [
+      "workbenches"
+    ]
   },
   "license": "MIT"
 }

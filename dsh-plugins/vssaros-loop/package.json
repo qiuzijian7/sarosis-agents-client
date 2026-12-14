@@ -1,6 +1,6 @@
 {
   "name": "@vssaros/dsh-loop",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "VsSaros loop module for DeepSeek Harness: unattended loops (harvest -> select -> work) with a durable ledger, per-item isolated sessions and the same safety rails as bunnyseek's loop engine. Data root follows the shared chain (config.dataRoot -> VSSAROS_DATA_ROOT -> ~/.vssaros).",
   "private": true,
   "type": "module",
@@ -24,7 +24,7 @@
     "cordis.patch.yml"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7-0 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.1.7-0 <0.4.0-0"
   },
   "dsh": {
     "bundle": {

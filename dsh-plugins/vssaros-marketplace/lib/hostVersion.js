@@ -141,7 +141,7 @@ export function satisfies(version, range) {
 	if (!r || r === '*' || r === 'latest') { return true; }
 
 	for (const part of r.split('||').map(s => s.trim()).filter(Boolean)) {
-		// ★ 2026-11-24：一段里可以空格分隔多个比较器（AND），例如 `>=0.1.7-0 <0.3.0-0`。
+		// ★ 2026-11-24：一段里可以空格分隔多个比较器（AND），例如 `>=0.1.7-0 <0.4.0-0`。
 		//   以前整段喂给 satisfiesOne 会把上界静默吞掉（等价于只判 `>=0.1.7`）
 		//   ⇒ 0.3.x 宿主拦不住 ✗。现在逐个比较器判定，全 true 才算这一段满足。
 		const comparators = part.split(/\s+/).filter(Boolean);

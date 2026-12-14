@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const REVIEWED_VERSION = '0.2.3-alpha.4';
+const REVIEWED_VERSION = '0.3.0-rc.1';
 const PACKAGE = '@deepseek-ai/dsh-client-ui-model-selection';
 const FILE = 'lib/client.js';
 
