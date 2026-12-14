@@ -167,6 +167,29 @@ test('project master handover is an explicit master tool with roster and registr
   assert.match(source, /handoverMaster: \(input\) => handoverMaster\(u, input\)/);
   assert.match(source, /master_handover 把项目交接给本会话/);
 });
+test('startup replay reopens already-selected master preset sessions', () => {
+  const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
+  assert.match(source, /async function reopenSelectedMasters\(/);
+  assert.match(source, /agentPreset.*vssaros-master-master|MASTER_PRESET/);
+  assert.match(source, /await onSessionCreated\(/);
+  assert.match(source, /reopenSelectedMasters\(\)/);
+  assert.match(source, /const result = await onSessionCreated\([^\n]*"startup-replay"\)/);
+  assert.match(source, /const result = await onSessionCreated\([^\n]*"startup-replay"\)/);
+});
+test('master_reassign is an explicit master tool that keeps G2 resume semantics', () => {
+  const core = readFileSync(new URL('../vssaros-master/lib/doctor-Oan5BeeQ.js', import.meta.url), 'utf8');
+  assert.match(core, /name: "master_reassign"/);
+  assert.match(core, /async reassign\(a, caller\)/);
+  assert.match(core, /task\/reassigned/);
+  assert.match(core, /G2 不支持改派/);
+});
+test('ordinary member sessions default to full permissions, Bot cap stays workspace-write', () => {
+  const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
+  const core = readFileSync(new URL('../vssaros-master/lib/doctor-Oan5BeeQ.js', import.meta.url), 'utf8');
+  assert.match(source, /memberPreset: config\.projectMemberPreset \?\? "danger-full-access"/);
+  assert.match(core, /preset: root \? this\.opts\.memberPreset \?\? "danger-full-access" : void 0/);
+  assert.match(source, /const cap = "workspace-write";/);
+});
 test('host wiring preserves prior checks, fallthrough and report protocol', () => {
   const source = readFileSync(new URL('../vssaros-master/lib/index.js', import.meta.url), 'utf8');
   const hook = source.slice(source.indexOf('ctx.on("tools/pre-execute"'), source.indexOf('ctx.on("tools/post-execute"'));

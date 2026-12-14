@@ -2061,6 +2061,12 @@ var Core = class {
 				run: (a, caller) => this.close(obj(a), caller)
 			},
 			{
+				name: "master_reassign",
+				description: "把已有任务（含轻任务/受阻任务）显式改派给另一个执行会话，并同步转移该任务的认领归属；校验新负责人与其他有效认领不冲突。",
+				parameters: schema({ task: S("任务 ID"), to: S("新负责执行会话 ID 或名字"), reason: S("改派原因（可选）") }, ["task", "to"]),
+				run: (a, caller) => this.reassign(obj(a), caller)
+			},
+			{
 				name: "master_handover",
 				description: "把项目总管显式交接给同项目根下另一个总管预设会话；任务、认领、闸门保持不变。",
 				parameters: schema({ to: S("新总管会话 ID"), reason: S("交接原因（可选）") }, ["to"]),
@@ -2404,7 +2410,7 @@ var Core = class {
 			cwd,
 			title,
 			role: "exec",
-			preset: root ? this.opts.memberPreset ?? "workspace-write" : void 0
+			preset: root ? this.opts.memberPreset ?? "danger-full-access" : void 0
 		});
 		this.ensureHandbook(id);
 		return {
@@ -2711,6 +2717,34 @@ var Core = class {
 			id,
 			closed
 		};
+	}
+
+	/** 显式改派：轻/重任务都支持；同步把 claims.owner 改到新负责人，保持任务书与闸门不变。 */
+	async reassign(a, caller) {
+		if (caller !== this.masterId) throw new ToolInputError("只有当前总管能改派任务");
+		const task = str(a, "task", { required: true, pattern: TASK_ID });
+		const to = this.activeExec(str(a, "to", { required: true }));
+		const reason = str(a, "reason", { max: 200 }) ?? "";
+		const cur = this.store.getTask(task);
+		if (!cur) throw new ToolInputError(`没有任务 ${task}`);
+		if (TERMINAL_TASK_STATES.has(cur.state)) throw new ToolInputError(`${task} 已${cur.state}，不能改派`);
+		if (cur.owner === to) return { task, to, status: "unchanged" };
+		const claim = this.claimOf(task);
+		if (claim?.paths?.length) {
+			const overlap = conflictsWith(claim.paths, to, task, this.activeClaims());
+			if (overlap.length) throw new ToolInputError(`改派后认领重叠：${overlap.map(o => `${rel(this.opts.projectRoot, o.path)} 和 ${o.claim.task}（${o.claim.owner}）认领的 ${rel(this.opts.projectRoot, o.other)}`).join("；")}。先协调好认领范围再改派`);
+		}
+		const at = bjtIso(this.clock());
+		const from = cur.owner;
+		this.store.tx(() => {
+			this.store.updateTask(task, { owner: to, state: "进行中" }, at);
+			if (claim?.paths?.length) this.store.setMeta(`claims:${task}`, JSON.stringify({ ...claim, owner: to, at }));
+			this.store.addEvent({ at, task, session: to, type: "task/reassigned", data: { from, to, by: caller, reason } });
+		});
+		const note = reason ? `（原因：${reason}）` : "";
+		try { this.systemNotify({ key: `reassign:${task}:${at}`, to, task, mode: "followup", label: "改派", text: `总管把 ${task}${note} 从 ${from} 改派给你；请接手继续，按原来的任务说明与认领范围工作。` }); } catch {}
+		try { this.systemNotify({ key: `reassign-from:${task}:${at}`, to: from, task, mode: "inject", label: "改派", text: `总管把 ${task}${note} 改派给 ${to}；停下手上与它有关的工作，不用再回报这个任务。` }); } catch {}
+		return { task, from, to, state: "进行中", reason };
 	}
 
 	/** 显式交接：注册表切换由宿主层完成；这里只更新花名册与事件，保持任务/认领/闸门不变。 */

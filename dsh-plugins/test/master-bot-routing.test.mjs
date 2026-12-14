@@ -197,6 +197,21 @@ test('master_handover transfers the project master without touching tasks or cla
 
   await assert.rejects(tool.run({ to: 'master-new' }, 'not-master'), /只有当前总管/);
 });
+test('master_reassign transfers an existing light task and its claim ownership', async t => {
+  const f = setup(t);
+  f.store.upsertSession({ id: 'test.folio-ui', role: 'exec', title: 'Folio UI', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-12-09' });
+  const tool = f.core.masterTools().find(x => x.name === 'master_reassign');
+  assert.ok(tool);
+  await f.dispatch('L1213-1', { to: 'test.folio-ui', claims: ['UI/screens/a.rml'] });
+  f.store.setMeta('claims:L1213-1', JSON.stringify({ task: 'L1213-1', owner: 'test.folio-ui', paths: ['UI/screens/a.rml'], at: '2026-12-13' }));
+  f.store.upsertSession({ id: 'test.exec-bda7a031', role: 'exec', title: 'New exec', cwd: f.core.opts.projectRoot, handbook: null, created_at: '2026-12-13' });
+  const receipt = await tool.run({ task: 'L1213-1', to: 'test.exec-bda7a031', reason: '协调认领' }, 'master');
+  assert.equal(receipt.to, 'test.exec-bda7a031');
+  assert.equal(f.store.getTask('L1213-1')?.owner, 'test.exec-bda7a031');
+  assert.equal(JSON.parse(f.store.getMeta('claims:L1213-1')).owner, 'test.exec-bda7a031');
+  assert.ok(f.store.events({ type: 'task/reassigned' }).length);
+  await assert.rejects(tool.run({ task: 'L1213-1', to: 'test.folio-ui' }, 'not-master'), /只有当前总管/);
+});
 test("automatic selection requires all declared skills and capabilities, not the Bot name", async t => {
   const f = autoFixture(t, [
     { botId: "folio-ui", name: "folio-ui analysis", skills: ["folio-ui-extra"], capabilities: ["analysis"], writable: true },
