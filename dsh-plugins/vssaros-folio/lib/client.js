@@ -379,29 +379,6 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 			};
 			const setText = text => update({ text, dirty: text !== stateRef.current.savedText, message: '' });
 			const setZoom = zoom => { update({ zoom }); post('zoom', { scale: zoom }); };
-			const openPicker = async () => {
-				setPickerError(''); setPickerInput(projectRootOf()); setPickerOpen(true);
-				try { const list = await api('/api/projects'); setPickerProjects(list.projects || []); } catch (error) { setPickerError(String(error.message || error)); }
-			};
-			const chooseRoot = async root => {
-				const value = String(root || '').trim(); if (!value) { setPickerError('请填写项目根目录'); return; }
-				try {
-					const checked = await api('/api/project?root=' + encodeURIComponent(value));
-					if (!checked.ok) { setPickerError(checked.error || '该目录不是有效的 Folio 项目'); return; }
-					setProjectRoot(value); setPickerOpen(false); setPickerError('');
-					update({ path: '', text: '', savedText: '', dirty: false, selection: null, tree: null, phase: 'loading', message: '正在打开 ' + value });
-					post('dispose'); setBootKey(current => current + 1);
-				} catch (error) { setPickerError(String(error.message || error)); }
-			};
-			const pickerLayer = pickerOpen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: '#000a', display: 'flex', alignItems: 'center', justifyContent: 'center' }, 'data-vssaros-folio': 'project-picker' },
-				h('div', { style: { width: '520px', maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', background: C.window, border: '1px solid ' + C.line, borderRadius: '8px', padding: '16px', color: C.text } },
-					h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: '10px' } }, h('b', { style: { fontSize: '14px' } }, 'Open Folio project'), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setPickerOpen(false) }, '✕')),
-					h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '10px' } }, '选择已发现的 Folio 项目，或手动输入包含 UI/ 与 Plugins/Folio 的项目根目录。'),
-					pickerProjects.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' } }, pickerProjects.map((item, index) => h('button', { key: index, style: { ...S.button, height: 'auto', padding: '7px 9px', textAlign: 'left', whiteSpace: 'normal', wordBreak: 'break-all', opacity: item.ok ? 1 : .55 }, disabled: !item.ok, title: item.error || item.root, onClick: () => chooseRoot(item.root) }, item.root + (item.ok ? '' : '（无效：' + (item.error || '') + '）')))) : h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '12px' } }, '正在查找项目…'),
-					h('div', { style: { display: 'flex', gap: '6px' } }, h('input', { style: { ...S.input, flex: 1 }, value: pickerInput, placeholder: 'F:/path/to/project', onChange: event => setPickerInput(event.target.value) }), h('button', { style: S.button, onClick: () => chooseRoot(pickerInput) }, 'Open')),
-					pickerError ? h('div', { style: { color: C.warning, fontSize: '11px', marginTop: '10px' } }, pickerError) : null
-				)
-			) : null;
 		const C = { window: '#161616', panel: '#1e1e1e', raised: '#272727', hover: '#2e2e2e', selected: '#363b41', canvas: '#2a2a2a', line: '#323232', text: '#d2d2d2', dim: '#858585', faint: '#5e5e5e', accent: '#7d9bb8', warning: '#c2b577', error: '#c77878', mono: "'Roboto Mono', Consolas, Menlo, monospace" };
 		const S = {
 			root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.window, color: C.text, font: '12px/1.45 Inter, system-ui, sans-serif', userSelect: 'none' },
@@ -442,6 +419,29 @@ return () => { clearInterval(timer); styles.remove(); const el = document.getEle
 			hint: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
 			link: { font: 'inherit', color: C.text, background: 'none', border: 0, padding: 0, cursor: 'pointer' },
 		};
+			const openPicker = async () => {
+				setPickerError(''); setPickerInput(projectRootOf()); setPickerOpen(true);
+				try { const list = await api('/api/projects'); setPickerProjects(list.projects || []); } catch (error) { setPickerError(String(error.message || error)); }
+			};
+			const chooseRoot = async root => {
+				const value = String(root || '').trim(); if (!value) { setPickerError('请填写项目根目录'); return; }
+				try {
+					const checked = await api('/api/project?root=' + encodeURIComponent(value));
+					if (!checked.ok) { setPickerError(checked.error || '该目录不是有效的 Folio 项目'); return; }
+					setProjectRoot(value); setPickerOpen(false); setPickerError('');
+					update({ path: '', text: '', savedText: '', dirty: false, selection: null, tree: null, phase: 'loading', message: '正在打开 ' + value });
+					post('dispose'); setBootKey(current => current + 1);
+				} catch (error) { setPickerError(String(error.message || error)); }
+			};
+			const pickerLayer = pickerOpen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: '#000a', display: 'flex', alignItems: 'center', justifyContent: 'center' }, 'data-vssaros-folio': 'project-picker' },
+				h('div', { style: { width: '520px', maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', background: C.window, border: '1px solid ' + C.line, borderRadius: '8px', padding: '16px', color: C.text } },
+					h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: '10px' } }, h('b', { style: { fontSize: '14px' } }, 'Open Folio project'), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setPickerOpen(false) }, '✕')),
+					h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '10px' } }, '选择已发现的 Folio 项目，或手动输入包含 UI/ 与 Plugins/Folio 的项目根目录。'),
+					pickerProjects.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' } }, pickerProjects.map((item, index) => h('button', { key: index, style: { ...S.button, height: 'auto', padding: '7px 9px', textAlign: 'left', whiteSpace: 'normal', wordBreak: 'break-all', opacity: item.ok ? 1 : .55 }, disabled: !item.ok, title: item.error || item.root, onClick: () => chooseRoot(item.root) }, item.root + (item.ok ? '' : '（无效：' + (item.error || '') + '）')))) : h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '12px' } }, '正在查找项目…'),
+					h('div', { style: { display: 'flex', gap: '6px' } }, h('input', { style: { ...S.input, flex: 1 }, value: pickerInput, placeholder: 'F:/path/to/project', onChange: event => setPickerInput(event.target.value) }), h('button', { style: S.button, onClick: () => chooseRoot(pickerInput) }, 'Open')),
+					pickerError ? h('div', { style: { color: C.warning, fontSize: '11px', marginTop: '10px' } }, pickerError) : null
+				)
+			) : null;
 		const TABS = { left: ['Files', 'Library'], center: ['Canvas', 'Docs'], bottom: ['Code', 'Problems', 'Activity', 'Screen Reader', 'Terminal'], rightTop: ['Outline'], rightBottom: ['Properties', 'Data'] };
 		const [ui, setUi] = React.useState({ left: 'Files', center: 'Canvas', bottom: 'Code', rightTop: 'Outline', rightBottom: 'Properties', mode: 'edit', canvasFullscreen: false });
 		const [hint, setHint] = React.useState('');
