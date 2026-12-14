@@ -1994,11 +1994,22 @@ openLogFolder,
       const root = guideSidebarSettingsRoot()
       const direct = root && root.querySelector('button[aria-haspopup="dialog"]')
       if (guideElementUsable(direct)) return direct
-      // Older supported Hosts may predate the sidebar.settings wrapper.
+      // Older supported Hosts may predate the sidebar.settings wrapper, but a
+      // page-wide aria-haspopup="dialog" sweep is NOT a valid fallback: the chat
+      // surface renders unrelated dialog triggers (image lightboxes, creative
+      // pickers), so the sweep used to click one of those instead. Step 2 then
+      // stayed in the launcher phase forever, and every Next looked like a
+      // silent no-op. Requiring a Settings-shaped label keeps the legacy shape
+      // supported without ever picking a random dialog button.
       const list = Array.from(document.querySelectorAll('button[aria-haspopup="dialog"]')).filter(
         (el) => !el.closest || !el.closest('[data-composer-card]'),
       )
-      return list.find(guideElementUsable)
+      return list.find((el) => guideElementUsable(el) && guideLooksLikeSettingsEntry(el))
+    }
+    function guideLooksLikeSettingsEntry(el) {
+      if (!el || typeof el.textContent !== 'string') return false
+      const label = [el.textContent, el.getAttribute('aria-label') || '', el.getAttribute('title') || ''].join(' ')
+      return /Settings|设置|設定/.test(label)
     }
     function guideAccountSettingsLauncher() {
       const account = guideFindFirstUsable(['[data-vssaros-account-trigger="1"]'])

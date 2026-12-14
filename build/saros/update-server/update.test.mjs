@@ -18,7 +18,7 @@ const sources = [path.join(here, 'server.mjs'), path.resolve(here, '../../../dep
 const userCommit = 'a'.repeat(40);
 const systemCommit = 'b'.repeat(40);
 
-async function startServer(t, source) {
+async function startServer(t, source, extraEnv = {}) {
 	const root = fs.mkdtempSync(path.join(here, '.update-test-'));
 	const manifestPath = path.join(root, 'manifest.json');
 	const reservation = http.createServer();
@@ -42,7 +42,7 @@ async function startServer(t, source) {
 		cwd: root,
 		env: { ...process.env, PORT: String(port), GH_REPO: '', GH_TOKEN: '', PUBLIC_BASE_URL: base,
 			MANIFEST_PATH: manifestPath, VERSIONS_PATH: path.join(root, 'versions.json'), DOWNLOADS_DIR: path.join(root, 'downloads'),
-			ARCHIVE_DIR: path.join(root, 'downloads/archive'), UPLOAD_TOKEN: 'test-only' },
+			ARCHIVE_DIR: path.join(root, 'downloads/archive'), UPLOAD_TOKEN: 'test-only', ...extraEnv },
 		stdio: ['ignore', 'pipe', 'pipe'],
 	});
 	let logs = '';
@@ -131,6 +131,17 @@ for (const source of sources) {
 			assert.equal(response.status, 503);
 			assert.match(response.headers.get('cache-control'), /no-store/);
 		}
+	});
+
+	test(`upload response reports why archiving failed: ${path.relative(here, source)}`, async t => {
+		const { base } = await startServer(t, source, { ARCHIVE_ENABLED: '0' });
+		const uploaded = await fetch(`${base}/admin/upload?platform=win32-x64-user&commit=${userCommit}&productVersion=2.2.26277`, {
+			method: 'POST', headers: { 'X-Upload-Token': 'test-only' }, body: 'archive-disabled-payload', signal: AbortSignal.timeout(5000),
+		});
+		assert.equal(uploaded.status, 200);
+		const body = await uploaded.json();
+		assert.equal(body.archive, null);
+		assert.match(String(body.archiveError), /ARCHIVE_ENABLED=0/);
 	});
 
 	test(`GitHub lookup failures are not no-update: ${path.relative(here, source)}`, async () => {

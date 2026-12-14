@@ -168,6 +168,26 @@ test('legacy direct Settings launchers remain supported', async t => {
 	assert.equal(opened, 1);
 });
 
+test('an unrelated dialog trigger is never clicked as the Settings launcher', async t => {
+	const guide = createGuide(t);
+	// alpha.4 renders dialog triggers outside the sidebar (image lightbox,
+	// creative picker). The old page-wide sweep clicked the first one, so Next
+	// silently did nothing and step 2 stayed in the launcher phase forever.
+	const noise = guide.document.createElement('button');
+	noise.setAttribute('aria-haspopup', 'dialog');
+	let noiseClicks = 0;
+	noise.addEventListener('click', () => { noiseClicks++; });
+	guide.document.body.append(noise);
+	const account = installAccountMenu(guide);
+	await guide.startStep2();
+	assert.equal(guide.phase(), 'launcher');
+	guide.next().click();
+	await guide.settle();
+	assert.equal(noiseClicks, 0);
+	assert.equal(account.counts.launch, 1);
+	assert.equal(guide.phase(), 'menu');
+});
+
 test('a Host first-run notice is not mistaken for the Settings panel', async t => {
 	const guide = createGuide(t);
 	const notice = guide.document.createElement('div');

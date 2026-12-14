@@ -37,7 +37,11 @@ export function validateUploadResponse(response, installerReport, platform, base
 		throw new Error(`Upload receipt does not match the verified installer: ${platform}`);
 	}
 	if (typeof response.archive !== 'string' || !response.archive) {
-		throw new Error('Upload has no immutable archive; enable server archiving and retry (latest URL cannot be used for a historical Release)');
+		// 服务端把归档失败原因回传在 archiveError 里（2026-12-14）；带进 --record-upload 的
+		// 报错，CI 日志就能直接看出是 ENOSPC / 权限 / hash 校验失败，而不只是「缺不可变副本」。
+		const cause = typeof response.archiveError === 'string' ? response.archiveError.trim().slice(0, 500) : '';
+		throw new Error('Upload has no immutable archive; enable server archiving and retry (latest URL cannot be used for a historical Release)'
+			+ (cause ? ` [server archive error: ${cause}]` : ''));
 	}
 	const url = new URL(response.archive);
 	if (url.origin !== trustedDownloadBase(base, {}) || url.username || url.password || url.search || url.hash) {

@@ -81,6 +81,19 @@ test('upload receipt must match platform/commit/version/size/hash and immutable 
 	}
 });
 
+test('missing immutable archive surfaces the server-side archive failure reason', () => {
+	const original = receipt();
+	assert.throws(() => validateUploadResponse({ ...original, archive: null }, installer, original.platform, BASE),
+		/Upload has no immutable archive/);
+	assert.throws(() => validateUploadResponse({ ...original, archive: null, archiveError: 'ENOSPC: no space left on device' }, installer, original.platform, BASE),
+		/\[server archive error: ENOSPC: no space left on device\]/);
+	assert.throws(() => validateUploadResponse({ ...original, archive: null, archiveError: { code: 'ENOSPC' } }, installer, original.platform, BASE),
+		error => !error.message.includes('server archive error'));
+	const long = 'x'.repeat(900);
+	assert.throws(() => validateUploadResponse({ ...original, archive: null, archiveError: long }, installer, original.platform, BASE),
+		error => error.message.includes('x'.repeat(500)) && !error.message.includes('x'.repeat(501)));
+});
+
 test('partial/old/mode-changed/duplicated reports cannot become complete Release assets', async t => {
 	const root = fixture(t);
 	const first = recordUpload(root, installer, installer.artifacts[0].platform, receipt(), BASE);

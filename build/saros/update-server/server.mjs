@@ -473,17 +473,22 @@ function handleUpload(req, res, url) {
 		}
 
 		// 保留一份带版本标识的历史副本（失败不影响最新版固定文件与 manifest）
+		// ★ 2026-12-14：归档失败原因必须回传给上传方，否则 CI 只看到
+		//   "Upload has no immutable archive" 却查不到是磁盘满/权限/hash 校验失败，只能盲查服务端日志。
 		let archiveUrl = null;
+		let archiveError = null;
 		try {
 			const archived = await archiveUpload({ platform, commit, productVersion, fileName, sha256hash, size: received, baseUrl });
 			archiveUrl = archived ? archived.url : null;
+			if (!archiveUrl) { archiveError = ARCHIVE_ENABLED ? '归档未产出不可变副本 URL' : 'ARCHIVE_ENABLED=0：历史副本归档已关闭'; }
 		} catch (e) {
+			archiveError = String(e && e.message ? e.message : e);
 			console.error('[archive] 保存历史副本失败（不影响最新版）:', e);
 		}
 
 		console.log(`[upload] 完成 ${fileName} sha256=${sha256hash.substring(0, 12)}... size=${received}`);
 		res.writeHead(200, { 'Content-Type': 'application/json' });
-		res.end(JSON.stringify({ ok: true, platform, version: commit, productVersion, url: downloadUrl, sha256hash, size: received, archive: archiveUrl }));
+		res.end(JSON.stringify({ ok: true, platform, version: commit, productVersion, url: downloadUrl, sha256hash, size: received, archive: archiveUrl, archiveError }));
 	});
 
 	writeStream.on('error', (e) => {
