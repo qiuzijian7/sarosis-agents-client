@@ -469,7 +469,7 @@ function discoverRepoPluginDirs(baseDir) {
 		const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 		const name = typeof pkg?.name === 'string' ? pkg.name : '';
 		if (name === '@vssaros/dsh-computer') { continue; } // Retired even if a local checkout still has the source.
-		if (isRepoSeedPlugin(name)) {
+		if (name === '@nanmicoder/dsh-agent-teams' || isRepoSeedPlugin(name)) {
 			out.push(dir);
 		} else {
 			skipped.push(`${entry.name}（包名 ${name || '空'}）`);

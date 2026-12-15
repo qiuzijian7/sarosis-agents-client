@@ -183,9 +183,9 @@ async function readStoredIdentity(persistence, sessionId, canonical, ident) {
 	}
 }
 
-/** Internal VsSaros service for bundled Master. Every use rereads the configured Bot grant. */
+/** Internal VsSaros bot session service. Every use rereads the configured Bot grant. */
 export function createMasterBotPort(deps) {
-	const EXECUTOR_PRESET_ID = 'vssaros-master-exec';
+	const EXECUTOR_PRESET_ID = 'vssaros-agent-teams-exec';
 	const declarationsOf = agent => ({
 		skills: Array.isArray(agent.skills) ? agent.skills.filter(s => typeof s === 'string') : [],
 		capabilities: Array.isArray(agent.capabilities) ? agent.capabilities.filter(s => typeof s === 'string') : [],

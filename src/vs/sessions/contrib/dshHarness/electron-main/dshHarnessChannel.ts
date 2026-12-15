@@ -352,6 +352,9 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		// 随包 vendored 的第三方 `dsh-deep-ptc-mode`（2026-11-21 起默认安装）：同一条"存在才装"路径。
 		// ⚠ 它只是多一个 Agent 预设，装上不等于启用；与官方 PTC 预设的派生关系见该目录 VENDOR.md。
 		const bundledDeepPtcMode = join(this._bundledPluginsRoot, 'dsh-deep-ptc-mode');
+		// 随包 vendored 的第三方 `@nanmicoder/dsh-agent-teams`（2026-12-14 起默认安装且默认开启）：
+		// 保留上游包名，但目录按本仓约定命名为 `agent-teams-vendored`；provenance 见该目录 VENDOR.md。
+		const bundledAgentTeams = join(this._bundledPluginsRoot, 'agent-teams-vendored');
 		// work item 内核（2026-10-31）+ 无人值守循环（2026-10-30）：与上面几个同一条"存在才装"路径
 		// （都没有 `vssaros.module` ⇒ 不进模块自发现，必须显式登记伴生）。
 		// 顺序由 supervisor 的伴生清单决定（workitem 先于 loop）；这里只负责把目录找出来。
@@ -405,6 +408,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			betterSidebarPluginDir: bundledDir('dsh-better-sidebar', bundledBetterSidebar),
 			folioPluginDir: bundledDir('vssaros-folio', bundledFolio),
 			deepPtcModePluginDir: bundledDir('dsh-deep-ptc-mode', bundledDeepPtcMode),
+			agentTeamsPluginDir: bundledDir('agent-teams-vendored', bundledAgentTeams),
 			workItemPluginDir: bundledDir('vssaros-workitem', bundledWorkItem),
 			loopPluginDir: bundledDir('vssaros-loop', bundledLoop),
 			modulePluginDirs,

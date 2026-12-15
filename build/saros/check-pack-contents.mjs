@@ -30,6 +30,7 @@ import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync } 
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDshRuntime } from './check-dsh-runtime.mjs';
+import { MAX_INSTALLED_PATH, INSTALL_ROOT_BUDGET, WIN_APP_SUB } from './installed-path-budget.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
@@ -44,7 +45,6 @@ const ROOT = resolve(__dirname, '../..');
  */
 // ── 平台布局（2026-10-31：macOS 打包支持）──────────────────────────────────────
 // Windows/Linux ⇒ 产物根里是 `resources/app`；macOS ⇒ `.app` 里是 `Contents/Resources/app`。
-const WIN_APP_SUB = 'resources/app';
 const MAC_APP_SUB = 'Contents/Resources/app';
 
 /** 该目录是否为产物根：返回其 app 子路径，不是产物根则返回 null。 */
@@ -105,9 +105,8 @@ const APP_SUB = appSubOf(buildDir) || WIN_APP_SUB;
  *
  * 这里按「默认系统安装根」估算；可用 `VSSAROS_INSTALL_ROOT` 换成本机/CI 的真实安装根。
  * 250 是留给 `old_*` / 临时名 / 目录尾分隔符的余量，不是 MAX_PATH 本身。
+ * 常量来自 `installed-path-budget.mjs` —— strip-before-pack 的随包拷贝 filter 用同一份口径。
  */
-const MAX_INSTALLED_PATH = 250;
-const INSTALL_ROOT_BUDGET = (process.env.VSSAROS_INSTALL_ROOT || 'C:\\Program Files\\VsSaros').replace(/[\\/]+$/, '');
 
 /** 把「Windows 口吻」的相对路径翻译成当前平台的真实相对路径。 */
 function toStagingRel(rel) {

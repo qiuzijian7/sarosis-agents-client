@@ -45,11 +45,12 @@
  *   - @vscode/sandbox-runtime (1.5MB) — 沙箱运行时
  */
 
-import { rmSync, existsSync, readFileSync, readdirSync, statSync, mkdirSync, cpSync, renameSync } from 'node:fs';
+import { rmSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, cpSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { join, resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { withinInstalledPathBudget, MAX_INSTALLED_PATH } from './installed-path-budget.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -479,7 +480,13 @@ function shippedDshPluginPath(rel) {
  * @param rel 相对 `dsh-runtime/<version>/` 的路径（任一分隔符）。
  */
 function shippedDshRuntimePath(rel) {
-	return !rel.split(/[\\/]/).some(part => /\.deleting-\d+$/.test(part));
+	const parts = String(rel).split(/[\\/]/);
+	if (parts.some(part => /\.deleting-\d+$/.test(part))) { return false; }
+	// ★ 2026-12-14（Build #458）：0.3.0-rc.1 种子的 dsh-experimental-inspector 带 Chrome
+	//   DevTools issues_manager/descriptions/*.md，安装后路径 251~267 > 250 ⇒
+	//   check-pack-contents.mjs ④-b 拒绝出包。整目录刷新时按同一份预算跳过这些文件，
+	//   不让门禁认为超限的文件被照拷进暂存（目录结构与 restartreplace 方案都不能改）。
+	return withinInstalledPathBudget([WIN_APP_SUB, 'dsh-runtime', bundledVersion, ...parts].join('/'));
 }
 ensureDir(
 	'dsh-plugins',
@@ -681,6 +688,26 @@ if (versionKnown) {
 		//   ⇒ filter：排除 `profile-seed.deleting-<pid>/` 残留（超长路径会让安装器 MoveFile 报错 3）。
 		{ refresh: true, filter: shippedDshRuntimePath },
 	);
+	// ★ 2026-12-14（Build #458）：上面的 filter 已跳过安装后超长的 devtools 资源文件；
+	//   `resource-manifest.json` 是 devtools 按 sha256 加载资源的清单，同步摘掉对应条目，
+	//   否则运行时会按清单去读一个不在包里的文件。只动暂存里的清单，仓库源保持原样。
+	{
+		const devtoolsRel = `resources/app/dsh-runtime/${bundledVersion}/profile-seed/profiles/vssaros/node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools`;
+		const manifestAbs = path.join(buildDir, toStagingRel(devtoolsRel), 'resource-manifest.json');
+		if (existsSync(manifestAbs)) {
+			try {
+				const manifest = JSON.parse(readFileSync(manifestAbs, 'utf8'));
+				const before = Array.isArray(manifest.files) ? manifest.files.length : 0;
+				manifest.files = (manifest.files ?? []).filter(entry => withinInstalledPathBudget(`${devtoolsRel}/${entry.path}`));
+				if (manifest.files.length !== before) {
+					writeFileSync(manifestAbs, JSON.stringify(manifest));
+					console.log(`  ✅ devtools resource-manifest —— 摘掉 ${before - manifest.files.length} 条超长路径资源（预算 ${MAX_INSTALLED_PATH}）`);
+				}
+			} catch (e) {
+				console.log(`  ⚠️ devtools resource-manifest 同步失败（不阻断裁剪）：${String(e?.message ?? e)}`);
+			}
+		}
+	}
 	// ★ 同一条链上的**门禁**：种子必须真的在暂存里（`_ensureProfile` 靠它做"零下载首启"，
 	//   缺了就会退化成 web 模板 ⇒ 上面那条 P0 的现场）。任一 profile 有 package.json 即算通过。
 	{
