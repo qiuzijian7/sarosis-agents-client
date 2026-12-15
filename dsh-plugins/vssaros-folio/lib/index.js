@@ -1,7 +1,7 @@
 // @vssaros/dsh-folio — Host 半边：右栏编辑器的有界文件路由。
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { blankDocument, ASSET_LIMITS, documentName, documentSize, ENGINE_SCRIPT, ENGINE_WASM, isAssetPath, isAllowedPrefix, isDocumentPath, newDocumentPath, normalizeRoot, safeRelative, wasmPathOf } from './folio-files.js';
+import { blankDocument, ASSET_LIMITS, documentName, documentSize, ENGINE_SCRIPT, ENGINE_WASM, findEngineRoot, isAssetPath, isAllowedPrefix, isDocumentPath, newDocumentPath, normalizeRoot, safeRelative, wasmPathOf } from './folio-files.js';
 import { registerFolioTool } from './folio-tools.js';
 export const name = 'vssaros-folio';
 export const inject = [];
@@ -12,19 +12,25 @@ const WEB_ROUTE_OWNERS_KEY = Symbol.for('vssaros.webRouteOwners');
 const FOLIO_PROJECT_PATH = 'F:/AIDemo_qiuzijian/AIDemo';
 export async function inspectFolioProject(input) {
 	const root = normalizeRoot(input); if (!root) { return { ok: false, error: '项目根目录无效' }; }
-	const checks = [['UI', 'dir'], ['Plugins/Folio', 'dir'], [ENGINE_SCRIPT, 'file'], [ENGINE_WASM, 'file'], ['Plugins/Folio/rcss/folio.rcss', 'file'], ['Plugins/Folio/rcss/lib/lib.rml', 'file'], ['Plugins/Folio/fonts', 'dir']];
+	try { const stat = await fs.stat(path.join(root, 'UI')); if (!stat.isDirectory()) { return { ok: false, error: 'Folio 项目缺少 UI' }; } } catch { return { ok: false, error: 'Folio 项目缺少 UI' }; }
+	const engineRoot = await findEngineRoot(root);
+	if (!engineRoot) { return { ok: false, error: '未找到 Folio Studio 渲染器；请确认该目录位于带 Plugins/Folio 的工程内' }; }
+	const checks = [[ENGINE_SCRIPT, 'file'], [ENGINE_WASM, 'file'], ['Plugins/Folio/rcss/folio.rcss', 'file'], ['Plugins/Folio/rcss/lib/lib.rml', 'file'], ['Plugins/Folio/fonts', 'dir']];
 	for (const [relative, kind] of checks) {
-		try { const stat = await fs.stat(path.join(root, ...relative.split('/'))); if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) { return { ok: false, error: `Folio 项目缺少 ${relative}` }; } } catch { return { ok: false, error: `Folio 项目缺少 ${relative}` }; }
+		try { const stat = await fs.stat(path.join(engineRoot, ...relative.split('/'))); if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) { return { ok: false, error: `Folio 项目缺少 ${relative}` }; } } catch { return { ok: false, error: `Folio 项目缺少 ${relative}` }; }
 	}
-	return { ok: true, root };
+	return { ok: true, root, engineRoot };
 }
 export function candidateRoots(cwd) {
-	const out = []; for (const value of [cwd, FOLIO_PROJECT_PATH]) { const root = normalizeRoot(value); if (root && !out.includes(root)) { out.push(root); } } return out;
+	const out = []; for (const value of [cwd, FOLIO_PROJECT_PATH]) { const root = normalizeRoot(value); if (root && !out.includes(root)) { out.push(root); } }
+	const engineRoot = normalizeRoot(FOLIO_PROJECT_PATH);
+	if (engineRoot) { for (const plugin of ['GenericSkill', 'GenericWeapon']) { const dir = path.join(engineRoot, 'Plugins', plugin, 'Content'); if (!out.includes(dir)) { out.push(dir); } } }
+	return out;
 }
 export async function resolveFolioProject(cwd, requested) {
 	const candidates = requested ? [requested] : candidateRoots(cwd);
 	for (const candidate of candidates) { const checked = await inspectFolioProject(candidate); if (checked.ok) { return checked; } }
-	return { ok: false, error: '未找到带 Folio Studio 渲染器的项目；请使用 AIDemo 项目或带 Plugins/Folio 的工作区' };
+	return { ok: false, error: '未找到带 Folio Studio 渲染器的项目；请输入包含 UI/ 的目录（工程根或插件的 Content 目录）' };
 }
 function absoluteOf(root, relative) {
 	const safe = safeRelative(relative); if (!safe || !isAllowedPrefix(safe)) { return null; }
@@ -34,6 +40,9 @@ function absoluteOf(root, relative) {
 async function readBounded(root, relative, limit) {
 	const absolute = absoluteOf(root, relative); if (!absolute) { return { error: '路径不在 Folio 项目资源白名单内', code: 400 }; }
 	try { const stat = await fs.stat(absolute); if (!stat.isFile() || stat.size > limit) { return { error: '资源不存在或超出大小上限', code: 400 }; } return { bytes: await fs.readFile(absolute), mtimeMs: stat.mtimeMs, size: stat.size }; } catch { return { error: '资源读取失败', code: 404 }; }
+}
+function rootFor(project, relative) {
+	return (relative === 'UI' || relative.startsWith('UI/')) ? project.root : (project.engineRoot || project.root);
 }
 function send(res, code, body, headers = JSON_HEADERS) { res.writeHead(code, headers); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); }
 async function readBody(req, limit) {
@@ -46,20 +55,34 @@ async function listDocuments(root) {
 	try { for (const entry of await fs.readdir(directory, { withFileTypes: true })) { if (entry.isFile() && /\.rml$/i.test(entry.name)) { out.push('UI/screens/' + entry.name); } } } catch { /* 允许新建 */ }
 	return out.sort();
 }
-async function listAssets(root) {
-	const bases = ['UI', 'Plugins/Folio/rcss', 'Plugins/Folio/fonts', 'Plugins/Folio/examples']; const assets = []; let total = 0;
+async function listAssets(project) {
+	const root = project.engineRoot || project.root;
+	// RML files use UE-style absolute hrefs (/Plugins/<plugin>/Content/UI/screens/x.rcss).
+	// Mirror the chosen UI tree at that engine-relative path so the same RML works offline.
+	let mirrorPrefix = null;
+	if (project.engineRoot && project.root !== project.engineRoot) {
+		const rel = path.relative(project.engineRoot, project.root).split(path.sep).join('/');
+		if (rel && !rel.startsWith('..')) { mirrorPrefix = '/project/' + rel + '/UI/'; }
+	}
+	const bas = ['Plugins/Folio/rcss', 'Plugins/Folio/fonts', 'Plugins/Folio/examples']; const assets = []; let total = 0;
 	const walk = async relative => {
-		const absolute = path.join(root, ...relative.split('/'));
+		const base = (relative === 'UI' || relative.startsWith('UI/')) ? project.root : root;
+		const absolute = path.join(base, ...relative.split('/'));
 		for (const entry of await fs.readdir(absolute, { withFileTypes: true })) {
 			const next = relative + '/' + entry.name;
 			if (entry.isDirectory()) { await walk(next); continue; } if (!entry.isFile()) { continue; }
-			const stat = await fs.stat(path.join(root, ...next.split('/'))); if (!isAssetPath(next, stat.size)) { continue; }
+			const stat = await fs.stat(path.join(base, ...next.split('/'))); if (!isAssetPath(next, stat.size)) { continue; }
 			const wasm = wasmPathOf(next); if (!wasm) { continue; }
 			if (assets.length >= ASSET_LIMITS.maxFiles || total + stat.size > ASSET_LIMITS.maxTotalBytes) { throw new Error('Folio 资源超出单次预览上限'); }
 			assets.push({ path: next, wasm, size: stat.size, text: TEXT_UTF8.has(path.posix.extname(next).toLowerCase()) }); total += stat.size;
+			if (mirrorPrefix && (relative === 'UI' || relative.startsWith('UI/'))) {
+				const under = next.slice(3);
+				assets.push({ path: next, wasm: mirrorPrefix + under, size: stat.size, text: TEXT_UTF8.has(path.posix.extname(next).toLowerCase()) }); total += stat.size;
+			}
 		}
 	};
-	for (const base of bases) { try { await walk(base); } catch (error) { if (String(error?.message).includes('上限')) { throw error; } } }
+	for (const base of bas) { try { await walk(base); } catch (error) { if (String(error?.message).includes('上限')) { throw error; } } }
+	try { await walk('UI'); } catch (error) { if (String(error?.message).includes('上限')) { throw error; } }
 	return { assets, total };
 }
 function registerPageRouteOnce(page, route) {
@@ -86,26 +109,26 @@ export function apply(ctx, config = {}) {
 					for (const candidate of candidates) { const checked = await inspectFolioProject(candidate); inspected.push({ root: candidate, ok: checked.ok, error: checked.error }); }
 					return send(res, 200, { ok: true, projects: inspected, current: project.ok ? project.root : null });
 				}
-				if (endpoint === '/api/project' && req.method === 'GET') { return project.ok ? send(res, 200, { ok: true, root: project.root, documents: await listDocuments(project.root), engine: { script: ENGINE_SCRIPT, wasm: ENGINE_WASM } }) : send(res, 200, project); }
+				if (endpoint === '/api/project' && req.method === 'GET') { return project.ok ? send(res, 200, { ok: true, root: project.root, engineRoot: project.engineRoot, documents: await listDocuments(project.root), engine: { script: ENGINE_SCRIPT, wasm: ENGINE_WASM } }) : send(res, 200, project); }
 				if (!project.ok) { return send(res, 412, project); }
 				const root = project.root;
 				if (endpoint === '/api/engine' && req.method === 'GET') {
-					const script = await readBounded(root, ENGINE_SCRIPT, ASSET_LIMITS.maxDocumentBytes);
-					const wasm = await readBounded(root, ENGINE_WASM, 6 * 1024 * 1024);
+					const script = await readBounded(project.engineRoot || root, ENGINE_SCRIPT, ASSET_LIMITS.maxDocumentBytes);
+					const wasm = await readBounded(project.engineRoot || root, ENGINE_WASM, 6 * 1024 * 1024);
 					if (script.error || wasm.error) { return send(res, 412, { ok: false, error: 'Folio Studio 引擎文件不可读' }); }
 					return send(res, 200, { ok: true, script: script.bytes.toString('utf8'), wasm: wasm.bytes.toString('base64') });
 				}
 				if (endpoint === '/api/assets' && req.method === 'GET') {
-					const { assets, total } = await listAssets(root); const payload = [];
+					const { assets, total } = await listAssets(project); const payload = [];
 					for (const asset of assets) {
-						const loaded = await readBounded(root, asset.path, asset.size + 1); if (loaded.error) { continue; }
+						const loaded = await readBounded(rootFor(project, asset.path), asset.path, asset.size + 1); if (loaded.error) { continue; }
 						payload.push({ wasm: asset.wasm, text: asset.text, body: asset.text ? loaded.bytes.toString('utf8') : loaded.bytes.toString('base64') });
 					}
 					return send(res, 200, { ok: true, assets: payload, total });
 				}
 				if (endpoint === '/api/document' && req.method === 'GET') {
 					const relative = safeRelative(url.searchParams.get('path')); if (!relative || !isDocumentPath(relative)) { return send(res, 400, { ok: false, error: '文档路径无效' }); }
-					const loaded = await readBounded(root, relative, ASSET_LIMITS.maxDocumentBytes); if (loaded.error) { return send(res, loaded.code, { ok: false, error: loaded.error }); }
+					const loaded = await readBounded(rootFor(project, relative), relative, ASSET_LIMITS.maxDocumentBytes); if (loaded.error) { return send(res, loaded.code, { ok: false, error: loaded.error }); }
 					const text = loaded.bytes.toString('utf8'); return send(res, 200, { ok: true, path: relative, text, mtimeMs: loaded.mtimeMs, size: documentSize(text) });
 				}
 				if (endpoint === '/api/document' && req.method === 'POST') {

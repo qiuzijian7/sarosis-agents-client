@@ -75,3 +75,26 @@ test('新建不覆盖同名，源码保存按 mtime 拒绝外部改动', async (
 	assert.equal((await call('/api/document', { method: 'PUT', query: { path: created.path, expectedMtimeMs: opened.mtimeMs }, body: 'stale' })).code, 409);
 	assert.ok(requests > 0);
 });
+
+test('插件 Content 目录可作为项目根，引擎与基础样式仍从工程根解析', async () => {
+	const project = path.join(root, 'Plugins', 'GenericSkill', 'Content');
+	const put2 = async (relative, text) => { const p = path.join(root, ...relative.split('/')); await fs.mkdir(path.dirname(p), { recursive: true }); await fs.writeFile(p, text); };
+	await put2('Plugins/GenericSkill/Content/UI/screens/geskill_editor.rml', '<rml><head></head><body></body></rml>');
+	await put2('Plugins/GenericSkill/Content/UI/screens/geskill_editor.rcss', 'body {}');
+	const checked = await inspectFolioProject(project);
+	assert.equal(checked.ok, true); assert.equal(checked.root, path.resolve(project)); assert.equal(checked.engineRoot, path.resolve(root));
+	const state = (await call('/api/project', { query: { root: project } })).json();
+	assert.equal(state.ok, true); assert.equal(state.engineRoot, path.resolve(root));
+	assert.ok(state.documents.includes('UI/screens/geskill_editor.rml'));
+	const engine = (await call('/api/engine', { query: { root: project } })).json();
+	assert.equal(engine.ok, true); assert.match(engine.script, /createFolioEngine/);
+	const assets = (await call('/api/assets', { query: { root: project } })).json();
+	const wasmPaths = assets.assets.map(a => a.wasm);
+	assert.ok(wasmPaths.includes('/project/UI/screens/geskill_editor.rml'));
+	assert.ok(wasmPaths.includes('/project/Plugins/GenericSkill/Content/UI/screens/geskill_editor.rcss'));
+	assert.ok(wasmPaths.some(p => p === '/folio/rcss/folio.rcss'));
+	const doc = (await call('/api/document', { query: { root: project, path: 'UI/screens/geskill_editor.rml' } })).json();
+	assert.equal(doc.ok, true); assert.equal(doc.text, '<rml><head></head><body></body></rml>');
+	const bad = await inspectFolioProject(path.join(project, 'UI', 'screens'));
+	assert.equal(bad.ok, false);
+});

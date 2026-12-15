@@ -30,14 +30,17 @@ async function listDocuments(root) {
 	try { for (const entry of await fs.readdir(directory, { withFileTypes: true })) { if (entry.isFile() && /\.rml$/i.test(entry.name)) { out.push('UI/screens/' + entry.name); } } } catch { /* 允许新建 */ }
 	return out.sort();
 }
-async function listAssets(root) {
+async function listAssets(project) {
+	const root = typeof project === 'string' ? project : (project.engineRoot || project.root);
+	const uiRoot = typeof project === 'string' ? project : project.root;
 	const bases = ['UI', 'Plugins/Folio/rcss', 'Plugins/Folio/fonts', 'Plugins/Folio/examples']; const assets = []; let total = 0;
 	const walk = async relative => {
-		const absolute = path.join(root, ...relative.split('/'));
+		const base = (relative === 'UI' || relative.startsWith('UI/')) ? uiRoot : root;
+		const absolute = path.join(base, ...relative.split('/'));
 		for (const entry of await fs.readdir(absolute, { withFileTypes: true })) {
 			const next = relative + '/' + entry.name;
 			if (entry.isDirectory()) { await walk(next); continue; } if (!entry.isFile()) { continue; }
-			const stat = await fs.stat(path.join(root, ...next.split('/'))); if (!isAssetPath(next, stat.size)) { continue; }
+			const stat = await fs.stat(path.join(base, ...next.split('/'))); if (!isAssetPath(next, stat.size)) { continue; }
 			const wasm = wasmPathOf(next); if (!wasm) { continue; }
 			if (assets.length >= ASSET_LIMITS.maxFiles || total + stat.size > ASSET_LIMITS.maxTotalBytes) { throw new Error('Folio 资源超出单次预览上限'); }
 			assets.push({ path: next, wasm, size: stat.size, text: TEXT_UTF8.has(path.posix.extname(next).toLowerCase()) }); total += stat.size;
@@ -49,7 +52,10 @@ async function listAssets(root) {
 async function projectOf(args, config) {
 	const resolved = await resolveFolioProject(args.cwd, args.projectRoot ?? config.folioProjectRoot);
 	if (!resolved.ok) { throw new Error(resolved.error); }
-	return resolved.root;
+	return resolved;
+}
+function rootFor(project, relative) {
+	return (relative === 'UI' || relative.startsWith('UI/')) ? project.root : (project.engineRoot || project.root);
 }
 function stringify(value) { return typeof value === 'string' ? value : JSON.stringify(value, null, 2); }
 async function cdpTargets() { const res = await fetch('http://127.0.0.1:9444/json/list'); return await res.json(); }
@@ -67,15 +73,16 @@ async function cdpEvaluate(ws, expression) {
 	const result = await cdpSend(ws, 'Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
 	return result?.result?.value;
 }
-async function headlessRender(root, relative) {
+async function headlessRender(project, relative) {
+	const root = project.engineRoot || project.root;
 	const targets = await cdpTargets(); const page = targets.find(x => x.url === 'http://127.0.0.1:3206/') ?? targets.find(x => x.type === 'page');
 	if (!page) { return { ok: false, error: '未找到可承载无头渲染的 Dev 页面（CDP 不可用）' }; }
 	const engineScript = (await readBounded(root, ENGINE_SCRIPT, ASSET_LIMITS.maxDocumentBytes)).bytes.toString('utf8');
 	const engineWasm = (await readBounded(root, ENGINE_WASM, 6 * 1024 * 1024)).bytes.toString('base64');
-	const documentText = (await readBounded(root, relative, ASSET_LIMITS.maxDocumentBytes)).bytes.toString('utf8');
-	const { assets } = await listAssets(root); const payload = [];
+	const documentText = (await readBounded(rootFor(project, relative), relative, ASSET_LIMITS.maxDocumentBytes)).bytes.toString('utf8');
+	const { assets } = await listAssets(project); const payload = [];
 	for (const asset of assets) {
-		try { const loaded = await readBounded(root, asset.path, asset.size + 1); payload.push({ wasm: asset.wasm, text: asset.text, body: asset.text ? loaded.bytes.toString('utf8') : loaded.bytes.toString('base64') }); } catch { /* 跳过丢失资源 */ }
+		try { const loaded = await readBounded(rootFor(project, asset.path), asset.path, asset.size + 1); payload.push({ wasm: asset.wasm, text: asset.text, body: asset.text ? loaded.bytes.toString('utf8') : loaded.bytes.toString('base64') }); } catch { /* 跳过丢失资源 */ }
 	}
 	const boot = { script: engineScript, wasm: engineWasm, assets: payload, document: { path: relative, text: documentText, size: documentSize(documentText) } };
 	const ws = await cdpConnect(page.webSocketDebuggerUrl);
@@ -140,7 +147,7 @@ function effectText(text, effect) {
 }
 
 async function runOp(args, config) {
-	const op = args.op; const root = await projectOf(args, config);
+	const op = args.op; const project = await projectOf(args, config); const root = project.root;
 	if (op === 'trace') { return { ok: true, steps: describeTraceSteps(), trace: TRACE.list(), jsonl: TRACE.toJSONL(), demo: playbackDemoSteps() }; }
 	if (op === 'list') { return { ok: true, root, documents: await listDocuments(root) }; }
 	if (op === 'create') {
@@ -157,7 +164,7 @@ async function runOp(args, config) {
 		const loaded = await readBounded(root, relative, ASSET_LIMITS.maxDocumentBytes); const text = loaded.bytes.toString('utf8');
 		const effect = args.effect ?? {}; if (!effectDeclarations(effect).length) { throw new Error('请提供 effect 声明（至少一条 RCSS 特效声明）'); }
 		const made = await writeMockup({ outDir: MOCKUP_OUT, relative, text, effect, mtimeMs: loaded.mtimeMs, changeNote: args.changeNote });
-		PENDING_MOCKUPS.set(made.token, { root, path: relative, text, mtimeMs: loaded.mtimeMs, effect, file: made.file });
+		PENDING_MOCKUPS.set(made.token, { root: project.root, engineRoot: project.engineRoot, path: relative, text, mtimeMs: loaded.mtimeMs, effect, file: made.file });
 		return { ok: true, phase: 'mockup', path: relative, token: made.token, mockup: made.file, bytes: made.bytes, rules: EFFECT_RULES, message: '已生成可交互 HTML mockup，请向用户展示并等待同意；同意后用 apply op 携带此 token 与 approved=true 执行写回。' };
 	}
 	if (op === 'apply') {
@@ -165,7 +172,7 @@ async function runOp(args, config) {
 		if (!pending) { throw new Error('无效或已过期的 mockup token，请先调用 mockup'); }
 		if (args.approved !== true) { throw new Error('用户尚未同意：请展示 mockup 并确认后再以 approved=true 调用 apply'); }
 		if (JSON.stringify(pending.effect) !== JSON.stringify(args.effect ?? {})) { throw new Error('apply 的 effect 与 mockup 阶段不一致，请重新 mockup'); }
-		const loaded = await readBounded(pending.root, pending.path, ASSET_LIMITS.maxDocumentBytes);
+		const loaded = await readBounded(rootFor(pending, pending.path), pending.path, ASSET_LIMITS.maxDocumentBytes);
 		if (loaded.bytes.toString('utf8') !== pending.text || Math.abs(loaded.mtimeMs - pending.mtimeMs) > 1) { PENDING_MOCKUPS.delete(args.token); throw new Error('文件在 mockup 之后被修改，请重新 mockup'); }
 		const text = effectText(pending.text, pending.effect);
 		PENDING_MOCKUPS.delete(args.token);
@@ -173,7 +180,7 @@ async function runOp(args, config) {
 	}
 	if (op === 'verify') {
 		const relative = safeRelative(args.path); if (!relative || !isDocumentPath(relative)) { throw new Error('文档路径无效'); }
-		const result = await headlessRender(root, relative);
+		const result = await headlessRender(project, relative);
 		if (!result?.ok) { return { ok: false, path: relative, ...result }; }
 		return { ok: true, path: relative, engine: { tree: result.tree, diagnostics: result.diagnostics, checks: result.checks, screenshot: result.screenshot, hit: result.hit } };
 	}
@@ -190,7 +197,7 @@ async function runOp(args, config) {
 	}
 	if (op === 'layout') {
 		let tree = args.tree;
-		if (!tree) { const rendered = await headlessRender(root, relative); if (!rendered?.ok) { throw new Error('无法取得引擎 tree：' + (rendered?.error ?? '渲染失败')); } tree = rendered.tree; }
+		if (!tree) { const rendered = await headlessRender(project, relative); if (!rendered?.ok) { throw new Error('无法取得引擎 tree：' + (rendered?.error ?? '渲染失败')); } tree = rendered.tree; }
 		const result = layoutEdit(text, tree, args.id ?? '', args.properties ?? {});
 		if (!result.changed) { throw new Error('布局属性未写入：' + (result.reason || '未映射')); }
 		return await runOp({ ...args, op: 'write', text: result.text, expectedMtimeMs: loaded.mtimeMs }, config);

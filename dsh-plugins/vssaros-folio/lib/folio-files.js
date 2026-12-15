@@ -1,5 +1,6 @@
 // @vssaros/dsh-folio — 路径与文档纯逻辑。
 import path from 'node:path';
+import fs from 'node:fs/promises';
 export const ENGINE_DIRECTORY = 'Plugins/Folio/Tools/studio/engine/dist';
 export const ENGINE_SCRIPT = ENGINE_DIRECTORY + '/folio_engine.js';
 export const ENGINE_WASM = ENGINE_DIRECTORY + '/folio_engine.wasm';
@@ -18,6 +19,16 @@ export function normalizeRoot(input) {
 	const trimmed = input.trim().replace(/[\\/]+$/, '');
 	if (!path.isAbsolute(trimmed)) { return null; }
 	return path.resolve(trimmed);
+}
+export async function findEngineRoot(uiRoot) {
+	let current = uiRoot;
+	for (let depth = 0; depth < 8; depth++) {
+		try { const stat = await fs.stat(path.join(current, ...ENGINE_DIRECTORY.split('/'))); if (stat.isDirectory()) { return current; } } catch { /* keep walking */ }
+		const parent = path.dirname(current);
+		if (parent === current) { break; }
+		current = parent;
+	}
+	return null;
 }
 export function isAllowedPrefix(relative) { return ASSET_PREFIXES.some(prefix => relative.startsWith(prefix)); }
 export function isDocumentPath(relative) { return relative.startsWith('UI/') && /\.rml$/i.test(relative); }
