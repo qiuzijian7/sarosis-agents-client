@@ -1136,7 +1136,11 @@ ${welcome}`;
         member.agentPreset = agentPreset;
     }
     if (usesManagedActivations(ctx.subagents)) {
-        member.runtimeSetup = setup;
+        // `setup` is scoped to the lenient-filter retry callback. Rebuild the
+        // saved shape from the filter the host actually accepted; referencing
+        // the callback-local value here threw `ReferenceError: setup is not
+        // defined` after every successful spawn on managed-activation hosts.
+        member.runtimeSetup = { ...(persona === undefined ? {} : { persona }), toolFilter: acceptedFilter };
     }
     // Only a policy member carries a persisted filter snapshot; a member without
     // a policy keeps its public record shape. Legacy descriptors or runtimeSetup

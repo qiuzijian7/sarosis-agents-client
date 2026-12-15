@@ -128,9 +128,15 @@ export const SETTINGS_IA_CLIENT_PRELUDE = String.raw`(function(){
         try{
           var connection=props&&typeof props.getConnection==='function'?props.getConnection():undefined;
           var models=connection&&connection.api&&connection.api.llm&&connection.api.llm.models;
-          if(typeof models!=='function'){var session=props&&props.remote&&props.remote.session;if(typeof session!=='function'&&session&&typeof session.modelCatalog==='function'){models=function(){return session.modelCatalog();};}}
+          var catalogSource=connection&&connection.api&&connection.api.llm;
+          if(typeof models!=='function'){
+            var remote=props&&props.remote,modelsNamespace=remote&&remote.models,session=remote&&remote.session;
+            if(modelsNamespace&&typeof modelsNamespace.catalog==='function'){models=function(){return modelsNamespace.catalog();};}
+            else if(session&&typeof session.modelCatalog==='function'){models=function(){return session.modelCatalog();};}
+            else if(remote&&typeof remote.invoke==='function'){models=function(){return remote.invoke('models/catalog',{});};}
+          }
           if(typeof models!=='function'){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:tx('连接服务不可用','Connection service unavailable')});return Promise.resolve();}
-          return Promise.resolve(models.call(connection.api.llm,{})).then(function(body){if(generation!==catalogGen.current)return;var value=typeof helpers.unwrapModelsResult==='function'?helpers.unwrapModelsResult(body):rpcValue(body);var groups=value&&Array.isArray(value.groups)?value.groups:[],failures=value&&Array.isArray(value.failures)?value.failures:[];setCatalog({status:groups.length?'ready':failures.length?'error':'ready',groups:groups,failures:failures,error:groups.length||!failures.length?undefined:tx('模型目录加载失败','Model catalog failed')});},function(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});});
+          return Promise.resolve(models.call(catalogSource,{})).then(function(body){if(generation!==catalogGen.current)return;var value=typeof helpers.unwrapModelsResult==='function'?helpers.unwrapModelsResult(body):rpcValue(body);if(value&&typeof value==='object'&&value.ok===true&&value.value&&typeof value.value==='object'){value=value.value;}var groups=value&&Array.isArray(value.groups)?value.groups:[],failures=value&&Array.isArray(value.failures)?value.failures:[];setCatalog({status:groups.length?'ready':failures.length?'error':'ready',groups:groups,failures:failures,error:groups.length||!failures.length?undefined:tx('模型目录加载失败','Model catalog failed')});},function(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});});
         }catch(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});return Promise.resolve();}
       }
       function loadCapabilities(silent){

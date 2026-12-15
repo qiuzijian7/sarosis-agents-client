@@ -34,7 +34,12 @@ const catalog = { groups: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M
   const fetchAPI = async url => ({ ok: true, status: 200, json: async () => String(url).includes('capabilities') ? { capabilities: {}, builtinFallback: [] } : {} })
   w.fetch = fetchAPI; globalThis.fetch = fetchAPI
   let resolveCatalog
-  let props = { scope, getConnection() { return { api: { llm: { models: () => { const result = options.catalog === 'error' ? Promise.resolve({ error: 'catalog unavailable' }) : options.catalog === 'native' ? Promise.resolve(catalog) : new Promise(resolve => { resolveCatalog = resolve }); return result } } } } }, remote: { $on() { return () => {} } } }
+  const legacyCatalog = () => { const result = options.catalog === 'error' ? Promise.resolve({ error: 'catalog unavailable' }) : options.catalog === 'native' ? Promise.resolve(catalog) : new Promise(resolve => { resolveCatalog = resolve }); return result }
+  const remote = { $on() { return () => {} } }
+  if (options.catalog === 'models-namespace') remote.models = { catalog: () => Promise.resolve({ ok: true, value: catalog }) }
+  if (options.catalog === 'remote-invoke') { remote.invoke = (name, args) => { if (name !== 'models/catalog') throw new Error('unexpected op ' + name); return Promise.resolve({ ok: true, value: catalog }) } }
+  const connection = { api: { llm: options.catalog === 'models-namespace' || options.catalog === 'remote-invoke' ? {} : { models: legacyCatalog } } }
+  let props = { scope, getConnection() { return connection }, remote }
   const root = createRoot(w.document.getElementById('root'))
   const settle = async (ms = 20) => { await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) }) }
   const render = () => act(async () => { root.render(React.createElement(Component, props)) })
@@ -98,6 +103,26 @@ test('catalog failure preserves saved selection and exposes dropdown fallbacks',
     assert.deepEqual(fieldOptions(fields(app.w, 'provider')), [['', '选择供应商…'], ['old', 'old （已保存）']])
     assert.deepEqual(fieldOptions(fields(app.w, 'model')), [['', '暂无可用模型'], ['retired-model', 'retired-model （已保存）']])
     assert.equal(fields(app.w, 'model').options[0].disabled, false)
+  } finally { await act(async () => { app.root.unmount() }); app.dom.window.close() }
+})
+
+test('new models.catalog namespace populates provider and model choices', async () => {
+  const app = await mount({ catalog: 'models-namespace' })
+  try {
+    await app.settle(); await app.settle()
+    assert.deepEqual(fieldOptions(fields(app.w, 'provider')), [['', '选择供应商…'], ['p1', 'P1 (p1)'], ['p2', 'P2 (p2)']])
+    assert.equal(fields(app.w, 'provider').value, 'p2')
+    assert.equal(fields(app.w, 'model').value, 'm2')
+    assert.deepEqual(fieldOptions(fields(app.w, 'model')), [['', '选择模型…'], ['m2', 'Model Two (m2)'], ['m3', 'Model Three (m3)']])
+  } finally { await act(async () => { app.root.unmount() }); app.dom.window.close() }
+})
+
+test('models/catalog remote invoke populates provider and model choices', async () => {
+  const app = await mount({ catalog: 'remote-invoke' })
+  try {
+    await app.settle(); await app.settle()
+    assert.deepEqual(fieldOptions(fields(app.w, 'provider')), [['', '选择供应商…'], ['p1', 'P1 (p1)'], ['p2', 'P2 (p2)']])
+    assert.equal(fields(app.w, 'model').value, 'm2')
   } finally { await act(async () => { app.root.unmount() }); app.dom.window.close() }
 })
 

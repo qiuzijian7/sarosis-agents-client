@@ -389,6 +389,11 @@ export function deriveDeepPtc(upstream, options = {}, platform = process.platfor
       description: presetDescription({ kind: 'safe', reason: options.safeModeReason }), plugins }, report };
   }
 
+  // The public registry owns the per-step binding snapshot. Preserve the stock row's
+  // config and only replace the standard provider, never a third-party registry.
+  const ptc = findRow(plugins, { ids: ['tool-registry-ptc'], names: ['@deepseek-ai/dsh-tool-registry-ptc'] });
+  if (ptc) ptc.name = 'dsh-deep-ptc-mode/ptc-root';
+
   // Wrapped tools: the wrapper loads the module the official row names, with the official options
   // plus the Deep PTC wait behaviour.
   for (const target of WRAP_TARGETS) {

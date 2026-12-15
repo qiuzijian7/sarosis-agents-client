@@ -2,6 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import { failOpen, installToolCompatibility, officialToolSource } from './tool-policy.mjs';
 import { importHost, sessionRecords } from './host.mjs';
 import { toolDirectory } from './official-names.mjs';
+import { bindingsOf } from './bindings.mjs';
 import { DIRECTORY_TOOL, RESET_COMMAND, STATE_EVENT, searchCatalog, toolSchema } from './tool-catalog.mjs';
 import { registerState, resetText, rootToolState } from './tool-state.mjs';
 
@@ -48,11 +49,11 @@ async function install(ctx, config) {
     }, required: ['action'] },
     output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
-      if (args.action === 'load') return state.load(exec.agent, args.names, exec.toolSet);
-      if (args.action === 'search') return state.search(exec.agent, args, exec.toolSet);
+      if (args.action === 'load') return state.load(exec.agent, args.names, exec.toolStep);
+      if (args.action === 'search') return state.search(exec.agent, args, exec.toolStep);
       if (args.action !== 'skills') throw new Error('Unknown directory action');
       const skills = ctx.get('skills');
-      const loader = ctx.tools.definitions(exec.agent, exec.toolSet).find(def => officialToolSource(def) === config.skillProvider || directory.namesOf(config.skillProvider).has(def.name));
+      const loader = bindingsOf(ctx.tools, exec.agent, exec.toolStep).find(def => officialToolSource(def) === config.skillProvider || directory.namesOf(config.skillProvider).has(def.name));
       if (typeof skills?.list !== 'function' || !loader) return { available: false, results: [], note: 'The official skill loader is unavailable.' };
       const { isModelInvocable } = await importHost('@deepseek-ai/dsh-skill').catch(() => ({}));
       if (typeof isModelInvocable !== 'function') return { available: false, results: [], note: 'The official skill loader is unavailable.' };
@@ -72,13 +73,13 @@ async function install(ctx, config) {
     const runtime = ctx.get('ptcRuntime');
     const render = runtime?.language === 'python' ? renderer?.renderToolsSdkPy : runtime?.language === 'typescript' || runtime?.language === 'javascript' ? renderer?.renderToolsSdk : undefined;
     if (!render || !context.scope) return assembly;
-    const all = ctx.tools.definitions(context.scope, context.toolSet);
+    const all = bindingsOf(ctx.tools, context.scope, context.toolStep);
     let cached = sdkCache.get(context.scope);
     if (!cached || cached.render !== render || cached.format !== runtime.programFormat || !same(cached.all, all)) {
       cached = { all, render, format: runtime.programFormat, original: render(all.map(toolSchema), runtime.programFormat) };
       sdkCache.set(context.scope, cached);
     }
-    const selected = state.sdkDefinitions(context.scope, context.toolSet, config.compact);
+    const selected = state.sdkDefinitions(context.scope, context.toolStep, config.compact);
     if (selected.length === all.length) return assembly;
     if (!same(cached.selected, selected)) { cached.selected = selected; cached.text = render(selected.map(toolSchema), runtime.programFormat); }
     return { ...assembly, sections: assembly.sections.map(section => section.name === 'tools:sdk' && section.text === cached.original ? { ...section, text: cached.text } : section) };

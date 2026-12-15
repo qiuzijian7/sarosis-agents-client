@@ -8039,7 +8039,13 @@
 					native.effect(() => native.sidebarRightTabs.register({
 						id: TEAM_TAB_ID,
 						kind: TEAM_TAB_KIND,
-						title: () => t("workspace.title")
+						title: () => t("workspace.title"),
+						guide: [{
+							id: "activity",
+							order: 80,
+							title: () => t("workspace.title"),
+							description: () => t("workspace.description")
+						}]
 					}));
 					native.slots.inject("conversation.session.header.actions", () => native.slots.register({
 						name: "conversation.session.header.actions",
