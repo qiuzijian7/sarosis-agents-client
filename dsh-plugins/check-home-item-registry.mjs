@@ -94,6 +94,12 @@ ck(/cached\.snap !== src\.snap \|\| cached\.tabsStamp !== src\.tabsStamp/.test(h
 	'registry 缓存必须按来源签名自动失效，不能只靠组件订阅');
 ck(/cached\.panelsStamp !== src\.panelsStamp/.test(host), '官方导航注册必须参与来源缓存失效');
 ck(/slots\.subscribe\(HOME_ITEM_SOURCE_PANELS, notify\)/.test(host), '统一注册表必须订阅官方导航变化');
+ck(/function sidebarOfficialTabEntriesOf\(service\)/.test(host), '官方 sidebarRightTabs.entries 必须是独立来源');
+ck(/HOME_ITEM_SOURCE_OFFICIAL_TABS/.test(host), '官方右栏页签来源必须有可追溯身份');
+ck(/officialTabsStamp/.test(host), '官方右栏页签变化必须参与缓存失效');
+ck(/typeof tabs\.entries === 'function'/.test(host), '必须消费官方 tab registry 的 entries() 而非只用 guide()');
+ck(/HOME_ITEM_SOURCE_GUIDES \|\| item\.origin\.registry === HOME_ITEM_SOURCE_OFFICIAL_TABS/.test(host),
+	'官方页签必须复用统一打开链路');
 ck(/function openSidebarPanelItem\(/.test(host), '第三方导航必须保留统一的原页面打开适配');
 ck(/## 4\.2 开始页统一注册表（HomeItemRegistry）/.test(read('doc/workbench-development-standard.md')),
 	'规范正文必须登记统一注册表架构');

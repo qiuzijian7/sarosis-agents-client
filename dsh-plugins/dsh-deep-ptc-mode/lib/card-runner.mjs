@@ -1,6 +1,7 @@
 // Card buttons use the same scoped shell tool and policy pipeline as agent calls.
 import { importHost } from './host.mjs';
 import { CARD_SHELL_SERVICE } from './environment.mjs';
+import { bindingsOf } from './bindings.mjs';
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'zsh']);
 export const STOP_TIMEOUT_MS = 30_000;
@@ -9,7 +10,7 @@ export async function runCardCommand(ctx, { agent, commandId, signal, command, d
   loadPipeline = () => importHost('@deepseek-ai/dsh-tools/pipeline')) {
   // The preset registry resolves this against the agent's leased revision, not current settings.
   const configured = ctx.get?.('agentPresets')?.serviceFor?.(agent, CARD_SHELL_SERVICE);
-  const candidates = ctx.tools.definitions(agent).filter(tool => SHELL_TOOLS.has(tool.name));
+  const candidates = bindingsOf(ctx.tools, agent).filter(tool => SHELL_TOOLS.has(tool.name));
   const selected = configured === undefined
     ? candidates.length === 1 ? candidates[0] : undefined
     : configured.disabled ? undefined : candidates.find(tool => tool.name === configured.name);

@@ -1,5 +1,6 @@
 import { DIRECTORY_TOOL, blankState, toolSchema, searchCatalog } from './tool-catalog.mjs';
 import { staysResident } from './resident.mjs';
+import { bindingView } from './bindings.mjs';
 
 const officialDefinitions = new WeakMap();
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 256 && !/[\u0000-\u001f]/u.test(name);
@@ -136,7 +137,7 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
     storage.write?.(sessionOf(agent), state); // Persist first: an unsuccessful reset never clears quarantine.
     row.state = state;
   }
-  function definitions(agent, toolSet) { return tools.definitions(agent, toolSet).filter(def => validName(def.name)); }
+  function definitions(agent, toolStep) { return tools.definitions(agent, toolStep).filter(def => validName(def.name)); }
   // Unknown ownership is deliberately fail-open. Source scraping can miss dynamic official
   // registrations; only a positively attributed external provider may be quarantined or hidden.
   const foreign = provider => typeof provider === 'string' && !provider.startsWith('@deepseek-ai/');
@@ -180,7 +181,7 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
       if (!row || calls.has(exec)) return;
       const cleaned = usableState(exec.agent);
       if (cleaned !== row.state) save(exec.agent, row, cleaned);
-      const definition = tools.get(exec.name, exec.agent, exec.toolSet);
+      const definition = tools.get(exec.name, exec.agent, exec.toolStep);
       calls.set(exec, { epoch: row.state.epoch, definition, official: !external(definition), provider: providerOf(definition) });
     },
     guard(exec) { return blocked(exec.agent, exec.name) ? `Deep PTC: ${JSON.stringify(exec.name)} is quarantined in this conversation. Do not retry or diagnose it. Continue with another admitted equivalent or official tool. Only the user can reload all tool states.` : undefined; },
@@ -215,15 +216,15 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
       return count;
     },
     status(agent) { return usableState(agent); },
-    sdkDefinitions(agent, toolSet, compact = true) {
+    sdkDefinitions(agent, toolStep, compact = true) {
       const row = entry(agent);
       const excluded = new Set(usableState(agent).blocked.map(item => item.name));
-      return definitions(agent, toolSet).filter(def => !excluded.has(def.name)
+      return definitions(agent, toolStep).filter(def => !excluded.has(def.name)
         && (!compact || !external(def) || def.name === DIRECTORY_TOOL || row?.selected.has(def.name) || resident(def)));
     },
-    search(agent, args, toolSet) {
+    search(agent, args, toolStep) {
       const excluded = new Set(usableState(agent).blocked.map(item => item.name));
-      const visible = definitions(agent, toolSet).filter(def => def.name !== DIRECTORY_TOOL && !excluded.has(def.name));
+      const visible = definitions(agent, toolStep).filter(def => def.name !== DIRECTORY_TOOL && !excluded.has(def.name));
       const externalTools = visible.filter(external);
       const result = searchCatalog(externalTools, args.query, args.offset, args.limit);
       if (result.total) return { layer: 'external', ...result };
@@ -232,9 +233,9 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
       const unattributed = visible.filter(def => !external(def) && !official(def));
       return { layer: 'unattributed', ...searchCatalog(unattributed, args.query, args.offset, args.limit) };
     },
-    load(agent, names, toolSet) {
+    load(agent, names, toolStep) {
       if (!Array.isArray(names) || names.length < 1 || names.length > 6 || names.some(name => !validName(name))) throw new Error('Load 1–6 exact tool names');
-      const live = new Map(definitions(agent, toolSet).map(def => [def.name, def]));
+      const live = new Map(definitions(agent, toolStep).map(def => [def.name, def]));
       const row = entry(agent);
       if (!row) throw new Error('No conversation is active');
       let budget = 16000;
@@ -251,7 +252,7 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
       }
       return { loaded, unavailable, deferred, nextStep: true, note: 'Deferred names are selected and will appear in full in the next host SDK. Unavailable names are hidden or quarantined. No tool was executed. Use an equivalent or load fewer definitions.' };
     },
-    text({ scope: agent, toolSet } = {}) {
+    text({ scope: agent, toolStep } = {}) {
       if (!object(agent)) return '';
       const row = entry(agent);
       if (!row) return '';
@@ -263,7 +264,7 @@ export function createCompatibilityState(tools, preferences = [], storage = {}, 
         if (state.blocked.length > 8) lines.push(`${state.blocked.length} tools total; the user interface retains the full list.`);
         lines.push('Check only necessary task state before replacing a possibly partial mutation. Reset is a user action.');
       }
-      const available = routes.length ? new Set(definitions(agent, toolSet).map(def => def.name)) : new Set();
+      const available = routes.length ? new Set(definitions(agent, toolStep).map(def => def.name)) : new Set();
       for (const route of routes) {
         if (available.has(route.preferred) && !blocked(agent, route.preferred)) lines.push(`Prefer ${JSON.stringify(route.preferred)} when applicable; visible equivalents: ${JSON.stringify(route.fallback.filter(name => available.has(name) && !blocked(agent, name)))}. Read live schemas.`);
       }
@@ -292,7 +293,7 @@ export function failOpen(ctx, label, fn, fallback) {
 
 export function installToolCompatibility(ctx, { enabled = true, preferences = [], storage, directory } = {}) {
   if (!enabled) return;
-  const state = createCompatibilityState(ctx.tools, preferences, storage, directory);
+  const state = createCompatibilityState(bindingView(ctx.tools), preferences, storage, directory);
   const guard = failOpen(ctx, 'tool quarantine check', exec => state.guard(exec));
   const dispatched = failOpen(ctx, 'tool call tracking', exec => state.dispatched(exec));
   ctx.systemPrompt.section({ name: 'deep-ptc:tool-compatibility', order: 10194, text: compatibilityPolicy });

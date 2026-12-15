@@ -650,6 +650,49 @@ await t('统一 HomeItemRegistry：官方右栏 guide 为第四来源，Timeline
 	assert.equal(offTabs, null, '注销必须释放官方 tab 注册表订阅');
 	service.dispose();
 });
+await t('统一 HomeItemRegistry：官方 tab registry 让无手工目录行的插件自动出现', () => {
+	const tabClient = loadClient();
+	const { service, ctx } = serviceOf(tabClient);
+	let entries = [
+		{ id: '@nanmicoder/dsh-agent-teams/activity', kind: 'agent-teams',
+			title: () => '团队协作',
+			guide: [{ id: 'activity', order: 80, title: () => '团队协作', description: () => '队长统筹分工' }] },
+		{ id: '@acme/future/page', kind: 'future-tool', title: () => '未来插件' },
+		{ id: '@deepseek-ai/dsh-client-ui-sidebar-right/guide', kind: 'guide', title: () => '指南' },
+	];
+	const opened = [];
+	let listener = null;
+	ctx.sidebarRightTabs = {
+		entries: () => entries,
+		guide: () => [],
+		get: kind => entries.find(entry => entry.kind === kind) || undefined,
+		subscribe: cb => { listener = cb; return () => { listener = null; }; },
+	};
+	ctx.sidebarRight = { openTab: kind => opened.push(kind) };
+	const registry = tabClient.createHomeItemRegistry(service, { getTabs: () => [] });
+	const start = tabClient.selectHomeItems(registry.snapshot(), 'start').map(item => item.key);
+	assert.ok(start.includes('rightbar:agent-teams:@nanmicoder/dsh-agent-teams/activity'),
+		'agent-teams 只注册官方 tab 也必须自动进入开始页目录');
+	assert.ok(start.includes('rightbar:future-tool:@acme/future/page'),
+		'同类未来插件无需改任何硬编码目录行');
+	assert.equal(start.some(key => key.includes(':guide:')), false, 'guide 宿主页不得投影');
+	const agentTeams = registry.get('rightbar:agent-teams:@nanmicoder/dsh-agent-teams/activity');
+	assert.equal(agentTeams.title, '团队协作', '标题来自注册方 thunk');
+	assert.equal(agentTeams.description, '队长统筹分工', '描述来自注册方 guide thunk');
+	assert.equal(agentTeams.origin.registry, 'sidebarRightTabs.entries', '来源必须可追溯');
+	assert.equal(agentTeams.guideKind, 'agent-teams');
+	assert.deepStrictEqual(tabClient.openSidebarGuideItem(service, agentTeams), true);
+	assert.deepStrictEqual(opened, ['agent-teams'], '点击必须走官方 sidebarRight.openTab(kind)');
+	const off = registry.subscribe(() => { });
+	assert.equal(typeof listener, 'function', '必须订阅官方 tab 注册表');
+	entries = entries.filter(entry => entry.kind !== 'agent-teams');
+	listener();
+	assert.equal(registry.get('rightbar:agent-teams:@nanmicoder/dsh-agent-teams/activity'), null,
+		'插件卸载后入口自动消失');
+	off();
+	assert.equal(listener, null, '注销必须释放订阅');
+	service.dispose();
+});
 await t('统一 HomeItemRegistry：父 ctx 已卸载时四个来源读取都不得抛', () => {
 	const staleClient = loadClient();
 	const { service } = serviceOf(staleClient);
