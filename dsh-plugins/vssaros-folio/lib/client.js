@@ -410,10 +410,11 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
 		React.useEffect(() => {
 			post('mode', { mode: ui.mode === 'play' ? 'play' : 'edit' });
+		}, [ui.mode, post]);
+		React.useEffect(() => {
 			const timer = window.setTimeout(() => sendViewport(ui.canvasFullscreen), ui.canvasFullscreen ? 600 : 0);
 			return () => window.clearTimeout(timer);
-
-		}, [ui.canvasFullscreen, ui.mode, state.size.width, state.size.height, post]);
+		}, [ui.canvasFullscreen, state.size.width, state.size.height, sendViewport]);
 		React.useEffect(() => {
 			const frame = frameRef.current;
 			if (!frame || typeof ResizeObserver === 'undefined') { return; }
