@@ -159,6 +159,20 @@ export const DSH_BETTER_SIDEBAR_PLUGIN_NAME = 'dsh-better-sidebar';
 export const DSH_DEEP_PTC_MODE_PLUGIN_NAME = 'dsh-deep-ptc-mode';
 
 /**
+ * **随包 vendored 的第三方 `@nanmicoder/dsh-agent-teams`** 包名（源码位于
+ * `dsh-plugins/agent-teams-vendored/`；上游 `NanmiCoder/dsh-agent-teams` v0.1.34，MIT，
+ * provenance 见该目录的 `VENDOR.md`）。
+ *
+ * 2026-12-14 起 VsSaros **随包安装并默认开启**：多智能体团队协作（队长、成员、带依赖的任务、
+ * 消息传递）、Web GUI 树形监控与质量闸门。
+ *
+ * ⚠ 包名保留上游名（避免与 npm 同名包形成两个 provider）；目录名 `agent-teams-vendored`
+ *   只是本仓存放位置。它**没有** `vssaros.module` ⇒ 与 deep-ptc-mode 同属伴生插件，
+ *   必须显式登记目录；默认装配由 `DSH_BUILTIN_MODULES` 的 bundle 真源保证。
+ */
+export const DSH_AGENT_TEAMS_PLUGIN_NAME = '@nanmicoder/dsh-agent-teams';
+
+/**
  * **已退役**的 ego lite 薄接入包名（原 `dsh-plugins/vssaros-ego/`，4 个 `ego_*` 工具 + 随包技能）。
  *
  * 它被上面的上游插件取代：两者的 `ego_status` **重名**，dsh 里同名工具会让整条 entry 失效 ⇒ 不能并存。

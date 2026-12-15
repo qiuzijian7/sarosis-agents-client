@@ -1,0 +1,294 @@
+/**
+ * Team activity snapshot assembly for the activity panel.
+ *
+ * Server-side assembly mirrors the Claude Code desktop teamWatcher: read the
+ * durable team files (the truth source) and enrich with live subagent
+ * activity, so the panel always reflects the on-disk state even when a model
+ * skipped a tool "ritual" (e.g. not calling update_task on completion).
+ * @module dsh-agent-teams/snapshot
+ */
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isOfficialAgentTeamEnabled } from "./harness-compat.js";
+import { currentCaptainModelRoute, effectiveMemberRoute, inspectColdCaptainModelRoute, memberActivity } from "./members.js";
+import { canDeclareDelivery, describeQualityLoop, verdictAuditNotes } from "./quality-gates.js";
+import { computeResumeEligibleMembers } from "./runtime-control.js";
+import { readSessionTelemetry } from "./telemetry.js";
+import { workspaceAuditor } from "./workspace-audit-service.js";
+import { CAPTAIN_KEY, effectiveRuntimeControl, listArchivedTeamIds, readArchivedTeam, readMailbox, readTeamOrQuarantineZeroFilled, taskDepthsById, taskVisualState, } from "./state.js";
+/** The current task of a member: its first unfinished owned task. */
+function currentTaskOf(memberName, tasks) {
+    for (const task of tasks) {
+        if (task.status === 'in_progress' && task.assignee === memberName)
+            return task.id;
+    }
+    return '';
+}
+/** Compact `provider/model` route for the activity panel, or just the model. */
+export function memberModelRoute(member) {
+    if (member === undefined)
+        return '';
+    const provider = member.activeProvider?.trim() || member.provider?.trim() || '';
+    const model = member.activeModel?.trim() || member.model?.trim() || '';
+    if (provider !== '' && model !== '')
+        return `${provider}/${model}`;
+    return model;
+}
+/**
+ * Assemble one team snapshot from its durable files plus live activity.
+ * @param ctx - the plugin context (injects `subagents`, used for activity).
+ * @param stateRoot - resolved absolute state root of the owning workspace.
+ * @param workspace - display name of the owning workspace.
+ * @param state - the durable team record.
+ * @returns the panel snapshot.
+ */
+export async function assembleTeamSnapshot(ctx, stateRoot, workspace, state, options = {}) {
+    const tasks = state.tasks;
+    const includePlanText = options.summary !== true || state.phase === 'staged' || options.historic === true;
+    const depths = taskDepthsById(tasks);
+    const roster = options.includeRemoved === true
+        ? state.members
+        : state.members.filter((member) => member.status !== 'removed');
+    const activity = options.historic === true
+        ? new Map()
+        : memberActivity(ctx, roster.map((member) => member.id));
+    const unreadByMember = new Map();
+    const feedById = new Map();
+    const addFeed = (items) => {
+        for (const item of items) {
+            if (item.discardedAt !== undefined)
+                continue;
+            if (feedById.has(item.id))
+                continue;
+            feedById.set(item.id, {
+                id: item.id,
+                from: item.from,
+                to: item.to,
+                content: item.content,
+                ts: item.ts,
+                ...item.taskId === undefined ? {} : { taskId: item.taskId },
+                ...item.sourceTaskId === undefined ? {} : { sourceTaskId: item.sourceTaskId },
+                ...item.readAt === undefined ? {} : { read: true },
+            });
+        }
+    };
+    for (const member of roster) {
+        try {
+            const all = await readMailbox(stateRoot, state.id, member.name);
+            addFeed(all);
+            unreadByMember.set(member.name, all.filter(item => item.readAt === undefined && item.discardedAt === undefined).length);
+        }
+        catch (error) {
+            ctx.logger.warn(`agent-teams: mailbox read failed for ${member.name}: ${String(error)}`);
+            unreadByMember.set(member.name, 0);
+        }
+    }
+    const allowColdTelemetry = options.summary !== true || options.historic === true;
+    const memberTelemetryById = new Map();
+    await Promise.all(roster.map(async (member) => {
+        if (member.id === '')
+            return;
+        const telemetry = await readSessionTelemetry(ctx, member.id, { allowCold: allowColdTelemetry });
+        if (telemetry !== undefined)
+            memberTelemetryById.set(member.id, telemetry);
+    }));
+    const captainAgent = options.historic === true ? undefined : ctx.agents.get(state.captainSessionId);
+    const captainModel = currentCaptainModelRoute(captainAgent)
+        ?? (options.historic === true ? undefined : await inspectColdCaptainModelRoute(ctx, state.captainSessionId));
+    const captainTelemetry = await readSessionTelemetry(ctx, state.captainSessionId, { allowCold: allowColdTelemetry });
+    const officialAgentTeamConflict = options.historic === true ? false : isOfficialAgentTeamEnabled(ctx, captainAgent);
+    const members = roster.map((member) => {
+        const owned = tasks.filter((task) => task.assignee === member.name);
+        const done = owned.filter((task) => task.status === 'completed').length;
+        const route = effectiveMemberRoute(member);
+        const initialProvider = member.provider?.trim() ?? '';
+        const initialModel = member.model?.trim() ?? '';
+        const routeDiffers = (initialProvider !== '' && initialProvider !== route.provider)
+            || (initialModel !== '' && initialModel !== route.model);
+        const telemetry = member.id !== '' ? memberTelemetryById.get(member.id) : undefined;
+        return {
+            id: member.id,
+            name: member.name,
+            role: member.role ?? '',
+            provider: route.provider,
+            model: route.model,
+            reasoningEffort: route.reasoningEffort ?? '',
+            ...routeDiffers && initialProvider !== '' ? { initialProvider } : {},
+            ...routeDiffers && initialModel !== '' ? { initialModel } : {},
+            ...member.routeSource === undefined ? {} : { routeSource: member.routeSource },
+            ...member.fallbackActive === true ? { fallbackActive: true } : {},
+            ...includePlanText ? { executionPrompt: member.executionPrompt ?? '' } : {},
+            status: member.status,
+            activity: options.historic === true
+                ? 'idle'
+                : member.id !== ''
+                    ? (activity.get(member.id) === 'running'
+                        ? 'working'
+                        : activity.get(member.id) === 'idle' || activity.get(member.id) === 'ready'
+                            ? 'idle'
+                            : 'unknown')
+                    : 'idle',
+            progress: owned.length === 0 ? 0 : Math.round((done / owned.length) * 100),
+            done,
+            total: owned.length,
+            currentTask: currentTaskOf(member.name, tasks),
+            unread: unreadByMember.get(member.name) ?? 0,
+            ...member.lastError === undefined ? {} : { lastError: member.lastError },
+            ...member.spawnError === undefined ? {} : { spawnError: member.spawnError },
+            ...telemetry === undefined ? {} : { telemetry },
+        };
+    });
+    let captainAll = [];
+    try {
+        captainAll = await readMailbox(stateRoot, state.id, CAPTAIN_KEY);
+        addFeed(captainAll);
+    }
+    catch (error) {
+        ctx.logger.warn(`agent-teams: mailbox read failed for captain: ${String(error)}`);
+    }
+    const captainInbox = captainAll.filter(item => item.readAt === undefined && item.discardedAt === undefined);
+    const feedLimit = options.summary === true ? 60 : 120;
+    const messages = [...feedById.values()]
+        .sort((left, right) => left.ts - right.ts || left.id.localeCompare(right.id))
+        .slice(-feedLimit);
+    const control = state.phase === 'staged' || options.historic === true
+        ? undefined
+        : (() => {
+            const effective = effectiveRuntimeControl(state);
+            const resumeEligibleCount = computeResumeEligibleMembers(state).length;
+            return {
+                status: effective.status,
+                revision: effective.revision,
+                epoch: effective.epoch,
+                ...effective.pausedAt === undefined ? {} : { pausedAt: effective.pausedAt },
+                ...effective.ownerRestarted === true ? { ownerRestarted: true } : {},
+                ...effective.error === undefined ? {} : { error: effective.error },
+                ...effective.memberErrors === undefined ? {} : { memberErrors: effective.memberErrors },
+                resumeEligibleCount,
+            };
+        })();
+    // The panel must reach the same delivery conclusion as the status tool, so
+    // it reads the same current bytes instead of trusting task records alone.
+    const audit = options.workspacePath === undefined ? undefined : await workspaceAuditor(ctx).audit(options.workspacePath, state, stateRoot);
+    const deliveryCheck = audit === undefined ? canDeclareDelivery(state) : canDeclareDelivery(state, audit);
+    const loop = audit === undefined ? describeQualityLoop(state) : describeQualityLoop(state, audit);
+    const staleById = new Map();
+    if (audit !== undefined) {
+        for (const note of verdictAuditNotes(state, audit)) {
+            staleById.set(note.taskId, [...staleById.get(note.taskId) ?? [], note.message]);
+        }
+    }
+    return {
+        workspace,
+        teamId: state.id,
+        name: state.name,
+        ...state.description !== undefined ? { description: state.description } : {},
+        captainSessionId: state.captainSessionId,
+        ...captainModel === undefined ? {} : { captainModel },
+        ...captainTelemetry === undefined ? {} : { captainTelemetry },
+        phase: state.phase ?? 'running',
+        ...state.phase === 'staged'
+            ? { planReviewState: state.planReviewState ?? 'awaiting_review' }
+            : {},
+        ...state.halted === true ? { halted: true } : {},
+        ...control === undefined ? {} : { runtimeControl: control },
+        ...officialAgentTeamConflict ? { officialAgentTeamConflict: true } : {},
+        ...audit === undefined ? {} : {
+            loopState: loop.state,
+            deliverable: loop.deliverable,
+            delivery: { ok: deliveryCheck.ok, blockers: [...deliveryCheck.blockers], warnings: [...deliveryCheck.warnings] },
+        },
+        members,
+        tasks: tasks.map((task) => ({
+            id: task.id,
+            subject: task.subject,
+            ...includePlanText ? { description: task.description ?? '' } : {},
+            status: task.status,
+            state: taskVisualState(task.status, task.dependencies, tasks),
+            assignee: task.assignee ?? '',
+            model: memberModelRoute(roster.find((member) => member.name === task.assignee)),
+            dependencies: task.dependencies,
+            depth: depths.get(task.id) ?? 0,
+            ...task.kind === undefined ? {} : { kind: task.kind },
+            ...task.round === undefined ? {} : { round: task.round },
+            ...task.verdict === undefined ? {} : { verdict: task.verdict },
+            ...staleById.get(task.id) === undefined ? {} : { verdictStale: staleById.get(task.id).join('; ') },
+            updatedAt: task.updatedAt,
+        })),
+        messageCount: captainInbox.length
+            + members.reduce((count, member) => count + member.unread, 0),
+        captainInbox: captainInbox.slice(-5).map((message) => ({
+            from: message.from,
+            content: message.content,
+        })),
+        ...messages.length === 0 ? {} : { messages },
+    };
+}
+/**
+ * Collect live teams under the given workspace state roots.
+ * @param ctx - the plugin context.
+ * @param roots - `{ workspace, stateRoot }` pairs (resolved absolute roots).
+ * @param captainSessionId - when present, assemble only the requested captain's teams.
+ * @param summary - omit editor-only text from running teams.
+ * @returns the snapshots in stable order (workspace, then team id).
+ */
+export async function collectTeamsActivity(ctx, roots, captainSessionId, summary = false) {
+    const snapshots = [];
+    for (const root of roots) {
+        let entries;
+        try {
+            entries = await readdir(root.stateRoot, { withFileTypes: true });
+        }
+        catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+                continue;
+            }
+            throw error;
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory())
+                continue;
+            try {
+                const state = await readTeamOrQuarantineZeroFilled(root.stateRoot, entry.name, (backup) => {
+                    ctx.logger.warn(`agent-teams: quarantined zero-filled team state "${entry.name}" in workspace "${root.workspace}" to ${backup}`);
+                });
+                if (state === undefined || (captainSessionId !== undefined && state.captainSessionId !== captainSessionId))
+                    continue;
+                snapshots.push(await assembleTeamSnapshot(ctx, root.stateRoot, root.workspace, state, {
+                    summary,
+                    ...root.workspacePath === undefined ? {} : { workspacePath: root.workspacePath },
+                }));
+            }
+            catch {
+                ctx.logger.warn(`agent-teams: skipped unreadable team state "${entry.name}" in workspace "${root.workspace}"`);
+            }
+        }
+    }
+    return snapshots;
+}
+/**
+ * Collect archived teams under the given workspace state roots (the
+ * `archive/` subdirectory of each state root). Used by the historic panel
+ * path to restore full team detail after deletion.
+ * @param ctx - the plugin context.
+ * @param roots - `{ workspace, stateRoot }` pairs.
+ * @param captainSessionId - when present, assemble only the requested captain's teams.
+ * @returns the archived snapshots in stable order.
+ */
+export async function collectArchivedTeamsActivity(ctx, roots, captainSessionId) {
+    const snapshots = [];
+    for (const root of roots) {
+        for (const teamId of await listArchivedTeamIds(root.stateRoot)) {
+            try {
+                const state = await readArchivedTeam(root.stateRoot, teamId);
+                if (state === undefined || (captainSessionId !== undefined && state.captainSessionId !== captainSessionId))
+                    continue;
+                snapshots.push(await assembleTeamSnapshot(ctx, join(root.stateRoot, 'archive'), root.workspace, state, { includeRemoved: true, historic: true }));
+            }
+            catch {
+                ctx.logger.warn(`agent-teams: skipped unreadable archived team "${teamId}" in workspace "${root.workspace}"`);
+            }
+        }
+    }
+    return snapshots;
+}

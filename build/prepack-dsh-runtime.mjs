@@ -42,6 +42,7 @@ import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approv
 import { patchDshSkillMenu } from './saros/patch-dsh-skill-menu.mjs';
 import { patchDshChatFileLinks } from './saros/patch-dsh-chat-file-links.mjs';
 import { patchDshModelEffort } from './saros/patch-dsh-model-effort.mjs';
+import { patchDshSessionQueryStability } from './saros/patch-dsh-session-query-stability.mjs';
 import { patchDshPluginTabs } from './saros/patch-dsh-plugin-tabs.mjs';
 import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './saros/official-experimental-bundles.mjs';
 import { pruneOtherRuntimeVersions } from './saros/single-bundled-runtime.mjs';
@@ -89,6 +90,14 @@ const OFFICIAL_BUNDLES = [
 	'dsh-experimental-voice-input-bundle',
 	'dsh-experimental-forge-bundle',
 	'dsh-timeline',
+	// 2026-12-14：截图里「实验性插件」开启的开发者工具、自动授权审查、持久终端、
+	// 随对话更新的标题、Office 只读预览 —— 与 official-experimental-bundles.mjs 同源，
+	// 装进种子并写进种子的 dsh.profile.bundles，安装版首次启动即默认开启。
+	'dsh-experimental-inspector-profile',
+	'dsh-experimental-auto-review',
+	'dsh-experimental-terminal-bundle',
+	'dsh-experimental-session-titles-bundle',
+	'dsh-office-frame-forwarding-bundle',
 	// ⚠ `dsh-experimental-schedule-bundle` 不属首启必装：2026-10-31 起已明确**不再安装**
 	// （与自建 `vssaros-scheduler` 抢同一个 `schedule` 服务键），不能放进这张对账清单。
 	'dsh-experimental-forge',
@@ -278,6 +287,8 @@ async function safeBuildProfileSeed(runtimeDir, dshBin, dshVersion) {
 		removeTree(join(runtimeDir, 'profile-seed'));
 		console.log('[prepack-dsh]   已清掉半成品种子（宁可没有，也不给一个装不起来的 profile）');
 	}
+	// 种子来自上游包安装/复制，可能覆盖运行时里已打的补丁；seed 成功后必须重新应用，否则新装/升级用户的首启 profile 仍缺设置入口。
+	patchDshPluginTabs(runtimeDir);
 }
 
 /**
@@ -357,6 +368,7 @@ if (existsSync(bin) && !force) {
 		patchDshSkillMenu(target);
 		patchDshChatFileLinks(target);
 		patchDshModelEffort(target);
+		patchDshSessionQueryStability(target);
 		patchDshPluginTabs(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
@@ -401,6 +413,7 @@ patchDshFullAccessApproval(target);
 patchDshSkillMenu(target);
 patchDshChatFileLinks(target);
 patchDshModelEffort(target);
+patchDshSessionQueryStability(target);
 patchDshPluginTabs(target);
 prune(target);
 repairRuntimeClientPackages(target);
@@ -456,7 +469,7 @@ function discoverRepoPluginDirs(baseDir) {
 		const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
 		const name = typeof pkg?.name === 'string' ? pkg.name : '';
 		if (name === '@vssaros/dsh-computer') { continue; } // Retired even if a local checkout still has the source.
-		if (isRepoSeedPlugin(name)) {
+		if (name === '@nanmicoder/dsh-agent-teams' || isRepoSeedPlugin(name)) {
 			out.push(dir);
 		} else {
 			skipped.push(`${entry.name}（包名 ${name || '空'}）`);

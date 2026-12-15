@@ -132,6 +132,19 @@ function checkRuntimeClientPackages(runtimeDir, label) {
 			problem(`${label} 缺少 ${name}/package.json ⇒ ui-plugin-manager 行会 failed to import，设置页没有「插件管理」页签；跑 node build/prepack-dsh-runtime.mjs 从同版本种子随包补齐`);
 		} else if (!fs.existsSync(entry)) {
 			problem(`${label} 的 ${name} 缺入口 ${main} ⇒ 设置页没有「插件管理」页签；跑 node build/prepack-dsh-runtime.mjs 从同版本种子随包补齐`);
+		} else if (name === '@deepseek-ai/dsh-client-ui-plugin-manager') {
+			const clientPath = path.join(dir, 'lib', 'client.js');
+			const client = fs.existsSync(clientPath) ? fs.readFileSync(clientPath, 'utf8') : '';
+			if (!client.includes('name:`settings.section`,id:PANEL_ID,order:15') || !client.includes('VssarosPluginsSettingsLink')) {
+				problem(`${label} 的 ${name}/lib/client.js 未含设置页「插件管理」入口（0.3.0-rc.1 上游移除了 settings.section 注册，VsSaros 侧栏又隐藏了「插件」行）⇒ 跑 node build/prepack-dsh-runtime.mjs 重新应用补丁`);
+			}
+		}
+	}
+	const seedClient = path.join(nodeModules, '..', 'profile-seed', 'profiles', 'vssaros', 'node_modules', '@deepseek-ai', 'dsh-client-ui-plugin-manager', 'lib', 'client.js');
+	if (fs.existsSync(seedClient)) {
+		const seedText = fs.readFileSync(seedClient, 'utf8');
+		if (!seedText.includes('name:`settings.section`,id:PANEL_ID,order:15') || !seedText.includes('VssarosPluginsSettingsLink')) {
+			problem(`${label} 的 profile-seed 副本缺少设置页「插件管理」入口 ⇒ 重跑 node build/prepack-dsh-runtime.mjs`);
 		}
 	}
 	note(`${label} 官方客户端 UI 包完整性检查完成（${REQUIRED_RUNTIME_CLIENT_PACKAGES.length} 项）`);

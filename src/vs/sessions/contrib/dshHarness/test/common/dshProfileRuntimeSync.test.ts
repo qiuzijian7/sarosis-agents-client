@@ -25,7 +25,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { DSH_BROWSER_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_IMAGES_GEN_PLUGIN_NAME } from '../../common/dshHarness.js';
-import { DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
+import { DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, parseProfileBundles, setBundleEnabled } from '../../common/dshPluginActivation.js';
 import { DshHostSupervisor } from '../../electron-main/dshHostSupervisor.js';
 import { DshRuntimeManager } from '../../electron-main/dshRuntimeManager.js';
 
@@ -439,6 +439,54 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		}
 	});
 
+	test('受管 profile 启动时一次性默认开启截图里的实验性插件；外部 profile 不动，用户关闭后保留', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-start-experimental-'));
+		const home = path.join(root, 'owned');
+		const binDir = path.join(root, 'runtime', 'node_modules', '@deepseek-ai', 'dsh', 'lib');
+		fs.mkdirSync(binDir, { recursive: true });
+		const dshBin = path.join(binDir, 'bin.js');
+		fs.writeFileSync(dshBin, '');
+		// 运行时随包的官方实验 bundle（resolveSiblingPackage 从 dsh.bin 推导兄弟目录）
+		for (const name of DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES) {
+			const dir = path.join(root, 'runtime', 'node_modules', '@deepseek-ai', name.replace('@deepseek-ai/', ''));
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version: '0.3.0-rc.1' }));
+		}
+		const supervisor = new DshHostSupervisor({
+			runtime: new DshRuntimeManager(root, () => undefined), runDir: root,
+			foundationPluginDir: undefined, bridgePluginDir: undefined, chatSurfacePluginDir: undefined,
+			modulePluginDirs: [], defaultDshHome: home, instanceId: 'experimental-default-test', log: () => undefined,
+		});
+		try {
+			for (const scenario of ['managed', 'external'] as const) {
+				const targetHome = scenario === 'external' ? path.join(root, 'external') : home;
+				const dir = path.join(targetHome, 'profiles', DSH_DEFAULT_PROFILE);
+				const manifest = path.join(dir, 'package.json');
+				const readProfile = () => JSON.parse(fs.readFileSync(manifest, 'utf8'));
+				const dsh = { bin: dshBin, version: '0.3.0-rc.1', source: 'bundled' } as const;
+				const startup = () => supervisor['_ensureProfileBundles'](DSH_DEFAULT_PROFILE, dsh, { DSH_HOME: targetHome }, [], dir);
+				fs.mkdirSync(dir, { recursive: true });
+				const base = [DSH_OFFICIAL_SESSION_SEARCH_BUNDLE];
+				fs.writeFileSync(manifest, JSON.stringify({ dsh: { profile: { bundles: base } } }));
+				await startup();
+				const after = readProfile();
+				const managed = scenario === 'managed';
+				assert.deepStrictEqual(parseProfileBundles(after), managed ? [...base, ...DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES] : base);
+				assert.strictEqual(after.vssaros?.officialExperimentalDefaultApplied, managed ? true : undefined);
+				if (managed) {
+					// 用户手动关闭任意一项后，重启/再次启动不得重新打开
+					const off = setBundleEnabled(after, '@deepseek-ai/dsh-experimental-inspector-profile', false).packageJson;
+					fs.writeFileSync(manifest, JSON.stringify(off));
+					await startup();
+					assert.deepStrictEqual(parseProfileBundles(readProfile()), [...base, ...DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.filter(name => name !== '@deepseek-ai/dsh-experimental-inspector-profile')]);
+					assert.strictEqual(readProfile().vssaros.officialExperimentalDefaultApplied, true);
+				}
+			}
+		} finally {
+			await disposeStartupFixture(supervisor, root);
+		}
+	});
+
 	test('启动夹具在日志落盘后才删除临时目录', async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-start-log-'));
 		const supervisor = new DshHostSupervisor({
@@ -728,5 +776,55 @@ suite('dshHarness / 单版本 bundled + 插件层版本同步', () => {
 		assert.match(body, /bundledArchiveConverged/, 'keep 分支必须做状态收敛判定');
 		assert.match(body, /_syncProfilePluginLayerFromSeed/, '不收敛必须走整层同步');
 		assert.match(read(SUPERVISOR), /private async _syncProfilePluginLayerFromSeed\(/, '整层同步必须是可复用方法');
+	});
+
+	test('★ 升级同步插件层不得覆盖用户 cordis.patch.yml（自定义模型/供应商落在此文件）', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-layer-user-patch-'));
+		try {
+			const seed = path.join(root, 'seed'), profile = path.join(root, 'profile');
+			fs.mkdirSync(path.join(seed, 'node_modules'), { recursive: true });
+			fs.mkdirSync(profile, { recursive: true });
+			fs.writeFileSync(path.join(seed, 'package.json'), '{"deps":"NEW"}');
+			fs.writeFileSync(path.join(seed, 'cordis.patch.yml'), '# template\n[]\n');
+			const userPatch = [
+				'- id: llm-pi-ai',
+				'  name: "@deepseek-ai/dsh-llm-pi-ai"',
+				'  config:',
+				'    providers:',
+				'      vssaros-switch:',
+				'        api: openai-completions',
+				'        baseURL: https://example.invalid/v1',
+				'        models:',
+				'          - id: claude-opus-5.5',
+				'',
+			].join('\n');
+			fs.writeFileSync(path.join(profile, 'package.json'), '{"deps":"OLD"}');
+			fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), userPatch);
+
+			const r = await syncProfilePluginLayer(seed, profile);
+			assert.strictEqual(fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'), userPatch, '用户自建的自定义模型供应商配置必须原样保留');
+			assert.ok(r.restoredUserData.includes('cordis.patch.yml'), 'restoredUserData 应报告被保留的用户补丁文件');
+			assert.strictEqual(fs.readFileSync(path.join(profile, 'package.json'), 'utf8'), '{"deps":"NEW"}', '其余插件层仍照常随版本更新');
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('升级同步插件层时，仅含空模板的 cordis.patch.yml 可按种子刷新', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-layer-empty-patch-'));
+		try {
+			const seed = path.join(root, 'seed'), profile = path.join(root, 'profile');
+			fs.mkdirSync(seed); fs.mkdirSync(profile);
+			fs.writeFileSync(path.join(seed, 'package.json'), '{}');
+			fs.writeFileSync(path.join(seed, 'cordis.patch.yml'), '# newer template\n[]\n');
+			fs.writeFileSync(path.join(profile, 'package.json'), '{}');
+			fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), '# old template\n[]\n');
+
+			const r = await syncProfilePluginLayer(seed, profile);
+			assert.strictEqual(fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'), '# newer template\n[]\n');
+			assert.ok(!r.restoredUserData.includes('cordis.patch.yml'), '空模板不是用户数据');
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

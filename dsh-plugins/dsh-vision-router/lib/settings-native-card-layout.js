@@ -17,7 +17,7 @@ function replaceRequired(source, from, to, label) {
  * changes, tests fail instead of silently shipping a half-applied UI patch.
  */
 export function transformSettingsIaToNativeCards(source = SETTINGS_IA_CLIENT_PRELUDE) {
-  let next = String(source)
+  let next = String(source).split("stops.push(props.remote.$on('llm/models-updated',refresh));").join('')
 
   next = replaceRequired(
     next,
@@ -229,6 +229,10 @@ export function transformSettingsIaToNativeCards(source = SETTINGS_IA_CLIENT_PRE
       );`
 
   next = replaceRequired(next, oldRender, newRender, 'settings card list')
+
+  const eventAnchor = "            stops.push(props.remote.$on('credentials/updated',refresh));";
+  if (!next.includes(eventAnchor)) { throw new Error('catalog refresh anchor missing') }
+  next = next.replace(eventAnchor, eventAnchor + "\n            stops.push(props.remote.$on('llm/models-updated',refresh));");
 
   return next
 }

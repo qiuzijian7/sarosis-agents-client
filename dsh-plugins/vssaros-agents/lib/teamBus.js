@@ -78,14 +78,50 @@ function withGroups(bus) {
  *   v1 的方法全部保留、语义不变；delegate / subscribe 在 superagent v2 里已不再使用（契约保留）。
  */
 export const TEAM_BUS_REVISION = 2;
-export const TEAM_BUS_FEATURES = Object.freeze(['delegate', 'externalBots', 'groups', 'presetOf', 'describeBot']);
+export const TEAM_BUS_FEATURES = Object.freeze(['delegate', 'externalBots', 'groups', 'presetOf', 'describeBot', 'botPresetOf', 'botPresets', 'resolveBot', 'preparePreset']);
 function withRevision2(bus) {
 	if (bus.revision >= TEAM_BUS_REVISION && typeof bus.presetOf === 'function' && typeof bus.describeBot === 'function') { return bus; }
-	const state = bus[GROUPS_STATE] ?? { groups: null };
-	bus[GROUPS_STATE] = state;
-	bus.revision = TEAM_BUS_REVISION;
-	bus.features = TEAM_BUS_FEATURES;
+	if (typeof bus.revision !== 'number' || bus.revision < TEAM_BUS_REVISION) {
+		// HMR 接回旧总线时保留既有闭包；只增加新能力。
+		bus.revision = TEAM_BUS_REVISION;
+		bus.features = TEAM_BUS_FEATURES;
+	}
+	if (typeof bus.presetOf !== 'function') { bus.presetOf = (botId) => presetIdFor(String(botId ?? '').trim()); }
 	bus.presetOf = (botId) => presetIdFor(String(botId ?? '').trim());
+	if (typeof bus.botPresetOf !== 'function') {
+		bus.botPresetOf = (ref) => {
+			const key = String(ref ?? '').trim();
+			if (!key) { return ''; }
+			if (bus.externalBotOf?.(key) || key.startsWith('dsh-team:')) { return ''; }
+			if (key.startsWith('vssaros-')) {
+				const known = bus.botPresets();
+				return known.length === 0 || known.includes(key) ? key : '';
+			}
+			if (!bus.presetOf) { return ''; }
+			const id = bus.presetOf(key);
+			return id === key ? '' : id;
+		};
+	}
+	bus.botPresets = () => (typeof bus[PRESETS] === 'function' ? [...new Set(bus[PRESETS]())] : []);
+	bus.resolveBot = async (ref) => {
+		const describe = bus[DESCRIBE];
+		if (typeof describe !== 'function') { throw new Error('VsSaros Bots 还没就绪（Host 正在启动，或没装 @vssaros/dsh-agents）'); }
+		const bot = await describe(String(ref ?? '').trim());
+		return bot && typeof bot.id === 'string' && !bot.external && !bot.id.startsWith('dsh-team:')
+			&& typeof bot.preset === 'string' && bot.preset ? { ...bot, preset: bus.botPresetOf(bot.id) } : undefined;
+	};
+	bus.preparePreset = async (id) => {
+		const prepare = bus[PREPARE];
+		if (typeof prepare !== 'function') { throw new Error('VsSaros Bots preset 准备器未就绪'); }
+		if (!bus.botPresets().includes(id)) { throw new Error(`VsSaros preset 未注册：${id}`); }
+		await prepare(id);
+		if (!bus.botPresets().includes(id)) { throw new Error(`VsSaros preset 准备后仍未注册：${id}`); }
+	};
+	bus.provideBotPresets = (fn, prepare) => {
+		bus[PRESETS] = typeof fn === 'function' ? fn : undefined;
+		bus[PREPARE] = typeof prepare === 'function' ? prepare : undefined;
+		return () => { if (bus[PRESETS] === fn) { delete bus[PRESETS]; } if (bus[PREPARE] === prepare) { delete bus[PREPARE]; } };
+	};
 	bus.describeBot = async (ref) => {
 		const describe = bus[DESCRIBE];
 		if (typeof describe !== 'function') { throw new Error('VsSaros Bots 还没就绪（Host 正在启动，或没装 @vssaros/dsh-agents）'); }
@@ -100,6 +136,8 @@ function withRevision2(bus) {
 	return bus;
 }
 const DESCRIBE = Symbol.for('vssaros.team.describe');
+const PRESETS = Symbol.for('vssaros.team.presets');
+const PREPARE = Symbol.for('vssaros.team.prepare');
 
 /** 取（或建）进程内团队总线。`root` 只给单测注入。 */
 export function teamBus(root = globalThis) {
@@ -116,6 +154,7 @@ export function teamBus(root = globalThis) {
 	};
 	const bus = {
 		version: 1,
+		revision: 0,
 		available: () => !!impl,
 		provide(next) {
 			if (!next || typeof next.delegate !== 'function') { return () => undefined; }
@@ -173,6 +212,7 @@ export function teamBus(root = globalThis) {
 
 /** 当前进程里登记的外部 bot（公开视图）。 */
 export function externalBots() { return teamBus().externalBots(); }
+/** 解析一个自带 bot 引用到其 dsh preset id（只读，跨插件可用）。 */
 /** 按 id 或名字找外部 bot（含 onMessage，供同进程的消息路由用）。 */
 export function externalBotOf(ref) { return teamBus().externalBotOf(ref); }
 /** 花名册 API 的行：外部 bot 没有 .agent.md，也不注册 preset。 */

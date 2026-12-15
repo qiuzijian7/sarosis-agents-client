@@ -43,8 +43,8 @@ import { auditBundledPluginVersions, isVersionNewer, renderBundledVersionAudit }
 import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgradableSpecOf } from '../common/dshPluginUpgrade.js';
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
-import { DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOLIO_PLUGIN_NAME, DSH_FOUNDATION_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
-import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateBrowserDefault, migrateImagesGenDefault, migrateOfficialComputerUse, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
+import { DSH_AGENT_TEAMS_PLUGIN_NAME, DSH_ARCHIFY_PLUGIN_NAME, DSH_BRIDGE_PLUGIN_NAME, DSH_EGO_BROWSER_PLUGIN_NAME, DSH_VISION_ROUTER_PLUGIN_NAME, DSH_BETTER_SIDEBAR_PLUGIN_NAME, DSH_DEEP_PTC_MODE_PLUGIN_NAME, DSH_BROWSER_PLUGIN_NAME, DSH_OFFICE_TEMPLATE_PLUGIN_NAME, DSH_CHAT_SURFACE_PLUGIN_NAME, DSH_DEFAULT_PROFILE, DSH_FOLIO_PLUGIN_NAME, DSH_FOUNDATION_PLUGIN_NAME, DSH_IMAGES_GEN_PLUGIN_DIR, DSH_IMAGES_GEN_PLUGIN_NAME, DSH_KB_REFS_PLUGIN_NAME, DSH_LOOP_PLUGIN_NAME, DSH_PLUGIN_RESOURCES_PLUGIN_NAME, DSH_UNREAL_PLUGIN_NAME, DSH_FORGE_BUNDLE_PLUGIN_NAME, DSH_FORGE_CLIENT_UI_PLUGIN_NAME, DSH_FORGE_GITHUB_PLUGIN_NAME, DSH_FORGE_PLUGIN_NAME, DSH_FORGE_SESSION_PLUGIN_NAME, DSH_VOICE_BUNDLE_PLUGIN_NAME, DSH_WORKTREE_RUNTIME_PLUGIN_NAME, DSH_WEB_APP_BUNDLE_NAME, DSH_WORKBENCHES_PLUGIN_NAME, DSH_WORKITEM_PLUGIN_NAME, IDshBundledInstallResult, IDshHostStartOptions, IDshHostStatus, IDshPluginInfo, sameStartOptions } from '../common/dshHarness.js';
+import { DEFAULT_OFF_BUNDLED_PLUGINS, DSH_OFFICIAL_CUA_BUNDLE, DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES, DSH_OFFICIAL_SESSION_SEARCH_BUNDLE, DSH_RETIRED_COMPUTER_BUNDLE, mergeMissingBundles, migrateBrowserDefault, migrateImagesGenDefault, migrateOfficialComputerUse, migrateOfficialExperimentalDefaults, migrateOfficialWorktreeBundles, migrateRetiredEgoBundles, parseProfileBundles, serializeProfilePackageJson, syncOfficialSessionSearchRows } from '../common/dshPluginActivation.js';
 import { renderSessionIdentityPreload } from '../common/dshSessionIdentity.js';
 import { dshStartupId, DshStartupTrace } from '../common/dshStartupTrace.js';
 import { renderSessionSearchCompatPreload } from '../common/dshSessionSearchCompat.js';
@@ -413,6 +413,8 @@ export interface IDshHostSupervisorOptions {
 	 *   不同 ⇒ 真机核对要点见该目录 `VENDOR.md`。
 	 */
 	readonly deepPtcModePluginDir?: string;
+	/** 随包 vendored 的第三方 `@nanmicoder/dsh-agent-teams` 目录（`dsh-plugins/agent-teams-vendored/`）。 */
+	readonly agentTeamsPluginDir?: string;
 	/**
 	 * **无人值守循环**目录（`dsh-plugins/vssaros-loop/`，2026-10-30）。
 	 * 与 workitem 同一条伴生路径；必须在 workitem **之后**装（它 `ctx.inject(['vssarosWorkItems'])` 等内核）。
@@ -1605,6 +1607,9 @@ export class DshHostSupervisor extends Disposable {
 			// 同一条"存在才装、装不上不影响启动"的路（本地暂存目录 ⇒ 零网络）。它不是模块插件，
 			// 装不上只是模式菜单里少一项「深度 PTC 模式」；装上也不改变默认 preset（仍是 native）。
 			[DSH_DEEP_PTC_MODE_PLUGIN_NAME, this._opts.deepPtcModePluginDir, 'deep ptc mode plugin'],
+			// **随包内置的第三方 `@nanmicoder/dsh-agent-teams`**（2026-12-14 用户要求「复刻、随包安装、默认开启」）：
+			// 同一条「存在才装、装不上不影响启动」的伴生路径；默认装配由 DSH_BUILTIN_MODULES 补进 bundles。
+			[DSH_AGENT_TEAMS_PLUGIN_NAME, this._opts.agentTeamsPluginDir, 'agent teams plugin'],
 			[DSH_WORKITEM_PLUGIN_NAME, this._opts.workItemPluginDir, 'work item kernel'],
 				// 无人值守循环（2026-10-30）：同上一条伴生路径，排在工作项内核之后。
 				[DSH_LOOP_PLUGIN_NAME, this._opts.loopPluginDir, 'unattended loop module'],
@@ -3344,14 +3349,17 @@ export class DshHostSupervisor extends Disposable {
 					.map(([name]) => name)
 					.filter(name => existsSync(join(pluginProfileDir, 'node_modules', ...name.split('/'), 'package.json')));
 			}
-			// ★ 方案 A：官方 session-search bundle 是默认 `session_search` 的唯一来源，必须进组合。
-			//   种子可能来自旧构建、用户也可能手工移出过 ⇒ 这里按必装项补齐（插件已在上面的伴生清单里装好）。
-			if (!desired.includes(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE)) {
-				desired.push(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE);
-			}
-			// A stale seed must neither bring back the retired relay nor override the native CUA switch.
-			const managed = this._isManagedDefaultProfile(profile, env);
-			desired = desired.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE && name !== DSH_OFFICIAL_CUA_BUNDLE && name !== DSH_IMAGES_GEN_PLUGIN_NAME && (!managed || name !== DSH_BROWSER_PLUGIN_NAME));
+				// ★ 方案 A：官方 session-search bundle 是默认 `session_search` 的唯一来源，必须进组合。
+				//   种子可能来自旧构建、用户也可能手工移出过 ⇒ 这里按必装项补齐（插件已在上面的伴生清单里装好）。
+				if (!desired.includes(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE)) {
+					desired.push(DSH_OFFICIAL_SESSION_SEARCH_BUNDLE);
+				}
+				// A stale seed must neither bring back the retired relay nor override the native CUA switch.
+				const managed = this._isManagedDefaultProfile(profile, env);
+				// 2026-12-14：截图里开启的官方实验 bundle 由下面的 migrateOfficialExperimentalDefaults 默认启用一次；
+				// 不放进 desired ⇒ 旧种子不会用 mergeMissingBundles 把用户手动关闭的再次打开。
+				desired = desired.filter(name => name !== DSH_RETIRED_COMPUTER_BUNDLE && name !== DSH_OFFICIAL_CUA_BUNDLE && name !== DSH_IMAGES_GEN_PLUGIN_NAME
+					&& (!managed || (name !== DSH_BROWSER_PLUGIN_NAME && !DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.includes(name))));
 			// ★ 2026-11-28：对标官方 OPTIONAL_BUNDLES，将非首屏随包插件默认关闭（可用 VSSAROS_ENABLE_OPTIONAL_PLUGINS 恢复）
 			{
 				const enabled = new Set((process.env['VSSAROS_ENABLE_OPTIONAL_PLUGINS'] ?? '')
@@ -3395,6 +3403,18 @@ export class DshHostSupervisor extends Disposable {
 			const browser = managed
 				? migrateBrowserDefault(imagesGen.packageJson, this._hasInstalledBundle(pluginProfileDir, DSH_BROWSER_PLUGIN_NAME))
 				: { packageJson: imagesGen.packageJson, changed: false };
+			// 截图里开启的其余实验性插件：受管 profile 里确认随包可用后默认启用一次，之后尊重用户关闭。
+			// 这些官方实验包由运行时提供（安装级依赖），有的也已在 profile 里装好 ⇒ 两处任一可用即可。
+			const experimentalAvailable = (name: string): boolean => {
+				if (this._hasInstalledBundle(pluginProfileDir, name)) {
+					return true;
+				}
+				const sibling = resolveSiblingPackage(dsh.bin, name);
+				return sibling !== undefined && existsSync(join(sibling, 'package.json'));
+			};
+			const experimental = managed
+				? migrateOfficialExperimentalDefaults(browser.packageJson, DSH_OFFICIAL_EXPERIMENTAL_DEFAULT_BUNDLES.every(experimentalAvailable))
+				: { packageJson: browser.packageJson, changed: false, enabled: [] };
 			if (removedOptional.length) {
 				this._appendLog(`optional plugins removed from profile (${removedOptional.length}): ${removedOptional.join(', ')}`);
 			}
@@ -3416,13 +3436,16 @@ export class DshHostSupervisor extends Disposable {
 			await this._syncOfficialSessionSearchRows(pkgFile, finalBundles, legacySessionSearch);
 			// ★ 2026-11-28：`removedOptional` 也必须触发写盘 —— 否则"默认关闭"只改了内存里的
 			//   `finalBundles`（日志显示 39 项），磁盘上仍是 52 项，下一轮又原样装回来。
-			if (!merged.changed && !migrated.removed.length && !removedOptional.length && !computerUse.changed && !imagesGen.changed && !browser.changed) {
+			if (!merged.changed && !migrated.removed.length && !removedOptional.length && !computerUse.changed && !imagesGen.changed && !browser.changed && !experimental.changed) {
 				return;
 			}
 			// 原子写：dsh 可能同时读这份 package.json（写一半被读到 ⇒ profile 解析失败）
 			const tmp = pkgFile + '.tmp-' + process.pid;
-			await fsp.writeFile(tmp, serializeProfilePackageJson(browser.packageJson), 'utf8');
+			await fsp.writeFile(tmp, serializeProfilePackageJson(experimental.packageJson), 'utf8');
 			await fsp.rename(tmp, pkgFile);
+			if (experimental.enabled.length) {
+				this._appendLog(`profile bundles: enabled experimental plugins by default: ${experimental.enabled.join(', ')}`);
+			}
 			if (browser.changed) {
 				this._appendLog('profile bundles: applied the browser bundle default');
 			}

@@ -1099,11 +1099,11 @@ async function syncPresets(state, presets, config, options = {}) {
 	//     普通 agent（没标 `subagent: true`）不在任何清单里 ⇒ 直接带清单注册一次即可。
 	const wantedKeys = buildDesired(null).map((item) => item.key);
 	const missingKeys = wantedKeys.filter((key) => !state.registered.has(key));
-	// 委派清单用 **isDelegatableAgent**（2026-10-20，与页面可见性**刻意分开**）：
-	//   · 页面是全量管理面（看不到就改不了）⇒ `isShownAgent` 只做黑名单；
-	//   · 委派是"把活派给谁"⇒ 只给显式标了 `subagent: true` 的 agent（opt-in）。
+	// 委派清单：官方 subagent 工具 + AgentTeams 成员都可选择自带 bot preset。
+	// `subagent: true` 仍决定 lazy 首启优先注册；清单本身覆盖全部已注册 preset（含共享档），
+	// 避免清单引用一个尚未注册的 id（2026-12-14 AgentTeams 兼容改造）。
 	const shownIds = new Set((scan.agents || []).filter((agent) => isDelegatableAgent(agent)).map((agent) => agent.id));
-	const delegatablePresetIds = new Set([...shownIds].map((id) => presetIdOf(id)));
+	const delegatablePresetIds = new Set([...shownIds].map((id) => presetIdFor(id)));
 	// ★★ 2026-10-29 lazy 注册（默认开；回到全量：cordis 配置 `presetMode: eager`，或环境变量 `VSSAROS_DSH_PRESET_MODE=off`）。
 	//   为什么有效：dsh 的 preset discovery 每次注册都全量重扫 roots（官方源码
 	//   `packages/preset/agent-presets/src/discovery.ts`："re-reads the roots on every call"）⇒ 耗时随 preset 数平方增长；
@@ -1139,9 +1139,8 @@ async function syncPresets(state, presets, config, options = {}) {
 		//   不可委派的 preset 不在任何清单里，第二阶段注册一次就够。
 		await applyDesired(null, false, new Set(gate(missingKeys).filter(isDelegatableKey)), lazyMode ? 'phase1/lazy' : 'phase1');
 	}
-	const okPresetIds = [...state.registered.entries()]
-		.filter(([key]) => shownIds.has(key))
-		.map(([, entry]) => entry.presetId)
+	const okPresetIds = [...state.registered.values()]
+		.map((entry) => entry.presetId)
 		.sort();
 	// 第二阶段：带动态清单（已一致的 preset 指纹相同 ⇒ 直接跳过，不会重复注册）
 	// ⚠ lazy 下必须传 `eagerKeys` 作为 only：否则这一轮会把刚省下的 preset 全部注册回去
@@ -1802,6 +1801,14 @@ function applyTopLevel(ctx, config) {
 			if (state.presets) await syncSerial(state, state.presets, config);
 		}),
 	}));
+	// AgentTeams 成员按自带 bot preset 启动前用只读快照核对 id；不触发注册、不改清单。
+	ctx.effect(() => { const off = teamBus().provideBotPresets(
+		() => [...state.registered.values()].map(entry => entry.presetId),
+		async (presetId) => {
+			await scheduleSync(state, config, { reason: 'agent-teams-member', wait: true });
+			await ensureLazyPreset(presetId);
+		},
+	); return async () => { try { off(); } finally { setPresetRouting(undefined); } }; });
 	// ★ 2026-11-06 契约修订 2：describeBot(ref) = 名册卡片（含 model / preset / 工作区），按 id 或名字找（见 lib/teamBus.js）。
 	ctx.effect(() => teamBus().provideDescribe(async (ref) => {
 		const key = String(ref ?? '').trim().toLowerCase();

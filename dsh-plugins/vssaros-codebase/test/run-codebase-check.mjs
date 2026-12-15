@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { languageOfFile } from '../lib/parser/extract.js';
-import { ADR_READ_ACTIONS, PORT_AUDIT, TOOL_NAMES, WRITE_TOOLS, pageConfigOf, portAuditOf } from '../lib/index.js';
+import { ADR_READ_ACTIONS, PORT_AUDIT, TOOL_NAMES, WRITE_TOOLS, pageConfigOf, portAuditOf, toolConfigOf } from '../lib/index.js';
 import { bindFoundation } from '../lib/foundationRef.js';
 import { relatedRootsOf, workspaceRootOf } from '../lib/store.js';
 
@@ -108,6 +108,31 @@ console.log('── 工作台按会话工作区取图（2026-12-11）──');
 	check('页面请求携带 workspaceId', /qs\.set\('workspaceId', ws\)/.test(panel));
 	check('图谱请求携带同一 workspaceId', (panel.match(/qs\.set\('workspaceId', ws\)/g) || []).length === 2);
 	check('页面读侧用 pageConfig', /const pageConfig = pageConfigOf\(config, url\.searchParams\.get\('workspaceId'\), ctx\)/.test(read('lib/index.js')));
+}
+
+console.log('── 工具按调用会话所属工作区取图（2026-12-14）──');
+{
+	const base = { workspaceRoot: 'F:\\AIDemo_qiuzijian\\AIDemo', relatedRoots: ['g:\\SarosWorkspace\\Saros-agents-pocket'], indexTarget: 'workspace', indexWatch: true };
+	const ctx = { get: name => name === 'workspaceRegistry' ? { list: () => [
+		{ id: 'ws-a', path: 'F:\\AIDemo_qiuzijian\\AIDemo', sessionIds: ['session-aidemo'] },
+		{ id: 'ws-b', path: 'g:\\SarosWorkspace\\sarosis-agents-client', sessionIds: ['session-current'] },
+	] } : null };
+	// 运行期全局上下文仍指向旧工作区（启动覆盖层/最后推送窗口）⇒ 会话归属必须赢 ✓
+	bindFoundation({ workspaceContext: () => ({ workspaceRoot: 'F:\\AIDemo_qiuzijian\\AIDemo', relatedRoots: [], windowId: 1, at: Date.now() }) });
+	const exec = { agent: { id: 'session-current', session: { header: { cwd: 'g:\\SarosWorkspace\\sarosis-agents-client' } } } };
+	const scoped = toolConfigOf(base, exec, ctx);
+	check('会话属于工作区 B ⇒ 用 B 的根（不是 AIDemo）', workspaceRootOf(scoped) === 'g:\\SarosWorkspace\\sarosis-agents-client', workspaceRootOf(scoped));
+	check('会话作用域 relatedRoots 权威为空（不混入别目录的图）', relatedRootsOf(scoped).length === 0);
+	check('会话作用域保留原 config 其余字段', scoped.indexTarget === 'workspace' && scoped.indexWatch === true);
+	check('全局 config 不被改写', workspaceRootOf(base) === 'F:\\AIDemo_qiuzijian\\AIDemo');
+	const fallback = toolConfigOf(base, { agent: { id: 'session-unlisted', session: { header: { cwd: 'g:\\SarosWorkspace\\sarosis-agents-client' } } } }, ctx);
+	check('注册表未归属 ⇒ 回落会话 header.cwd', workspaceRootOf(fallback) === 'g:\\SarosWorkspace\\sarosis-agents-client', workspaceRootOf(fallback));
+	const byCwd = toolConfigOf(base, { agent: { id: 'session-unlisted', session: { header: { cwd: 'F:\\AIDemo_qiuzijian\\AIDemo' } } } }, ctx);
+	check('注册表按 cwd 匹配工作区（忽略大小写/斜杠）', workspaceRootOf(byCwd) === 'F:\\AIDemo_qiuzijian\\AIDemo', workspaceRootOf(byCwd));
+	check('无 exec（探针/老 Host）⇒ 原样返回 config', toolConfigOf(base, undefined, ctx) === base);
+	const tools = read('lib/index.js');
+	check('工具注册处按调用会话注入 scoped config', /definition\.execute\(args, exec, toolConfigOf\(config, exec, ctx\)\)/.test(tools));
+	check('每个工具 execute 都取 scoped config', (tools.match(/const config = scopedConfig \?\? toolConfigOf\(baseConfig, exec, ctx\);/g) || []).length === 21);
 }
 
 console.log(`\n[codebase] ${pass} passing / ${fail} failing`);

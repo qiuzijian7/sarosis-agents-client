@@ -42,6 +42,11 @@ const REQUIRED_OFFICIAL = [
 	'dsh-experimental-voice-input-bundle',
 	'dsh-experimental-forge-bundle',
 	'dsh-timeline',
+	'dsh-experimental-inspector-profile',
+	'dsh-experimental-auto-review',
+	'dsh-experimental-terminal-bundle',
+	'dsh-experimental-session-titles-bundle',
+	'dsh-office-frame-forwarding-bundle',
 	'dsh-experimental-forge',
 	'dsh-experimental-forge-github',
 	'dsh-experimental-forge-session',
@@ -60,7 +65,9 @@ suite('dshHarness / 种子首启覆盖（wants = 0）', () => {
 			assert.ok(prepack.includes(`'${name}'`), `prepack 的 OFFICIAL_BUNDLES 缺 ${name}（首启会 wants>0 ⇒ 物化）`);
 		}
 		const incremental = code(INCREMENTAL);
-		for (const name of ['dsh-experimental-session-search', 'dsh-skill-office', 'dsh-tool-workspace-dependencies', 'dsh-client-ui-connectors']) {
+		// 官方实验 bundle 在增量里改为从单一真源 OFFICIAL_EXPERIMENTAL_BUNDLES 展开，不再各抄字面量。
+		assert.match(incremental, /OFFICIAL_EXPERIMENTAL_BUNDLES/);
+		for (const name of ['dsh-skill-office', 'dsh-tool-workspace-dependencies', 'dsh-client-ui-connectors']) {
 			assert.ok(incremental.includes(`'${name}'`), `增量种子的 officialPluginSources 缺 ${name}`);
 		}
 	});
@@ -72,6 +79,11 @@ suite('dshHarness / 种子首启覆盖（wants = 0）', () => {
 		assert.match(official, /dsh-experimental-session-search/);
 		assert.match(official, /dsh-experimental-voice-input-bundle/);
 		assert.match(official, /dsh-timeline/);
+		assert.match(official, /dsh-experimental-inspector-profile/);
+		assert.match(official, /dsh-experimental-auto-review/);
+		assert.match(official, /dsh-experimental-terminal-bundle/);
+		assert.match(official, /dsh-experimental-session-titles-bundle/);
+		assert.match(official, /dsh-office-frame-forwarding-bundle/);
 		for (const source of [code(PREPACK), code(INCREMENTAL), code(GUARD)]) {
 			assert.match(source, /official-experimental-bundles\.mjs/, '必须 import 单一真源，不许各抄一份字面量');
 			assert.match(source, /assertOfficialExperimentalBundles\(/);

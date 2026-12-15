@@ -21,7 +21,9 @@
  *
  * ⇒ 本轮把口径细化为：**用户数据永不覆盖，但随包插件层必须跟随 bundled 版本同步**。
  *   「插件层」= 种子顶层的那几项（`node_modules/` / `package.json` / `pnpm-*.yaml` /
- *   `cordis*.yml` / `.vssaros/` / `.plugin-manager/`），它们是构建期产物，不是用户配置。
+ *   `cordis.yml` / `.vssaros/` / `.plugin-manager/`），它们是构建期产物，不是用户配置。
+ *   ⚠ `cordis.patch.yml` 除外：它是 dsh 设置页的落盘层，用户新增的自定义模型/供应商
+ *   （`llm-pi-ai.providers`）与插件行覆盖都写在这里 ⇒ 已有用户内容时绝不能用种子的空模板覆盖。
  *   会话 / 设置 / 工作区本来就不在 profile 目录内；profile 里种子**没有**的条目一律原样保留。
  *
  * ## 安全边界
@@ -36,10 +38,25 @@ import { createRequire } from 'node:module';
 import { existsSync, readFileSync, promises as fsp } from 'fs';
 import { dirname, join, resolve } from '../../../../base/common/path.js';
 import { DSH_IMAGES_GEN_PLUGIN_NAME } from '../common/dshHarness.js';
-import { DSH_OFFICIAL_CUA_BUNDLE, preserveBrowserChoice, preserveImagesGenChoice, preserveOfficialComputerUseChoice, serializeProfilePackageJson } from '../common/dshPluginActivation.js';
+import { DSH_OFFICIAL_CUA_BUNDLE, preserveBrowserChoice, preserveImagesGenChoice, preserveOfficialComputerUseChoice, preserveOfficialExperimentalChoice, serializeProfilePackageJson } from '../common/dshPluginActivation.js';
 import { copyDirectoryConcurrently, copyFileWithRetry } from './dshConcurrentCopy.js';
 import { stagePluginDir } from './dshPluginStaging.js';
 import { isSharedProfile } from './dshSharedProfile.js';
+
+/** dsh profile 的用户补丁层（自定义模型/供应商、行级启停覆盖都写在这里）。 */
+const USER_PATCH_FILE = 'cordis.patch.yml';
+
+/**
+ * 是否只是 dsh 初始化生成的空模板（注释/空白 + `[]`）。
+ * 用户一旦在设置里新增自定义模型/供应商，文件里就会出现条目，不再是模板。
+ */
+function isTemplatePatchDocument(text: string): boolean {
+	const meaningful = text
+		.split(/\r?\n/)
+		.map(line => line.trim())
+		.filter(line => line.length > 0 && !line.startsWith('#'));
+	return meaningful.length === 0 || (meaningful.length === 1 && /^\[\s*\]$/.test(meaningful[0]));
+}
 
 /** Check the pinned runtime's installed bundle and corresponding provider without loading native code. */
 export function hasBundledOfficialComputerUse(dshBin: string, platform: NodeJS.Platform): boolean {
@@ -338,6 +355,7 @@ export async function syncProfilePluginLayer(
 	const computerUse = preserveOfficialComputerUseChoice(seedManifest, currentManifest);
 	const imagesGen = preserveImagesGenChoice(computerUse.packageJson, currentManifest);
 	const browser = preserveBrowserChoice(imagesGen.packageJson, currentManifest);
+	const experimental = preserveOfficialExperimentalChoice(browser.packageJson, currentManifest);
 
 	for (const entry of seedEntries) {
 		const from = join(seedDir, entry.name);
@@ -350,14 +368,24 @@ export async function syncProfilePluginLayer(
 		// stat 跟随链接，拿到种子条目真实形态；dereference 复制避免 Windows 非管理员建 symlink。
 		const sourceStat = await fsp.stat(from);
 		const isDirectory = sourceStat.isDirectory();
+		if (entry.name === USER_PATCH_FILE && targetStat && !targetStat.isDirectory()) {
+			// 2026-12-14 真机：升级到 0.3.0-rc.1 时种子里的空 cordis.patch.yml 覆盖了用户同名文件，
+			// 用户在设置页自建的自定义模型供应商（llm-pi-ai.providers.vssaros-switch 等）整段消失，
+			// 旧会话报 no adapter registered for provider "vssaros"。用户改过的补丁层必须原样保留。
+			const existing = await fsp.readFile(to, 'utf8').catch(() => undefined);
+			if (existing !== undefined && !isTemplatePatchDocument(existing)) {
+				restoredUserData.push(entry.name);
+				continue;
+			}
+		}
 		if (targetStat && targetStat.isDirectory() !== isDirectory) {
 			await fsp.rm(to, { recursive: true, force: true }).catch(() => undefined);
 		}
 		// Publish the combined manifest atomically; a partial upgrade must not erase the user choice.
-		if (entry.name === 'package.json' && (computerUse.changed || imagesGen.changed || browser.changed)) {
+		if (entry.name === 'package.json' && (computerUse.changed || imagesGen.changed || browser.changed || experimental.changed)) {
 			const temp = `${to}.runtime-sync-${process.pid}`;
 			try {
-				await fsp.writeFile(temp, serializeProfilePackageJson(browser.packageJson), 'utf8');
+				await fsp.writeFile(temp, serializeProfilePackageJson(experimental.packageJson), 'utf8');
 				await fsp.rename(temp, to);
 			} finally {
 				await fsp.rm(temp, { force: true }).catch(() => undefined);
@@ -366,6 +394,7 @@ export async function syncProfilePluginLayer(
 		}
 		await copyEntry(from, to, isDirectory);
 	}
+	restoredUserData.sort();
 	return { restoredUserData };
 }
 

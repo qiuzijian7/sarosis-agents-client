@@ -36,6 +36,7 @@ const HOST_RESOLVED_ENTRIES = {
 	'dsh-vision-router': ['./abort-signal-compat.js', '../entry.js'],
 	'dsh-better-sidebar': ['from "ws"', '@deepseek-ai/schemastery'],
 	'dsh-deep-ptc-mode': ['@deepseek-ai/schemastery', './preset.json'],
+	'agent-teams-vendored': ['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm'],
 };
 
 function pluginDirs() {

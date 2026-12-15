@@ -135,6 +135,11 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 		version: '2.3.5',
 		why: '深度 PTC Agent 模式随包内置（MIT，上游 lishize20040802-rgb/dsh-deep-ptc-mode；从官方 PTC 预设派生，带可插话后台任务、按需工具/Skill 与对话卡片）。用户 2026-11-21 要求"VsSaros 的 dsh 默认安装 deep-ptc-mode"。⚠ vssaros-standard / vssaros-ptc 两份 preset 已删除（2026-12-03 用户要求「③ 删定义」），默认 preset 改为 deep-ptc；deep-ptc 从官方 ptc preset 派生，上游派生来源与已删除的 vssaros-ptc 不同，真机核对要点见该目录 VENDOR.md。',
 	},
+	'agent-teams-vendored': {
+		upstream: '@nanmicoder/dsh-agent-teams',
+		version: '0.1.34-vssaros.2',
+		why: 'AgentTeams 多智能体协作随包内置（MIT，上游 NanmiCoder/dsh-agent-teams；队长、成员、带依赖的任务、消息传递、Web GUI 树形监控与质量闸门）。用户 2026-12-14 要求「参考该插件，复刻进本项目中，随包安装，默认开启；删除本项目中的 dsh-master 插件」。保留上游包名避免与 npm 同名包形成双 provider；provenance 与接线见该目录 VENDOR.md。',
+	},
 };
 
 /**
@@ -146,6 +151,7 @@ const VENDORED_HOST_ENTRIES: Readonly<Record<string, readonly string[]>> = {
 	'dsh-vision-router': ['./abort-signal-compat.js', '../entry.js'],
 	'dsh-better-sidebar': ['from "ws"', '@deepseek-ai/schemastery'],
 	'dsh-deep-ptc-mode': ['@deepseek-ai/schemastery', './preset.json'],
+	'agent-teams-vendored': ['@deepseek-ai/schemastery', '@deepseek-ai/dsh-llm'],
 };
 
 /** 上游客户端自带宿主 slot 契约的 vendored 包 → `dsh.client.inject` 里必须仍有的前置包（豁免前提）。 */
@@ -154,6 +160,7 @@ const VENDORED_SLOT_INJECTS: Readonly<Record<string, readonly string[]>> = {
 	'dsh-vision-router': ['@deepseek-ai/dsh-client-ui-settings', '@deepseek-ai/dsh-client-ui-primitives'],
 	'dsh-better-sidebar': ['@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-sidebar-right'],
 	'dsh-deep-ptc-mode': ['@deepseek-ai/dsh-client-locale', '@deepseek-ai/dsh-client-ui-settings'],
+	'agent-teams-vendored': ['@deepseek-ai/dsh-client-locale', '@deepseek-ai/dsh-client-ui-conversation'],
 };
 
 /**
@@ -163,6 +170,19 @@ const VENDORED_SLOT_INJECTS: Readonly<Record<string, readonly string[]>> = {
  */
 const VENDORED_DEV_DEEPSEEK_DEPS: Readonly<Record<string, readonly string[]>> = {
 	'dsh-deep-ptc-mode': ['@deepseek-ai/schemastery'],
+	'agent-teams-vendored': [
+		'@deepseek-ai/cordis', '@deepseek-ai/dsh', '@deepseek-ai/dsh-agent',
+		'@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-client-connection',
+		'@deepseek-ai/dsh-client-locale', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-chat',
+		'@deepseek-ai/dsh-client-ui-conversation', '@deepseek-ai/dsh-client-ui-layout',
+		'@deepseek-ai/dsh-client-ui-model-selection', '@deepseek-ai/dsh-client-ui-primitives',
+		'@deepseek-ai/dsh-client-ui-renderer', '@deepseek-ai/dsh-client-ui-session',
+		'@deepseek-ai/dsh-client-ui-sidebar-right', '@deepseek-ai/dsh-client-ui-slots',
+		'@deepseek-ai/dsh-commands', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-retry',
+		'@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-subagent',
+		'@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-util-values',
+		'@deepseek-ai/dsh-workspace', '@deepseek-ai/schemastery',
+	],
 };
 
 /**
@@ -430,6 +450,7 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 			{ dir: 'dsh-better-sidebar', constant: 'DSH_BETTER_SIDEBAR_PLUGIN_NAME', option: 'betterSidebarPluginDir' },
 			{ dir: 'dsh-deep-ptc-mode', constant: 'DSH_DEEP_PTC_MODE_PLUGIN_NAME', option: 'deepPtcModePluginDir' },
 		] as const;
+		const agentTeamsWiring = { dir: 'agent-teams-vendored', constant: 'DSH_AGENT_TEAMS_PLUGIN_NAME', option: 'agentTeamsPluginDir' } as const;
 		for (const w of wiring) {
 			const expected = VENDORED_THIRD_PARTY[w.dir];
 			const pkg = JSON.parse(fs.readFileSync(path.join(root!, PLUGINS_REL, w.dir, 'package.json'), 'utf8')) as { name?: string; version?: string };
@@ -442,6 +463,22 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 			assert.match(channel, new RegExp(`${w.option}:`), `${w.dir} 的 channel 没把目录传给 supervisor`);
 			assert.match(supervisor, new RegExp(`\\[${w.constant}, this\\._opts\\.${w.option}`), `${w.dir} 不在启动安装清单里`);
 			assert.match(prepack + seed, new RegExp(`'${w.dir}'`), `${w.dir} 不在构建期种子的无 scope 白名单里 ⇒ 首启要联网补装`);
+		}
+		// AgentTeams 是 scoped 包名但目录名显式 vendored：与上面四处接线同一条守卫，
+		// 但常量值/种子白名单按包名核对，channel 与 option 按目录名核对。
+		{
+			const w = agentTeamsWiring;
+			const expected = VENDORED_THIRD_PARTY[w.dir];
+			const pkg = JSON.parse(fs.readFileSync(path.join(root!, PLUGINS_REL, w.dir, 'package.json'), 'utf8')) as { name?: string; version?: string };
+			assert.strictEqual(pkg.name, expected.upstream, `${w.dir} 包名`);
+			assert.strictEqual(pkg.version, expected.version, `${w.dir} 版本`);
+			assert.ok(fs.existsSync(path.join(root!, PLUGINS_REL, w.dir, 'VENDOR.md')), `${w.dir} 的 provenance 必须在`);
+			assert.ok(fs.existsSync(path.join(root!, PLUGINS_REL, w.dir, 'cordis.patch.yml')), `${w.dir} 没有 patch`);
+			assert.match(harness, new RegExp(`export const ${w.constant} = '${expected.upstream.replace('/', '\/')}'`), `${w.dir} 缺伴生插件包名常量`);
+			assert.match(channel, new RegExp(`join\\(this\\._bundledPluginsRoot, '${w.dir}'\\)`), `${w.dir} 的 channel 没解析随包目录`);
+			assert.match(channel, new RegExp(`${w.option}:`), `${w.dir} 的 channel 没把目录传给 supervisor`);
+			assert.match(supervisor, new RegExp(`\\[${w.constant}, this\\._opts\\.${w.option}`), `${w.dir} 不在启动安装清单里`);
+			assert.match(prepack + seed, new RegExp(`'${expected.upstream.replace('/', '\/')}'`), `${w.dir} 不在构建期种子白名单里 ⇒ 首启要联网补装`);
 		}
 		assert.match(prepack, /UNSCOPED_VENDORED\.has\(name\)/, '构建期种子必须按显式白名单收无 scope 包（不能放宽成"什么包名都收"）');
 		assert.doesNotMatch(supervisor, /\[DSH_EGO_PLUGIN_NAME, this\._opts\./, '退役的旧薄接入不许再被安装（ego_status 重名）');
@@ -1361,7 +1398,11 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 				assert.strictEqual(page.kind, 'none', `${page.module} 没有插件包 ⇒ DSH_MODULE_PAGES 里必须是 none`);
 				continue;
 			}
-			const view = asRecord(asRecord(plugin.json['vssaros'])['view']);
+		// ★ 2026-12-14：scoped vendored 第三方包没有本仓 `vssaros` 清单；它在
+		// DSH_BUILTIN_MODULES 里的 `agent-teams` 行只用于默认装配与页面表（kind='none'）。
+		const view = plugin.dirName === 'agent-teams-vendored'
+			? { kind: 'none' }
+			: asRecord(asRecord(plugin.json['vssaros'])['view']);
 			assert.strictEqual(page.kind, view['kind'], `${plugin.dirName} 的 view.kind 与 DSH_MODULE_PAGES 不一致`);
 			// ★ 2026-10-30：`native`（VsSaros 自绘的侧栏视图）**没有页面路由** —— 清单给的是
 			//   `view.data.route`（数据接口，如 agents 的 /x/agents/api/agents），由 dshNativeTreeViewPane 消费。
@@ -1961,7 +2002,9 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 		}
 		const dirs = new Set(readPluginPackages(root!).map(p => p.dirName));
 		for (const m of DSH_BUILTIN_MODULES) {
-			const dirName = m.pluginName.replace(/^@vssaros\/dsh-/, 'vssaros-');
+		const dirName = m.pluginName === '@nanmicoder/dsh-agent-teams'
+			? 'agent-teams-vendored'
+			: m.pluginName.replace(/^@vssaros\/dsh-/, 'vssaros-');
 			const exists = dirs.has(dirName);
 			if (m.planned) {
 				assert.ok(!exists, `${m.module} 标记为 planned 但插件目录 ${dirName} 已存在 ⇒ 去掉 planned 标记`);
@@ -2046,8 +2089,10 @@ suite('dsh 插件包结构守卫（package.json / patch / 清单 三处一致）
 		// ⚠ 2026-10-20：判据已从"只看 `vssaros.module`"放宽到"包名 `@vssaros/*` ＋ vendored `@tt-a1i/*`"
 		//   （2026-10-19 收敛，见 prepack 的 `discoverRepoPluginDirs` 头注释：patch 型插件没有
 		//   `vssaros.module`，但同样必须进种子 —— 尤其 foundation，缺席时消费者直接抛）⇒ 旧断言假红。
-		assert.ok(/name\.startsWith\('@vssaros\/'\)/.test(prepack) && prepack.includes('@tt-a1i/'),
-			'seed 的判据必须覆盖"自家 @vssaros/* ＋ vendored @tt-a1i/*"（与宿主侧同源）');
+		const seedPackage = read('build/saros/seed-package.mjs');
+		assert.ok(/name\.startsWith\('@vssaros\/'\)/.test(seedPackage) && seedPackage.includes('@tt-a1i/')
+			&& prepack.includes("name === '@nanmicoder/dsh-agent-teams'"),
+			'seed 的判据必须覆盖"自家 @vssaros/* ＋ vendored @tt-a1i/* ＋ AgentTeams 显式包"（与宿主侧同源）');
 	});
 
 	test('★ 页面插件的 client chunk 必须语法可解析（它们是被当字符串 eval 的）', function () {
@@ -2452,9 +2497,10 @@ suite('dshHarness / 打包链：内置 dsh 运行时（缺它 = 首启要用户�
 		const { UNSCOPED_SEED_PLUGINS } = await import(pathToFileURL(path.join(root!, 'build/saros/seed-package.mjs')).href);
 		const unscopedNames = [...UNSCOPED_SEED_PLUGINS, ...[...unscopedLine.matchAll(/'([^']+)'/g)].map(m => m[1])];
 		assert.ok(unscopedNames.length >= 2, `UNSCOPED_VENDORED 解析不到包名（实际 ${unscopedNames.length} 个）`);
-		const discover = new Function('readdirSync', 'readFileSync', 'existsSync', 'join', 'sep', 'UNSCOPED_VENDORED',
+		const discover = new Function('readdirSync', 'readFileSync', 'existsSync', 'join', 'sep', 'UNSCOPED_VENDORED', 'isRepoSeedPlugin',
 			`${fnBody}\nreturn discoverRepoPluginDirs;`)(
 			fs.readdirSync, fs.readFileSync, fs.existsSync, path.join, path.sep, new Set(unscopedNames),
+			(name: string) => name.startsWith('@vssaros/') || name.startsWith('@tt-a1i/') || unscopedNames.includes(name),
 		) as (dir: string) => string[];
 		const repoDirs = discover(path.join(root!, 'dsh-plugins'));
 		assert.ok(repoDirs.length >= 20, `仓库随包插件应 >= 20 个（实际 ${repoDirs.length}）`);

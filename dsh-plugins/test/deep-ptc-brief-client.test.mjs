@@ -85,7 +85,7 @@ function mount(t, slotId = 'deep-ptc-task-brief') {
 test('conclusion cards open the exact delivered HTML in the original session, even in history', async t => {
 	const ui = mount(t, 'deep-ptc-cards');
 	const path = 'C:\\output\\结论 #1.html';
-	await ui.render({ sessionId: 'member.1', preset: 'vssaros-master-exec', cards: { turn: 5, versions: [{ id: 'summary', rev: 1, turn: 4, phase: 'open', title: '结论摘要', subtitle: '核对完成', conclusionPath: path }] } });
+	await ui.render({ sessionId: 'member.1', preset: 'vssaros-agent-teams-exec', cards: { turn: 5, versions: [{ id: 'summary', rev: 1, turn: 4, phase: 'open', title: '结论摘要', subtitle: '核对完成', conclusionPath: path }] } });
 	const open = [...ui.container.querySelectorAll('button')].find(button => button.textContent === 'Open conclusion document');
 	assert.ok(open);
 	assert.match(ui.container.textContent, /核对完成/);

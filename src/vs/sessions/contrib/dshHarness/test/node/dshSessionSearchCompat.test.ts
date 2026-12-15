@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { renderSessionSearchCompatPreload, tolerateNullSessionSearchReason } from '../../common/dshSessionSearchCompat.js';
+import { renderSessionSearchCompatPreload, stabilizeSessionQueryObservation, tolerateNullSessionSearchReason } from '../../common/dshSessionSearchCompat.js';
 
 const fixture = `export function extractSessionEventText(event) {
   return event.type === "turn/end" ? turnEndText(event.data.reason) : event.data.text;
@@ -129,5 +129,42 @@ console.log('cold-read and search documents preserved');`;
 		assert.match(run.stdout, /upstream-fixed/);
 		assert.match(run.stderr, /source shape changed/);
 		assert.strictEqual(readFileSync(entry, 'utf8'), upstream);
+	});
+
+	const querySqliteFixture = [
+		'const STABLE_OBSERVATION_ATTEMPTS = 2;',
+		'\t\tfor (let attempt = 0; attempt < STABLE_OBSERVATION_ATTEMPTS; attempt += 1) {\n\t\t\tassertNotAborted(signal);',
+		'function samePersistenceSnapshots(before, after) {\n\treturn true;\n}',
+		'\t\t\t\tif (!samePersistenceSnapshots(persisted, after)) continue;',
+		'\t\tthrow new SessionQueryError("session-search persistence observation did not stabilize after one retry", "SESSION_QUERY_PERSISTENCE_FAILED");',
+	].join('\n');
+
+	test('query-sqlite 内存补丁：幂等、放宽活跃会话 revision 抖动并保留重试', () => {
+		const patched = stabilizeSessionQueryObservation(querySqliteFixture);
+		assert.notStrictEqual(patched, querySqliteFixture);
+		assert.ok(patched.includes('STABLE_OBSERVATION_ATTEMPTS = 8;'));
+		assert.ok(patched.includes('STABLE_OBSERVATION_BACKOFF_MS = 15;'));
+		assert.ok(patched.includes('if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(STABLE_OBSERVATION_BACKOFF_MS * attempt, 120)));'));
+		assert.ok(patched.includes('function samePersistenceSnapshotShapeForLive(before, after, liveSessions) {'));
+		assert.ok(patched.includes('!samePersistenceSnapshots(persisted, after) && !samePersistenceSnapshotShapeForLive(persisted, after, this.ctx.sessions.list())'));
+		assert.strictEqual(stabilizeSessionQueryObservation(patched), patched);
+		assert.throws(() => stabilizeSessionQueryObservation(''), /unsupported query-sqlite observation contract/);
+		assert.throws(() => stabilizeSessionQueryObservation(querySqliteFixture.replace('const STABLE_OBSERVATION_ATTEMPTS = 2;', 'const STABLE_OBSERVATION_ATTEMPTS = 3;')), /unsupported query-sqlite observation contract/);
+	});
+
+	test('query-sqlite 版本不匹配时只跳过，不改模块源码', () => {
+		const pkg = join(root, 'node_modules', '@deepseek-ai', 'dsh-session-query-sqlite');
+		mkdirSync(join(pkg, 'lib'), { recursive: true });
+		writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-session-query-sqlite', type: 'module', version: '9.9.9' }));
+		const entry = join(pkg, 'lib', 'index.js');
+		writeFileSync(entry, 'export const marker = "original";\n');
+		const preload = join(root, 'query-sqlite-mismatch.mjs');
+		writeFileSync(preload, renderSessionSearchCompatPreload('0.2.2-rc.5'));
+		const script = `const m = await import(${JSON.stringify(pathToFileURL(entry).href)}); console.log(m.marker);`;
+		const run = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15_000 });
+		assert.strictEqual(run.status, 0, run.stderr);
+		assert.match(run.stdout, /original/);
+		assert.match(run.stderr, /query-sqlite profile\/runtime version mismatch/);
+		assert.strictEqual(readFileSync(entry, 'utf8'), 'export const marker = "original";\n');
 	});
 });
