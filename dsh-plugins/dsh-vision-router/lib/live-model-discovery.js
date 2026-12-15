@@ -444,6 +444,8 @@ export function createLiveModelDiscoveryManager(ctx, options = {}) {
   let providerGenerationSequence = 0
   let active = 0
   let disposed = false
+  const listeners = new Set()
+  const emit = () => { for (const listener of [...listeners]) { try { listener() } catch {} } }
   let saveTail = Promise.resolve()
   const inflight = new Map()
   const inflightAuthority = new Map()
@@ -543,7 +545,7 @@ export function createLiveModelDiscoveryManager(ctx, options = {}) {
 
   const snapshot = async ({ schedule = false } = {}) => {
     await cacheReady
-    if (schedule) queueConfigured()
+    if (schedule) { queueConfigured(); emit() }
     const at = now()
     return {
       ok: true,
@@ -693,12 +695,18 @@ export function createLiveModelDiscoveryManager(ctx, options = {}) {
   return {
     ready: () => cacheReady,
     snapshot,
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
     queue,
     queueConfigured,
     hasModel,
     invalidate,
     async dispose() {
       disposed = true
+      listeners.clear()
       queued.clear()
       for (const controller of activeControllers.values()) {
         try { controller.abort() } catch {}
@@ -735,6 +743,9 @@ export function installLiveModelDiscovery(ctx, options = {}) {
     Promise.resolve().then(() => { credentialInvalidationQueued = false })
   }
   const disposers = []
+  disposers.push(manager.subscribe(() => {
+    try { ctx?.emit?.('llm/models-updated') } catch { /* event delivery is opt-in */ }
+  }))
   try {
     for (const event of ['settings/document-updated', 'llm/adapters-updated']) {
       const dispose = ctx?.on?.(event, onInvalidate)

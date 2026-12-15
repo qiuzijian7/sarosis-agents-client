@@ -41,3 +41,22 @@ export function createTeamDiscovery() {
         return added;
     };
 }
+/** Whether one live team snapshot is a staged DAG waiting for the user's approval. */
+export function awaitingPlanApproval(team) {
+    return team.phase === 'staged'
+        && (team.planReviewState === undefined || team.planReviewState === 'awaiting_review')
+        && team.members.length > 0
+        && team.tasks.length > 0;
+}
+/** Announce the arrival of a reviewable plan once, never on mount/restored state. */
+export function createPlanReviewDiscovery() {
+    let restored = false;
+    let announced = new Set();
+    return (teams) => {
+        const ready = new Set(teams.filter(awaitingPlanApproval).map(team => team.teamId));
+        const added = restored ? teams.find(team => ready.has(team.teamId) && !announced.has(team.teamId))?.teamId : undefined;
+        announced = ready;
+        restored = true;
+        return added;
+    };
+}

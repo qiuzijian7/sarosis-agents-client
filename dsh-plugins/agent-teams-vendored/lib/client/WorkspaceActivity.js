@@ -5,7 +5,7 @@ import { ActivityPanel, TeamSection, historicCardTeam } from "./ActivityPanel.js
 import { OPEN_PANEL_EVENT } from "./AgentTeamsCard.js";
 import { currentSessionId } from "./session-navigation.js";
 import { getActivityMonitorTargetsSnapshot, getActivitySnapshotsSnapshot, getPublishedActivityRows, startActivityPolling, subscribeActivityMonitorTargets, subscribeActivitySnapshots, updateActivitySnapshots } from "./activity-monitor.js";
-import { createTeamDiscovery } from "./workspace-state.js";
+import { createPlanReviewDiscovery, createTeamDiscovery } from "./workspace-state.js";
 import { LEAD_ART } from "./artwork.js";
 import theme from './ThemeTokens.module.css';
 import css from './WorkspaceActivity.module.css';
@@ -32,6 +32,7 @@ function WorkspaceMonitor({ sessionsList, sidebar, state }) {
     const currentTargets = useMemo(() => targets.filter(target => target.sessionId === current), [targets, current]);
     // One discovery tracker per visit, outside polling effects restarted by card registration.
     const discover = useMemo(() => createTeamDiscovery(), [current]);
+    const discoverPlanReview = useMemo(() => createPlanReviewDiscovery(), [current]);
     useEffect(() => {
         if (current === undefined)
             return;
@@ -52,10 +53,17 @@ function WorkspaceMonitor({ sessionsList, sidebar, state }) {
                     state.select(current, added);
                     sidebar.openTab(TEAM_TAB_KIND);
                 }
+                // A staged roster/DAG is the moment the user must review and approve.
+                // Open the native team tab once, even if the right column was closed.
+                const review = discoverPlanReview(update.teams.filter(team => team.captainSessionId === current));
+                if (review !== undefined && sidebar.mounted.getSnapshot() === current) {
+                    state.select(current, review);
+                    sidebar.openTab(TEAM_TAB_KIND);
+                }
             },
         });
         return () => { controller.stop(); };
-    }, [current, currentTargets, discover, sidebar, state]);
+    }, [current, currentTargets, discover, discoverPlanReview, sidebar, state]);
     useEffect(() => {
         const open = (event) => {
             if (current === undefined || sidebar.mounted.getSnapshot() !== current)

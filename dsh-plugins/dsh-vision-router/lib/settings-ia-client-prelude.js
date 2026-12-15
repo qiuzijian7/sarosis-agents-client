@@ -10,6 +10,42 @@ export const SETTINGS_IA_CLIENT_PRELUDE = String.raw`(function(){
   function tx(cn,en){return zh()?cn:en;}
   function arr(value){return Array.isArray(value)?value:[];}
   function obj(value){return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
+  function unwrapCatalog(body){
+    var value=rpcValue(body);
+    if(value&&typeof value==='object'&&typeof value.ok==='boolean'){
+      if(value.ok!==true)return {groups:[],failures:[]};
+      value=value.value&&typeof value.value==='object'?value.value:{};
+    }
+    if(value&&typeof value==='object'&&Array.isArray(value.groups))return value;
+    return {groups:[],failures:[]};
+  }
+  function mergeLiveCatalog(base,live){
+    var groups=arr(base.groups).map(function(group){return group&&typeof group==='object'?Object.assign({},group,{models:arr(group.models).slice()}):group;});
+    if(!live||live.ok!==true||!Array.isArray(live.providers))return Object.assign({},base,{groups:groups});
+    var byProvider=new Map();
+    groups.forEach(function(group){if(group&&typeof group.id==='string'&&group.id&&group.id!=='vision-http'&&group.id!=='vision-chain'&&group.id!=='deepseek-official-native'&&!String(group.id).endsWith('-vision'))byProvider.set(group.id,group);});
+    live.providers.forEach(function(entry){
+      if(!entry||typeof entry.provider!=='string'||!Array.isArray(entry.models))return;
+      var group=byProvider.get(entry.provider);
+      if(!group)return;
+      var seen=new Set(arr(group.models).map(function(model){return model&&model.id;}));
+      entry.models.forEach(function(model){
+        if(!model||typeof model.id!=='string'||!model.id||seen.has(model.id))return;
+        seen.add(model.id);
+        group.models.push({id:model.id,name:typeof model.name==='string'&&model.name?model.name:model.id,visionRouterLiveDiscovered:true});
+      });
+    });
+    return Object.assign({},base,{groups:groups});
+  }
+  function readLiveCatalog(){
+    if(typeof fetch!=='function')return Promise.resolve(undefined);
+    return fetch('/_dsh/vision-router/live-models?refresh=0',{cache:'no-store'}).then(function(response){return response&&response.ok?response.json():undefined;}).catch(function(){return undefined;});
+  }
+  function readNativeCatalog(){
+    if(typeof fetch!=='function')return Promise.resolve(undefined);
+    var rpcId='vr-settings-catalog-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+    return fetch('/api/models/catalog',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:rpcId,method:'models/catalog',payload:{args:{}}})}).then(function(response){return response&&response.ok?response.json():undefined;}).then(function(body){var result=body&&body.result;return result&&result.ok===true?{ok:true,value:result.value}:undefined;}).catch(function(){return undefined;});
+  }
   function hasOwn(value,key){return !!value&&typeof value==='object'&&!Array.isArray(value)&&Object.prototype.hasOwnProperty.call(value,key);}
   function same(a,b){try{return JSON.stringify(a)===JSON.stringify(b);}catch(_){return false;}}
   function bool(value){return value===true||value==='true';}
@@ -125,19 +161,22 @@ export const SETTINGS_IA_CLIENT_PRELUDE = String.raw`(function(){
       function loadCatalog(){
         var generation=++catalogGen.current;
         setCatalog(function(previous){return {status:'loading',groups:previous&&previous.groups?previous.groups:[],failures:[]};});
-        try{
-          var connection=props&&typeof props.getConnection==='function'?props.getConnection():undefined;
-          var models=connection&&connection.api&&connection.api.llm&&connection.api.llm.models;
-          var catalogSource=connection&&connection.api&&connection.api.llm;
-          if(typeof models!=='function'){
-            var remote=props&&props.remote,modelsNamespace=remote&&remote.models,session=remote&&remote.session;
-            if(modelsNamespace&&typeof modelsNamespace.catalog==='function'){models=function(){return modelsNamespace.catalog();};}
-            else if(session&&typeof session.modelCatalog==='function'){models=function(){return session.modelCatalog();};}
-            else if(remote&&typeof remote.invoke==='function'){models=function(){return remote.invoke('models/catalog',{});};}
-          }
-          if(typeof models!=='function'){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:tx('连接服务不可用','Connection service unavailable')});return Promise.resolve();}
-          return Promise.resolve(models.call(catalogSource,{})).then(function(body){if(generation!==catalogGen.current)return;var value=typeof helpers.unwrapModelsResult==='function'?helpers.unwrapModelsResult(body):rpcValue(body);if(value&&typeof value==='object'&&value.ok===true&&value.value&&typeof value.value==='object'){value=value.value;}var groups=value&&Array.isArray(value.groups)?value.groups:[],failures=value&&Array.isArray(value.failures)?value.failures:[];setCatalog({status:groups.length?'ready':failures.length?'error':'ready',groups:groups,failures:failures,error:groups.length||!failures.length?undefined:tx('模型目录加载失败','Model catalog failed')});},function(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});});
-        }catch(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});return Promise.resolve();}
+        var readHost=function(){
+          try{
+            var connection=props&&typeof props.getConnection==='function'?props.getConnection():undefined;
+            var models=connection&&connection.api&&connection.api.llm&&connection.api.llm.models;
+            var catalogSource=connection&&connection.api&&connection.api.llm;
+            if(typeof models!=='function'){
+              var remote=props&&props.remote,modelsNamespace=remote&&remote.models,session=remote&&remote.session;
+              if(modelsNamespace&&typeof modelsNamespace.catalog==='function'){models=function(){return modelsNamespace.catalog();};}
+              else if(session&&typeof session.modelCatalog==='function'){models=function(){return session.modelCatalog();};}
+              else if(remote&&typeof remote.invoke==='function'){models=function(){return remote.invoke('models/catalog',{});};}
+            }
+            if(typeof models!=='function')return readNativeCatalog();
+            return Promise.resolve(models.call(catalogSource,{})).then(function(body){var base=unwrapCatalog(body);if(arr(base.groups).length||arr(base.failures).length)return body;return readNativeCatalog();},function(){return readNativeCatalog();});
+          }catch(_){return readNativeCatalog();}
+        };
+        return Promise.all([readHost(),readLiveCatalog()]).then(function(results){if(generation!==catalogGen.current)return;var base=unwrapCatalog(results[0]);var value=mergeLiveCatalog(base,results[1]);var groups=arr(value.groups),failures=arr(value.failures);setCatalog({status:groups.length?'ready':failures.length?'error':'ready',groups:groups,failures:failures,error:groups.length||!failures.length?undefined:tx('模型目录加载失败','Model catalog failed')});},function(error){if(generation===catalogGen.current)setCatalog({status:'error',groups:[],failures:[],error:error&&error.message?error.message:String(error)});});
       }
       function loadCapabilities(silent){
         if(typeof fetch!=='function')return Promise.resolve();var generation=++capsGen.current;if(!silent)setCaps(function(previous){return {status:'loading',capabilities:previous&&previous.capabilities?previous.capabilities:{},builtinFallback:previous&&previous.builtinFallback?previous.builtinFallback:[],anonymousRpmPerModel:previous&&previous.anonymousRpmPerModel||2};});

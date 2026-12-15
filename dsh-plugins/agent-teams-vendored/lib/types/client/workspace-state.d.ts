@@ -17,3 +17,7 @@ export declare function createWorkspaceState(): {
 export type WorkspaceActivityState = ReturnType<typeof createWorkspaceState>;
 /** Records restored at mount never reopen a closed tab; new teams are announced once. */
 export declare function createTeamDiscovery(): (teams: readonly ActivityTeam[]) => string | undefined;
+/** Whether one live team snapshot is a staged DAG waiting for the user's approval. */
+export declare function awaitingPlanApproval(team: ActivityTeam): boolean;
+/** Announce the arrival of a reviewable plan once, never on mount/restored state. */
+export declare function createPlanReviewDiscovery(): (teams: readonly ActivityTeam[]) => string | undefined;

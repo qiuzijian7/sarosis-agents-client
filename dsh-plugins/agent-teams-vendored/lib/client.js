@@ -5886,6 +5886,22 @@
 					return added;
 				};
 			}
+			/** Whether one live team snapshot is a staged DAG waiting for the user's approval. */
+			function awaitingPlanApproval(team) {
+				return team.phase === "staged" && (team.planReviewState === void 0 || team.planReviewState === "awaiting_review") && team.members.length > 0 && team.tasks.length > 0;
+			}
+			/** Announce the arrival of a reviewable plan once, never on mount/restored state. */
+			function createPlanReviewDiscovery() {
+				let restored = false;
+				let announced = /* @__PURE__ */ new Set();
+				return (teams) => {
+					const ready = new Set(teams.filter(awaitingPlanApproval).map((team) => team.teamId));
+					const added = restored ? teams.find((team) => ready.has(team.teamId) && !announced.has(team.teamId))?.teamId : void 0;
+					announced = ready;
+					restored = true;
+					return added;
+				};
+			}
 			//#endregion
 			//#region \0dsh-css:src/client/WorkspaceActivity.module.css.mjs
 			var WorkspaceActivity_module_css_default = {
@@ -5936,6 +5952,7 @@
 				const targets = (0, react.useSyncExternalStore)(subscribeActivityMonitorTargets, getActivityMonitorTargetsSnapshot);
 				const currentTargets = (0, react.useMemo)(() => targets.filter((target) => target.sessionId === current), [targets, current]);
 				const discover = (0, react.useMemo)(() => createTeamDiscovery(), [current]);
+				const discoverPlanReview = (0, react.useMemo)(() => createPlanReviewDiscovery(), [current]);
 				(0, react.useEffect)(() => {
 					if (current === void 0) return;
 					state.status(current, "loading");
@@ -5953,6 +5970,13 @@
 								state.select(current, added);
 								sidebar.openTab(TEAM_TAB_KIND);
 							}
+							// A staged roster/DAG is the moment the user must review and approve.
+							// Open the native team tab once, even if the right column was closed.
+							const review = discoverPlanReview(update.teams.filter((team) => team.captainSessionId === current));
+							if (review !== void 0 && sidebar.mounted.getSnapshot() === current) {
+								state.select(current, review);
+								sidebar.openTab(TEAM_TAB_KIND);
+							}
 						}
 					});
 					return () => {
@@ -5962,6 +5986,7 @@
 					current,
 					currentTargets,
 					discover,
+					discoverPlanReview,
 					sidebar,
 					state
 				]);
