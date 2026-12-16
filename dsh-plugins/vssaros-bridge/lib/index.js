@@ -10,7 +10,7 @@ import { createRunsApprovalGate, createRunsService } from './runs.js';
 import { createSessionRootBindings, describeRootChange } from './sessionRoots.js';
 import { CREDIT_RECORD_TYPE, createCreditLedger, creditProjection, observeStream } from './credit.js';
 import { createTofService, openExternalUrl, tofToolDefinitions } from './tof.js';
-import { buildRouteProfile, routeReasoningDefault, sameProfile } from './providerProfile.js';
+import { buildRouteProfile, planProviderRoutes, routeReasoningDefault, sameProfile } from './providerProfile.js';
 import { CODEBUDDY_ROUTE, createCodeBuddyService } from './codebuddy.js';
 import { createLightAIService } from './lightai.js';
 import { createAgentLensListener, readConfig as readAgentLensConfig } from './agentlens.js';
@@ -82,6 +82,9 @@ const IDLE_TTL_DEFAULT_MS = 30 * 60_000;
 const ROUTE_WRITE_STREAK_LIMIT = 2;
 /** route → 连续"写不进去"的轮数（模块级：跨 sync 调用累计） */
 const routeWriteStreak = new Map();
+/** 客户端注册代次：每次注册后首轮 providers.sync 无条件留一条日志（2026-12-16 P1）。 */
+let syncGeneration = 0;
+let lastSyncGeneration = -1;
 
 const OWNER_STALE_MS = 3 * 20_000;
 /** 看门狗的巡检间隔（比阈值小一个数量级 ⇒ 够及时，且几乎不耗 CPU ✓）。 */
@@ -250,7 +253,7 @@ export function apply(ctx, config = {}) {
 	 * @param {Record<string, {models?: Array<{id:string}>}>} candidates 路由 → 画像（只用 models）
 	 * @returns {Promise<string|undefined>} 日志用说明；没改写 ⇒ undefined
 	 */
-	async function alignDefaultModel(candidates) {
+	async function alignDefaultModel(candidates, removedRoutes = []) {
 		const { llm } = ctx;
 		try {
 			const defaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined;
@@ -265,7 +268,9 @@ export function apply(ctx, config = {}) {
 				.map(route => ({ route, models: candidates[route]?.models ?? [] }))
 				.find(c => c.models.length > 0);
 			const untouchedOfficialDefault = current?.provider === 'deepseek-official';
-			const staleOwnRoute = typeof current?.provider === 'string' && current.provider.startsWith('vssaros-') && !liveRoutes.includes(current.provider);
+			// ★ 2026-12-16（P1）：只有「IDE 显式删除且已经不在线」的路由才算失效；此前按前缀判断，
+			// 用户选中自建的 vssaros- 路由时会被改到 CodeBuddy 上。
+			const staleOwnRoute = typeof current?.provider === 'string' && removedRoutes.includes(current.provider) && !liveRoutes.includes(current.provider);
 			// 官方 provider **仍可用**（用户自己配了 DeepSeek 凭据）⇒ 尊重其默认值，不动。
 			let officialUsable = false;
 			if (untouchedOfficialDefault) {
@@ -1000,6 +1005,7 @@ export function apply(ctx, config = {}) {
 							}
 							registered = { instanceId: String(req.params.instanceId ?? 'unknown'), windows: req.params.windows ?? [] };
 							clients.set(socket, registered);
+							syncGeneration += 1;
 							// 接管 Host 时只在新客户端给出拥有者记录路径时才替换看门狗目标。
 							if (typeof req.params.ownerRecord === 'string' && req.params.ownerRecord) {
 								if (ownerRecordPath !== req.params.ownerRecord) {
@@ -1453,9 +1459,11 @@ export function apply(ctx, config = {}) {
 									console.log(`[vssaros-bridge] route reasoning default: ${line}`);
 								}
 							}
-							// 幂等：语义比对（`sameProfile`，见 ./providerProfile.js）。只比我们管理的字段；残留 vssaros- 路由也算变化
-							// —— 但 **dsh 侧自持路由不算残留**（它本来就不在负载里）✓。
-							const stale = Object.keys(current).filter(k => k.startsWith('vssaros-') && !ours[k] && !DSH_OWNED_ROUTES.has(k));
+							// ★ 2026-12-16（P0）：删除必须由 IDE **显式授权**（`removedRoutes`），不再按 `vssaros-`
+							//   前缀推断所有权 —— 用户在 dsh 设置页自建的同前缀供应商因此原样保留。
+							const removedRoutes = Array.isArray(params.removedRoutes) ? params.removedRoutes : [];
+							const plan = planProviderRoutes(current, ours, removedRoutes, DSH_OWNED_ROUTES);
+							const stale = plan.stale;
 							const diffNotes = stale.map(k => `${k}:stale`);
 							for (const k of Object.keys(ours)) {
 								const why = [];
@@ -1489,23 +1497,16 @@ export function apply(ctx, config = {}) {
 							const changed = diffNotes.length > 0 && !skipStuck;
 							const tMutate = Date.now();
 							if (changed) {
-								const merged = {};
-								for (const [k, v] of Object.entries(current)) {
-									// 非 vssaros- 条目（用户自加）原样保留；**dsh 侧自持路由也原样保留**（不在负载里 ≠ 该删）✓
-									if (!k.startsWith('vssaros-') || DSH_OWNED_ROUTES.has(k)) {
-										merged[k] = v;
-									}
-								}
-								for (const k of Object.keys(ours)) {
-									merged[k] = ours[k];
-								}
+								// ★ 2026-12-16（P1）：路径级写。此前整批 `set(path:['providers'])` 会把现存映射
+								//   全量替换；现在只写「负载里的路由 + 显式删除清单里的路由」，其余键一概不碰。
+								const ops = plan.ops;
 								try {
-									await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers'], value: merged }], desc.revision);
+									await settings.mutate('llm-pi-ai', ops, desc.revision);
 								} catch (e) {
 									// 设置页并发编辑 → 重读 revision 重试一次。
 									if (String(e?.code ?? e?.message ?? e).includes('SETTINGS_CONFLICT')) {
 										const d2 = settings.describe().find(d => d.ns === 'llm-pi-ai');
-										await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers'], value: merged }], d2?.revision);
+										await settings.mutate('llm-pi-ai', ops, d2?.revision);
 									} else {
 										throw e;
 									}
@@ -1523,7 +1524,7 @@ export function apply(ctx, config = {}) {
 								}
 							}
 							Object.assign(candidates, ours);
-							const defaultModelNote = await alignDefaultModel(candidates);
+							const defaultModelNote = await alignDefaultModel(candidates, stale);
 							if (defaultModelNote) {
 								// 进 Host 日志（supervisor 会把它收进 dsh 日志面板）：重启后一眼能看到默认值有没有被改。
 								console.log(`[vssaros-bridge] default model: ${defaultModelNote}`);
@@ -1548,9 +1549,11 @@ export function apply(ctx, config = {}) {
 							}
 							step.probeMs = Date.now() - tProbe;
 							const totalMs = Date.now() - tSync;
-							// 只在"有改写"或"明显慢"时打：sync 内容没变就不该刷屏（与 route reasoning 那行同一纪律 ✓）。
-							if (changed || totalMs > 500) {
-								console.log(`[vssaros-bridge] providers.sync timing: cred=${step.credMs}ms describe=${step.describeMs}ms mutate=${step.mutateMs}ms(changed=${changed}${changed ? ` diffs=[${diffNotes.join(', ')}]` : ''}) defaultModel=${step.defaultMs}ms modelsProbe=${step.probeMs}ms total=${totalMs}ms`);
+							// ★ 2026-12-16（P1）：桥连上后的首轮同步无条件留痕，并把「删了谁 / 保了谁」写进日志
+							//   —— 此前 no-op 时一个字都不打，"自定义模型什么时候被覆盖"无从排查。
+							if (lastSyncGeneration !== syncGeneration || changed || totalMs > 500) {
+								lastSyncGeneration = syncGeneration;
+								console.log(`[vssaros-bridge] providers.sync timing: cred=${step.credMs}ms describe=${step.describeMs}ms mutate=${step.mutateMs}ms(changed=${changed}${changed ? ` diffs=[${diffNotes.join(', ')}]` : ''}) removed=[${stale.join(', ')}] preserved=[${plan.preserved.join(', ')}] defaultModel=${step.defaultMs}ms modelsProbe=${step.probeMs}ms total=${totalMs}ms`);
 							}
 							return { routes: Object.keys(ours), unchanged: !changed, providersOnline: online, modelsOnline, ...(defaultModelNote ? { defaultModel: defaultModelNote } : {}) };
 						};

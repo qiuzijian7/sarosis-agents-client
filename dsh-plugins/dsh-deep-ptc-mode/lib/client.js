@@ -1430,6 +1430,11 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       const left = Math.max(0, Math.floor(composer.left - PAD_X)), top = Math.max(0, Math.floor(composer.top - PAD_TOP));
       const width = Math.max(1, Math.ceil(Math.min(window.innerWidth, composer.right + PAD_X) - left));
       const height = Math.max(1, Math.ceil(Math.min(window.innerHeight, composer.bottom + PAD_BOTTOM) - top));
+      // The composer moves with streaming text, panels and window chrome; the spark layer is
+      // fixed, so its origin, ember source and live particles must follow it on every frame,
+      // not only on kicks and window resizes. Particles keep viewport coordinates; a composer
+      // shift of (cdx,cdy) therefore needs its existing particles shifted by the same amount.
+      const previous = box;
       if (box?.width !== width || box?.height !== height) {
         canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
         canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
@@ -1438,6 +1443,10 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
       if (box?.left !== left || box?.top !== top) canvas.style.transform = `translate(${left}px,${top}px)`;
       canvas.style.display = '';
       box = { left, top, width, height, composer };
+      if (previous) {
+        const cdx = composer.left - previous.composer.left, cdy = composer.top - previous.composer.top;
+        if (cdx || cdy) for (const part of parts) { part.x += cdx; part.y += cdy; }
+      }
     }
     const kick = () => { if (!raf && !document.hidden) { place(); raf = requestAnimationFrame(frame); } };
     function burst(x, y, count, power) {
@@ -1451,6 +1460,7 @@ ${DARK} .dpt-pv{--cc-surface:var(--dsw-static-neutral-850,#1b1f27);--cc-raised:c
     }
     function frame(now) {
       raf = 0;
+      place();
       if (!box) { parts = []; return; }
       paint.clearRect(0, 0, box.width, box.height);
       // Embers rise from the composer while the agent works.

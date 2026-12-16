@@ -181,57 +181,50 @@ window.__ModuleLoader__.load({
 		const { layoutEdit } = layoutModule.exports;
 		const TAB_ID = 'vssaros-folio:design';
 		const ROUTE = '/x/folio';
-const PROJECT_KEY = 'vssaros-folio.projectRoot';
-function projectRootOf() { try { return window.localStorage.getItem(PROJECT_KEY) || ''; } catch { return ''; } }
-function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PROJECT_KEY, root); } else { window.localStorage.removeItem(PROJECT_KEY); } } catch { /* 忽略隐私模式 */ } }
+		const C = { window: '#161616', panel: '#1e1e1e', raised: '#272727', hover: '#2e2e2e', selected: '#363b41', canvas: '#2a2a2a', line: '#323232', text: '#d2d2d2', dim: '#858585', faint: '#5e5e5e', accent: '#7d9bb8', warning: '#c2b577' };
 
 		function api(path, options = {}) {
-			const root = projectRootOf();
-			const url = root ? ROUTE + path + (path.includes('?') ? '&' : '?') + 'root=' + encodeURIComponent(root) : ROUTE + path;
-			return fetch(url, options).then(async response => {
+			return fetch(ROUTE + path, options).then(async response => {
 				const body = await response.json().catch(() => ({ ok: false, error: '响应不是 JSON' }));
 				if (!response.ok || body.ok === false) { throw new Error(body.error || body.code || ('HTTP ' + response.status)); }
 				return body;
 			});
 		}
 
-		function useFolioState() {
-			const [state, setState] = React.useState({
-				phase: 'loading', message: '', project: null, documents: [], path: '', text: '', savedText: '',
-				mtimeMs: 0, size: { width: 1280, height: 720 }, dirty: false, selection: null, tree: null,
-				zoom: 1, newName: '', diagnostics: [], frameReady: false,
-			});
-			return [state, (patch) => setState(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }))];
-		}
-
 		function FolioDesignerHost(props) {
 			return h(FolioDesigner, props);
 		};
 
-		function FolioDesigner(props) {
-			const [state, update] = useFolioState();
-			const [bootKey, setBootKey] = React.useState(0);
-			const [pickerOpen, setPickerOpen] = React.useState(false);
-			const [pickerProjects, setPickerProjects] = React.useState([]);
-			const [pickerInput, setPickerInput] = React.useState('');
-			const [pickerError, setPickerError] = React.useState('');
+		function FolioDesigner() {
+			const [state, setState] = React.useState({
+				phase: 'loading', message: '', documents: [], path: '', text: '', savedText: '',
+				mtimeMs: 0, size: { width: 1280, height: 720 }, dirty: false, tree: null, frameReady: false,
+			});
+			const update = React.useCallback(patch => setState(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) })), []);
+			const [mode, setMode] = React.useState('edit');
+			const [launching, setLaunching] = React.useState(false);
 			const frameRef = React.useRef(null);
 			const bootPayloadRef = React.useRef(null);
 			const nonceRef = React.useRef('folio-' + Math.random().toString(36).slice(2));
 			const stateRef = React.useRef(state);
 			stateRef.current = state;
-			const uiRef = React.useRef(null);
+			const modeRef = React.useRef(mode);
+			modeRef.current = mode;
 			const post = React.useCallback((type, payload = {}) => {
 				const frame = frameRef.current;
 				if (frame && frame.contentWindow) {
 					frame.contentWindow.postMessage({ source: FRAME_CONTRACT.host, nonce: nonceRef.current, type, payload }, '*');
 				}
 			}, []);
-			const sendViewport = React.useCallback((fullscreen = false) => {
+			const sendViewport = React.useCallback(() => {
 				const frame = frameRef.current;
 				const rect = frame ? frame.getBoundingClientRect() : null;
-				post('viewport', { width: rect ? rect.width : window.innerWidth, height: rect ? rect.height : window.innerHeight, fullscreen });
+				post('viewport', { width: rect ? rect.width : window.innerWidth, height: rect ? rect.height : window.innerHeight, fullscreen: true });
 			}, [post]);
+			const refreshRecent = React.useCallback(async () => {
+				try { const list = await api('/api/recent'); update({ documents: list.documents || [] }); }
+				catch (error) { update({ message: String(error.message || error) }); }
+			}, []);
 			const openDocument = React.useCallback(async (path, text, mtimeMs, size) => {
 				const current = stateRef.current;
 				if (current.dirty && current.path !== path && !window.confirm('当前界面有未保存改动，切换后会丢失草稿。继续吗？')) { return; }
@@ -242,26 +235,9 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 					const loaded = await api('/api/document?path=' + encodeURIComponent(path));
 					documentText = loaded.text; baseline = loaded.mtimeMs; dimensions = loaded.size;
 				}
-				update({ path, text: documentText, savedText: documentText, mtimeMs: baseline, size: dimensions || { width: 1280, height: 720 }, dirty: false, selection: null, message: '' });
+				update({ path, text: documentText, savedText: documentText, mtimeMs: baseline, size: dimensions || { width: 1280, height: 720 }, dirty: false, message: '' });
 				post('open', { path, text: documentText, size: dimensions });
 			}, [post]);
-
-
-			React.useEffect(() => {
-				const onClick = event => {
-					const button = event.target?.closest?.('[data-vssaros-folio-property-apply]');
-					if (!button) { return; }
-					const key = button.getAttribute('data-vssaros-folio-property-apply');
-					const field = document.querySelector('[data-vssaros-folio-property=' + key + ']');
-					if (!field || !field.value) { return; }
-					const current = stateRef.current;
-					const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: field.value });
-					update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
-					post('draft', { text: result.text });
-				};
-				document.addEventListener('click', onClick, true);
-				return () => document.removeEventListener('click', onClick, true);
-			}, [post, update]);
 
 			React.useEffect(() => {
 				let disposed = false;
@@ -272,43 +248,40 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 						if (!project.ok) { update({ phase: 'error', message: project.error }); return; }
 						const [engine, assets] = await Promise.all([api('/api/engine'), api('/api/assets')]);
 						if (disposed) { return; }
-						update({ phase: 'renderer', project, documents: project.documents || [] });
+						update({ phase: 'renderer', documents: project.recent?.length ? project.recent : (project.documents || []).map(path => ({ path })) });
 						bootPayloadRef.current = { script: engine.script, wasm: engine.wasm, assets: assets.assets || [] };
-					post('boot', bootPayloadRef.current);
+						post('boot', bootPayloadRef.current);
 					} catch (error) {
 						if (!disposed) { update({ phase: 'error', message: String(error.message || error) }); }
 					}
 				}
 				boot();
 				return () => { disposed = true; post('dispose'); };
-			}, [post, bootKey]);
+			}, [post]);
 
 			React.useEffect(() => {
 				const onMessage = event => {
 					const data = event.data;
 					if (!data || data.source !== FRAME_CONTRACT.source || data.nonce !== nonceRef.current) { return; }
-						const payload = data.payload || {};
-					if (data.type === 'viewport-request') { sendViewport(uiRef.current.canvasFullscreen); return; }
+					const payload = data.payload || {};
+					if (data.type === 'viewport-request') { sendViewport(); return; }
 					if (data.type === 'ping') {
-					if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
-					sendViewport(uiRef.current.canvasFullscreen);
-				} else if (data.type === 'ready') {
-						update({ phase: 'ready', frameReady: true, message: 'Folio 渲染器 ' + (payload.version || '') + ' 已就绪' });
+						if (bootPayloadRef.current) { post('boot', bootPayloadRef.current); }
+						sendViewport();
+					} else if (data.type === 'ready') {
+						update({ phase: 'ready', frameReady: true });
+						post('mode', { mode: modeRef.current });
 						const current = stateRef.current;
-						post('mode', { mode: uiRef.current.mode === 'play' ? 'play' : 'edit' });
 						if (current.path) { post('open', { path: current.path, text: current.text, size: current.size }); }
-						else if (current.documents[0]) { void openDocument(current.documents[0]).catch(error => update({ message: String(error.message || error) })); }
-					} else if (data.type === 'selection') {
-						update({ selection: payload, tree: payload.tree || stateRef.current.tree });
-						if (payload.id && (ui.mode === 'edit' || payload.mode === 'play')) { setUi(current => ({ ...current, rightBottom: 'Properties' })); }
+						else if (current.documents[0]) { void openDocument(current.documents[0].path || current.documents[0]).catch(error => update({ message: String(error.message || error) })); }
 					} else if (data.type === 'tree') {
-						update({ tree: payload.tree, diagnostics: payload.diagnostics || [] });
+						update({ tree: payload.tree });
 					} else if (data.type === 'layout') {
 						const current = stateRef.current;
-						if (!current.tree || !payload.id) { return; }
+						if (!current.tree || !payload.id || modeRef.current !== 'edit') { return; }
 						const result = layoutEdit(current.text, current.tree, payload.id, payload.properties);
-				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
-						update({ text: result.text, dirty: true, message: '布局已写入草稿，按保存写回磁盘' });
+						if (!result.changed) { return; }
+						update({ text: result.text, dirty: true });
 						post('draft', { text: result.text });
 					} else if (data.type === 'error') {
 						update({ message: String(payload.message || '预览失败'), phase: 'ready' });
@@ -316,203 +289,59 @@ function setProjectRoot(root) { try { if (root) { window.localStorage.setItem(PR
 				};
 				window.addEventListener('message', onMessage);
 				return () => window.removeEventListener('message', onMessage);
-			}, [openDocument, post]);
+			}, [openDocument, post, sendViewport]);
 
-			const createDocument = async () => {
+			React.useEffect(() => { post('mode', { mode }); }, [mode, post]);
+			React.useEffect(() => {
+				const frame = frameRef.current;
+				if (!frame || typeof ResizeObserver === 'undefined') { return; }
+				const observer = new ResizeObserver(() => sendViewport());
+				observer.observe(frame);
+				return () => observer.disconnect();
+			}, [sendViewport]);
+			const S = {
+				root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.window, color: C.text, font: '12px/1.45 Inter, system-ui, sans-serif', userSelect: 'none' },
+				topbar: { display: 'flex', alignItems: 'center', gap: '8px', height: '38px', padding: '0 10px', background: C.window, borderBottom: '1px solid ' + C.line, flex: 'none' },
+				label: { color: C.dim, fontSize: '11px', whiteSpace: 'nowrap' },
+				button: { font: 'inherit', color: C.text, background: C.raised, border: '1px solid ' + C.line, borderRadius: '4px', height: '24px', padding: '0 9px', cursor: 'pointer', whiteSpace: 'nowrap' },
+				select: { font: 'inherit', color: C.text, background: C.raised, border: '1px solid ' + C.line, borderRadius: '4px', height: '24px', padding: '0 4px', minWidth: '150px', maxWidth: '260px' },
+				segmented: { display: 'flex', border: '1px solid ' + C.line, borderRadius: '4px', overflow: 'hidden', flex: 'none' },
+				segmentedButton: active => ({ font: 'inherit', color: active ? '#ececec' : C.dim, background: active ? C.selected : C.raised, border: 0, height: '22px', padding: '0 11px', cursor: 'pointer' }),
+				canvas: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas, position: 'relative' },
+				frame: { border: 0, width: '100%', height: '100%', display: 'block', background: C.canvas },
+				status: { color: C.warning, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+				spacer: { flex: 1 },
+			};
+			const launchStudio = async () => {
+				if (launching) { return; }
+				setLaunching(true);
 				try {
-					const created = await api('/api/document', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: state.newName || 'untitled' }) });
-					const project = await api('/api/project');
-					update({ documents: project.documents || [], newName: '' });
-					await openDocument(created.path, created.text, created.mtimeMs, created.size);
+					const result = await api('/api/launch-studio', { method: 'POST' });
+					update({ message: result.launched === false ? (result.reason || 'Folio Studio 已启动') : 'Folio Studio 已启动' });
 				} catch (error) { update({ message: String(error.message || error) }); }
+				finally { setLaunching(false); }
 			};
-			const saveDocument = async () => {
-				const current = stateRef.current;
-				if (!current.path) { return; }
-				try {
-					const saved = await api('/api/document?path=' + encodeURIComponent(current.path) + '&expectedMtimeMs=' + encodeURIComponent(current.mtimeMs), {
-						method: 'PUT', headers: { 'content-type': 'text/plain; charset=utf-8' }, body: current.text,
-					});
-					update({ savedText: current.text, dirty: false, mtimeMs: saved.mtimeMs, message: '已保存到 ' + current.path });
-				} catch (error) { update({ message: String(error.message || error) }); }
-			};
-			const setText = text => update({ text, dirty: text !== stateRef.current.savedText, message: '' });
-			const setZoom = zoom => { update({ zoom }); post('zoom', { scale: zoom }); };
-		const C = { window: '#161616', panel: '#1e1e1e', raised: '#272727', hover: '#2e2e2e', selected: '#363b41', canvas: '#2a2a2a', line: '#323232', text: '#d2d2d2', dim: '#858585', faint: '#5e5e5e', accent: '#7d9bb8', warning: '#c2b577', error: '#c77878', mono: "'Roboto Mono', Consolas, Menlo, monospace" };
-		const S = {
-			root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.window, color: C.text, font: '12px/1.45 Inter, system-ui, sans-serif', userSelect: 'none' },
-			topbar: { display: 'flex', alignItems: 'center', gap: '8px', height: '38px', padding: '0 10px', background: C.window, borderBottom: '1px solid ' + C.line, flex: 'none' },
-			brand: { fontWeight: 650, letterSpacing: '.01em', marginRight: '6px' },
-			button: { font: 'inherit', color: C.text, background: C.raised, border: '1px solid ' + C.line, borderRadius: '4px', height: '24px', padding: '0 9px', cursor: 'pointer', whiteSpace: 'nowrap' },
-			input: { font: 'inherit', color: C.text, background: C.raised, border: '1px solid ' + C.line, borderRadius: '4px', height: '24px', padding: '0 7px' },
-			select: { font: 'inherit', color: C.text, background: C.raised, border: '1px solid ' + C.line, borderRadius: '4px', height: '24px', padding: '0 4px', minWidth: '130px' },
-			segmented: { display: 'flex', border: '1px solid ' + C.line, borderRadius: '4px', overflow: 'hidden', flex: 'none' },
-			segmentedButton: active => ({ font: 'inherit', color: active ? '#ececec' : C.dim, background: active ? C.selected : C.raised, border: 0, height: '22px', padding: '0 11px', cursor: 'pointer' }),
-			status: { color: C.dim, marginLeft: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-			spacer: { flex: 1 },
-			version: { color: C.faint, fontFamily: C.mono, fontSize: '11px', background: 'none', border: 0, padding: '2px 4px', cursor: 'pointer' },
-			workspace: { position: 'relative', flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' },
-			left: { width: '210px', flex: 'none', background: C.panel, borderRight: '1px solid ' + C.line, display: 'flex', flexDirection: 'column', minHeight: 0 },
-			right: { width: '270px', flex: 'none', background: C.panel, borderLeft: '1px solid ' + C.line, display: 'flex', flexDirection: 'column', minHeight: 0 },
-			center: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 },
-			group: { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden', background: C.panel },
-			groupFill: { flex: 1 },
-			groupBottom: { flex: '0 0 31%', minHeight: '140px', borderTop: '1px solid ' + C.line },
-			tabs: { display: 'flex', alignItems: 'stretch', height: '28px', flex: 'none', background: C.window, borderBottom: '1px solid ' + C.line, overflowX: 'auto', overflowY: 'hidden' },
-			tab: active => ({ font: 'inherit', color: active ? '#e2e2e2' : C.dim, background: active ? C.panel : 'transparent', border: 0, borderRight: '1px solid ' + C.line, padding: '0 12px', cursor: 'pointer', whiteSpace: 'nowrap' }),
-			panel: { flex: 1, minHeight: 0, overflow: 'auto', padding: '8px', background: C.panel, color: C.text },
-			panelTitle: { fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.08em', color: C.dim, margin: '2px 0 6px' },
-			row: { display: 'flex', alignItems: 'center', gap: '5px', height: '22px', padding: '0 8px', whiteSpace: 'nowrap', overflow: 'hidden', cursor: 'default' },
-			rowSelected: { background: C.selected, color: '#f0f0f0' },
-			treeName: { color: '#a8b8c8' },
-			treeId: { color: '#b8a8c8' },
-			treeText: { color: C.dim, marginLeft: '6px' },
-			canvas: { flex: 1, minHeight: 0, overflow: 'auto', background: C.canvas, position: 'relative' },
-			frame: () => ({ border: 0, width: ui.canvasFullscreen ? '100vw' : state.size.width + 20, height: ui.canvasFullscreen ? 'calc(100vh - 38px)' : state.size.height + 20, display: 'block', background: C.canvas }),
-			code: { width: '100%', height: '100%', minHeight: 0, resize: 'none', padding: '8px', background: C.panel, color: C.text, border: 0, fontFamily: C.mono, fontSize: '12px', lineHeight: 1.45, outline: 'none', userSelect: 'text' },
-			propertyRow: { display: 'flex', alignItems: 'center', height: '24px', gap: '6px', borderBottom: '1px solid ' + C.line },
-			propertyName: { width: '96px', color: C.dim, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis' },
-			propertyValue: { flex: 1, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: C.mono },
-			problem: { display: 'flex', gap: '8px', padding: '4px 2px', borderBottom: '1px solid ' + C.line, color: C.text },
-			hintbar: { display: 'flex', alignItems: 'center', gap: '12px', height: '22px', padding: '0 8px', borderTop: '1px solid ' + C.line, color: C.dim, fontSize: '12px', flex: 'none' },
-			hint: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-			link: { font: 'inherit', color: C.text, background: 'none', border: 0, padding: 0, cursor: 'pointer' },
+			const basename = value => String(value || '').split(/[\\/]/).pop();
+			const frameDoc = frameHtml().replace("window.__VSSAROS_FOLIO_NONCE__ = window.__VSSAROS_FOLIO_NONCE__ || ''", 'window.__VSSAROS_FOLIO_NONCE__ = ' + JSON.stringify(nonceRef.current) + ';');
+			return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' },
+				h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
+					h('span', { style: S.label }, '最新修改'),
+					h('select', { style: S.select, value: state.path, title: '切换最近修改的 RML 文件', 'data-vssaros-folio': 'recent', onFocus: () => void refreshRecent(), onChange: event => { const path = event.target.value; if (path) { void openDocument(path).catch(error => update({ message: String(error.message || error) })); } } },
+						state.documents.length ? state.documents.map(item => h('option', { key: item.path || item, value: item.path || item }, basename(item.path || item))) : h('option', { value: '' }, state.phase === 'loading' ? '正在发现 RML…' : '暂无 RML')),
+					h('div', { style: S.segmented, role: 'group', 'aria-label': 'Canvas mode' }, h('button', { style: S.segmentedButton(mode === 'edit'), onClick: () => setMode('edit'), title: 'Select and edit elements', 'data-vssaros-folio': 'mode-edit' }, 'Edit'), h('button', { style: S.segmentedButton(mode === 'play'), onClick: () => setMode('play'), title: 'Interact with the document as a player would', 'data-vssaros-folio': 'mode-play' }, 'Play')),
+					h('span', { style: S.status, title: state.message || 'Status', 'data-vssaros-folio': 'status' }, ''),
+					h('span', { style: S.spacer }),
+					h('button', { style: S.button, disabled: launching, onClick: launchStudio, title: '启动已安装的 Folio Studio.exe', 'data-vssaros-folio': 'launch-studio' }, launching ? '正在开启…' : '开启 Folio Studio')),
+				h('div', { style: S.canvas, 'data-vssaros-folio': 'preview' },
+					h('iframe', { ref: frameRef, style: S.frame, title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' })),
+				state.message ? h('div', { style: { ...S.status, height: '22px', padding: '0 10px', flex: 'none', borderTop: '1px solid ' + C.line }, role: 'status', 'data-vssaros-folio': 'message' }, state.message) : null);
 		};
-			const openPicker = async () => {
-				setPickerError(''); setPickerInput(projectRootOf()); setPickerOpen(true);
-				try { const list = await api('/api/projects'); setPickerProjects(list.projects || []); } catch (error) { setPickerError(String(error.message || error)); }
-			};
-			const chooseRoot = async root => {
-				const value = String(root || '').trim(); if (!value) { setPickerError('请填写项目根目录'); return; }
-				try {
-					const checked = await api('/api/project?root=' + encodeURIComponent(value));
-					if (!checked.ok) { setPickerError(checked.error || '该目录不是有效的 Folio 项目'); return; }
-					setProjectRoot(value); setPickerOpen(false); setPickerError('');
-					update({ path: '', text: '', savedText: '', dirty: false, selection: null, tree: null, phase: 'loading', message: '正在打开 ' + value });
-					post('dispose'); setBootKey(current => current + 1);
-				} catch (error) { setPickerError(String(error.message || error)); }
-			};
-			const pickerLayer = pickerOpen ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: '#000a', display: 'flex', alignItems: 'center', justifyContent: 'center' }, 'data-vssaros-folio': 'project-picker' },
-				h('div', { style: { width: '520px', maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', background: C.window, border: '1px solid ' + C.line, borderRadius: '8px', padding: '16px', color: C.text } },
-					h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: '10px' } }, h('b', { style: { fontSize: '14px' } }, 'Open Folio project'), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setPickerOpen(false) }, '✕')),
-					h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '10px' } }, '选择已发现的 Folio 项目，或手动输入包含 UI/ 与 Plugins/Folio 的项目根目录。'),
-					pickerProjects.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' } }, pickerProjects.map((item, index) => h('button', { key: index, style: { ...S.button, height: 'auto', padding: '7px 9px', textAlign: 'left', whiteSpace: 'normal', wordBreak: 'break-all', opacity: item.ok ? 1 : .55 }, disabled: !item.ok, title: item.error || item.root, onClick: () => chooseRoot(item.root) }, item.root + (item.ok ? '' : '（无效：' + (item.error || '') + '）')))) : h('div', { style: { color: C.dim, fontSize: '11px', marginBottom: '12px' } }, '正在查找项目…'),
-					h('div', { style: { display: 'flex', gap: '6px' } }, h('input', { style: { ...S.input, flex: 1 }, value: pickerInput, placeholder: 'F:/path/to/project', onChange: event => setPickerInput(event.target.value) }), h('button', { style: S.button, onClick: () => chooseRoot(pickerInput) }, 'Open')),
-					pickerError ? h('div', { style: { color: C.warning, fontSize: '11px', marginTop: '10px' } }, pickerError) : null
-				)
-			) : null;
-		const TABS = { left: ['Files', 'Library'], center: ['Canvas', 'Docs'], bottom: ['Code', 'Problems', 'Activity', 'Screen Reader', 'Terminal'], rightTop: ['Outline'], rightBottom: ['Properties', 'Data'] };
-		const [ui, setUi] = React.useState({ left: 'Files', center: 'Canvas', bottom: 'Code', rightTop: 'Outline', rightBottom: 'Properties', mode: 'edit', canvasFullscreen: false });
-		uiRef.current = ui;
-		const [hint, setHint] = React.useState('');
-		const [messagesOpen, setMessagesOpen] = React.useState(false);
-		const [messages, setMessages] = React.useState([]);
-		React.useEffect(() => { if (state.message) { setMessages(list => [...list.slice(-19), state.message]); } }, [state.message]);
-		React.useEffect(() => {
-			post('mode', { mode: ui.mode === 'play' ? 'play' : 'edit' });
-		}, [ui.mode, post]);
-		React.useEffect(() => {
-			const timer = window.setTimeout(() => sendViewport(ui.canvasFullscreen), ui.canvasFullscreen ? 600 : 0);
-			return () => window.clearTimeout(timer);
-		}, [ui.canvasFullscreen, state.size.width, state.size.height, sendViewport]);
-		React.useEffect(() => {
-			const frame = frameRef.current;
-			if (!frame || typeof ResizeObserver === 'undefined') { return; }
-			const observer = new ResizeObserver(() => sendViewport(ui.canvasFullscreen));
-			observer.observe(frame);
-			return () => observer.disconnect();
-		}, [sendViewport, ui.canvasFullscreen]);
-
-		const basename = value => String(value || '').split(/[\\/]/).pop();
-		const tabBar = (key, names) => h('div', { style: S.tabs, 'data-vssaros-folio-tabs': key }, names.map(name => h('button', { key: name, style: S.tab(ui[key] === name), title: 'Show ' + name + ' panel', onClick: () => setUi(current => ({ ...current, [key]: name })), 'data-vssaros-folio-tab': name }, name)));
-		const title = text => h('div', { style: S.panelTitle }, text);
-		const frameDoc = frameHtml().replace("window.__VSSAROS_FOLIO_NONCE__ = window.__VSSAROS_FOLIO_NONCE__ || ''", 'window.__VSSAROS_FOLIO_NONCE__ = ' + JSON.stringify(nonceRef.current) + ';');
-		const nodeRows = (node, depth = 0, path = '') => {
-			if (!node) { return []; }
-			const id = path || node.id || '';
-			const classes = String(node.attributes?.class || '').split(/\s+/).filter(Boolean);
-			const out = [h('div', { key: id || 'root', title: id || 'body', style: { ...S.row, ...(state.selection?.id === id ? S.rowSelected : {}), paddingLeft: 6 + depth * 12 }, onClick: () => post('select', { id }) },
-				h('span', { style: S.treeName }, id === '' ? 'body' : (node.tag || 'div')),
-				node.attributes?.id ? h('span', { style: S.treeId }, '#' + node.attributes.id) : null,
-				classes.slice(0, 2).map(name => h('span', { key: name, style: { color: '#a8b8a8' } }, '.' + name)),
-				node.text?.trim() ? h('span', { style: S.treeText }, node.text.trim().slice(0, 30)) : null)];
-			for (const [index, child] of (node.children || []).entries()) { out.push(...nodeRows(child, depth + 1, id === '' ? String(index) : id + '/' + index)); }
-			return out;
-		};
-		const propertiesBody = () => {
-			const selection = state.selection || {};
-			const computed = selection.inspection?.computed || {};
-			const rect = selection.rect || [];
-			const editable = ui.mode === 'edit' && !!selection.id && !!state.tree;
-			const fields = ['left', 'top', 'width', 'height'];
-			const readonly = ['display', 'position', 'font-size', 'color'];
-			const commit = (key, value) => {
-				const current = stateRef.current;
-				if (!current.selection?.id || !current.tree) { return; }
-				const result = layoutEdit(current.text, current.tree, current.selection.id, { [key]: value });
-				if (!result.changed) { setHint('布局属性未写入草稿：' + (result.reason || '未映射')); return; }
-				update({ text: result.text, dirty: result.text !== current.savedText, message: key + ' 已写入草稿，按保存写回磁盘' });
-				post('draft', { text: result.text });
-			};
-			const rows = [];
-			if (!selection.id) { rows.push(h('div', { key: 'empty', style: { color: C.dim, padding: '8px' } }, 'Select an element on the canvas or in Outline.')); }
-			else {
-				rows.push(h('div', { key: 'selected', style: S.propertyRow }, h('span', { style: S.propertyName }, 'element'), h('span', { style: S.propertyValue }, selection.inspection?.tag || selection.id)));
-				for (const key of fields) {
-					rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key),
-						h('input', { key: key + ':' + (computed[key] || ''), style: { ...S.input, flex: 1, minWidth: 0, height: '20px', background: editable ? C.raised : 'transparent', border: editable ? '1px solid ' + C.line : 0, fontFamily: C.mono },
-						disabled: !editable, defaultValue: computed[key] === '-' ? '' : (computed[key] || ''), placeholder: '-', 'data-vssaros-folio-property': key,
-						onKeyDown: event => { if (event.key === 'Enter') { event.target.blur(); event.preventDefault(); } },
-						onBlur: event => { if (event.target.value && event.target.value !== (computed[key] || '')) { commit(key, event.target.value); } } })), h('button', { key: key + ':apply', style: { ...S.button, height: '20px', padding: '0 6px' }, 'data-vssaros-folio-property-apply': key, onClick: () => { const field = document.querySelector('[data-vssaros-folio-property=' + key + ']'); if (field && field.value) { commit(key, field.value); } } }, '✓'));
-				}
-				for (const key of readonly) { rows.push(h('div', { key, style: S.propertyRow }, h('span', { style: S.propertyName }, key), h('span', { style: S.propertyValue }, String(computed[key] || '-')))); }
-				rows.push(h('div', { key: 'rect', style: S.propertyRow }, h('span', { style: S.propertyName }, 'rect'), h('span', { style: S.propertyValue }, rect.length ? rect.map(value => Math.round(value)).join(', ') : '-')));
-			}
-			return h('div', { style: { ...S.panel, padding: '4px 8px' }, 'data-vssaros-folio': 'inspector' }, rows);
-		};
-
-		const body = name => {
-			if (name === 'Files') { return h('div', { style: S.panel, 'data-vssaros-folio': 'files' }, title('UI / screens'), state.documents.map(path => h('div', { key: path, title: path, style: { ...S.row, ...(state.path === path ? S.rowSelected : {}) }, onClick: () => void openDocument(path).catch(error => update({ message: String(error.message || error) })), 'data-vssaros-folio-file': path }, '▸ ', basename(path), state.dirty && state.path === path ? h('span', { style: { color: C.accent } }, '●') : null)), h('div', { style: { ...S.row, marginTop: '8px', color: C.dim } }, 'New document:'), h('input', { style: S.input, value: state.newName, placeholder: 'name.rml', onChange: event => update({ newName: event.target.value }) }), h('button', { style: { ...S.button, marginTop: '6px' }, onClick: createDocument, 'data-vssaros-folio': 'create' }, 'New Document…')); }
-			if (name === 'Library') { return h('div', { style: S.panel }, title('Recipes'), h('div', { style: S.row }, '▸ Default screen'), h('div', { style: S.row }, '▸ HUD'), title('Engine'), h('div', { style: S.row }, 'Folio Studio WASM')); }
-			if (name === 'Outline') { return h('div', { style: { ...S.panel, padding: '4px 0' }, 'data-vssaros-folio': 'outline' }, state.tree ? nodeRows(state.tree) : h('div', { style: { color: C.dim, padding: '10px' } }, 'No document.')); }
-			if (name === 'Properties') { return propertiesBody(); }
-
-			if (name === 'Problems') { return h('div', { style: S.panel }, state.diagnostics?.length ? state.diagnostics.slice(0, 12).map((entry, index) => h('div', { key: index, style: S.problem, title: entry.message }, h('span', { style: { color: entry.severity === 'error' ? C.error : C.warning } }, entry.severity || 'note'), h('span', null, entry.message), h('span', { style: { color: C.dim, fontFamily: C.mono } }, entry.code))) : h('div', { style: { color: C.dim, padding: '10px' } }, 'No problems.')); }
-			if (name === 'Activity') { return h('div', { style: S.panel }, title('Activity'), h('div', { style: S.row }, state.frameReady ? 'Idle — renderer ready' : 'Waiting for renderer'), h('div', { style: S.row }, 'Documents: ' + state.documents.length)); }
-			if (name === 'Screen Reader') { return h('div', { style: S.panel }, title('Screen Reader'), h('div', { style: { color: C.dim } }, state.path ? basename(state.path) : 'No document open.')); }
-			if (name === 'Terminal') { return h('div', { style: { ...S.panel, fontFamily: C.mono, color: C.dim, userSelect: 'text' } }, 'Folio Studio — offline renderer', '\n', state.message || 'No active build.'); }
-			if (name === 'Docs') { return h('div', { style: { ...S.panel, color: C.dim, lineHeight: 1.7, userSelect: 'text' } }, title('Folio Studio'), 'Edit selects and edits elements. Play interacts with the document. Drag elements or their bottom-right handle to write layout properties back to the RML draft.'); }
-			if (name === 'Data') { return h('div', { style: S.panel }, title('Data'), h('div', { style: { color: C.dim } }, 'No data model open.')); }
-			return h('div', { style: S.panel }, 'No panel.');
-		};
-		const codePanel = h('textarea', { style: S.code, value: state.text, spellCheck: false, 'data-vssaros-folio': 'source', onChange: event => { setText(event.target.value); post('draft', { text: event.target.value }); }, 'aria-label': 'RML 源码' });
-		const canvasInner = h('div', { style: ui.canvasFullscreen ? { flex: 1, minHeight: 0, overflow: 'auto', background: C.window, position: 'relative' } : { position: 'relative' } }, h('iframe', { ref: frameRef, style: S.frame(), title: 'Folio 离线渲染器', sandbox: 'allow-scripts', srcDoc: frameDoc, 'data-vssaros-folio': 'frame' }));
-		const canvasPanel = h('div', { style: ui.canvasFullscreen ? { position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column', background: C.window, color: C.text } : S.canvas, 'data-vssaros-folio': 'preview', onMouseOver: event => setHint(event.target?.closest?.('[title]')?.getAttribute('title') || '') },
-			ui.canvasFullscreen ? h('div', { style: { ...S.topbar, flex: 'none' }, 'data-vssaros-folio': 'canvas-toolbar' }, h('span', { style: S.brand }, 'Folio Studio · Canvas'), h('div', { style: S.segmented }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would' }, 'Play')), h('span', { style: S.spacer }), h('button', { style: S.button, onClick: () => setUi(current => ({ ...current, canvasFullscreen: false })), title: 'Exit canvas fullscreen', 'data-vssaros-folio': 'exit-fullscreen' }, '⤡ Exit Fullscreen')) : null,
-			canvasInner);
-		return h('div', { style: S.root, className: 'studio', 'data-vssaros-folio': 'designer' }, pickerLayer,
-			h('header', { style: S.topbar, 'data-vssaros-folio': 'topbar' },
-				h('span', { style: S.brand }, 'Folio Studio'),
-				h('button', { style: S.button, title: state.project?.root || 'Open a project folder', onClick: openPicker, 'data-vssaros-folio': 'project' }, state.project ? basename(state.project.root) : 'Open project…'),
-				h('button', { style: S.button, title: 'Save (Ctrl+S)', disabled: !state.dirty || !state.path, onClick: saveDocument, 'data-vssaros-folio': 'save' }, state.dirty ? 'Save 1' : 'Saved'),
-				state.dirty ? h('button', { style: S.button, title: 'Revert unsaved changes', onClick: () => { setText(state.savedText); post('draft', { text: state.savedText }); } }, 'Revert') : null,
-				h('div', { style: S.segmented, role: 'group', 'aria-label': 'Canvas mode' }, h('button', { style: S.segmentedButton(ui.mode === 'edit'), onClick: () => { setUi(current => ({ ...current, mode: 'edit' })); post('mode', { mode: 'edit' }); }, title: 'Select and edit elements', 'data-vssaros-folio': 'mode-edit' }, 'Edit'), h('button', { style: S.segmentedButton(ui.mode === 'play'), onClick: () => { setUi(current => ({ ...current, mode: 'play' })); post('mode', { mode: 'play' }); }, title: 'Interact with the document as a player would', 'data-vssaros-folio': 'mode-play' }, 'Play')),
-				h('span', { style: S.status, title: state.message || 'Status', 'data-vssaros-folio': 'status' }, state.message || (state.phase === 'loading' ? 'Discovering Folio project…' : state.phase === 'renderer' ? 'Starting Folio Studio renderer…' : '')),
-				h('span', { style: S.spacer }), h('button', { style: S.button, title: 'Show the canvas fullscreen', onClick: () => setUi(current => ({ ...current, canvasFullscreen: true })), 'data-vssaros-folio': 'fullscreen' }, '⛶ Fullscreen'), h('button', { style: S.version, title: 'Folio Studio 2.1.0 layout', onClick: () => update({ message: 'Folio Studio 2.1.0 layout' }) }, 'v2.1.0')),
-			h('div', { style: S.workspace, 'data-vssaros-folio': 'workspace' },
-				h('div', { style: S.left }, tabBar('left', TABS.left), body(ui.left)),
-				h('div', { style: S.center }, h('div', { style: { ...S.group, ...S.groupFill } }, tabBar('center', TABS.center), ui.center === 'Canvas' ? canvasPanel : body(ui.center)), h('div', { style: { ...S.group, ...S.groupBottom } }, tabBar('bottom', TABS.bottom), ui.bottom === 'Code' ? codePanel : body(ui.bottom))),
-				h('div', { style: S.right }, h('div', { style: { ...S.group, flex: '0 0 46%' } }, tabBar('rightTop', TABS.rightTop), body(ui.rightTop)), h('div', { style: { ...S.group, flex: 1, borderTop: '1px solid ' + C.line } }, tabBar('rightBottom', TABS.rightBottom), body(ui.rightBottom)))),
-			h('footer', { style: S.hintbar, 'data-vssaros-folio': 'hintbar' }, h('span', { style: S.hint, 'data-vssaros-folio': 'hint' }, hint || 'Click preview elements to inspect; drag to adjust layout; use Save to write the RML draft.'), h('button', { style: S.link, title: 'Every status message this session', onClick: () => setMessagesOpen(value => !value) }, 'Messages' + (messages.length ? ' (' + messages.length + ')' : '')),
-				messagesOpen ? h('div', { style: { position: 'absolute', right: '8px', bottom: '26px', width: '360px', maxHeight: '220px', overflow: 'auto', background: C.raised, border: '1px solid ' + C.line, padding: '8px', zIndex: 30, whiteSpace: 'pre-wrap', userSelect: 'text' } }, messages.join('\n') || 'No messages.') : null),
-		);
-	};
 		function activate(ctx) {
 			const install = sidebar => {
 				if (!sidebar || typeof sidebar.registerTab !== 'function') { return () => {}; }
 				try {
 					return sidebar.registerTab({
-						id: TAB_ID, title: 'Folio', description: '不启动 UE 创建、编辑并调整 Folio 界面', order: 85,
+						id: TAB_ID, title: 'Folio', description: 'agent 编辑器的 RML 可视化预览', order: 85,
 						createTab: () => {
 							const instanceId = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
 							return { tab: { id: TAB_ID + ':' + instanceId, type: TAB_ID, title: 'Folio', meta: { instanceId } } };

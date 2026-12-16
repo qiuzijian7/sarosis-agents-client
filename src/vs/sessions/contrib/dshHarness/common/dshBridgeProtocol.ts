@@ -787,6 +787,12 @@ export interface IBridgeProvidersSyncArgs {
 	readonly providers: readonly IBridgeProviderEntry[];
 	/** 凭证写入（`ctx.credentials.set`）；只增/改，不删（路由消失后残留凭证无害）。 */
 	readonly credentials: readonly { readonly ref: string; readonly value: string }[];
+	/**
+	 * **显式要求删除的路由**（2026-12-16：此前桥侧按 `vssaros-` 前缀推断所有权，把用户在
+	 * dsh 设置页自建的同前缀供应商判成残留并删掉）。只列本次同步前由 IDE 推送过、如今不在
+	 * `providers` 里的路由；缺省/空数组 = 不删任何路由。老 IDE 与新桥互通时天然安全。
+	 */
+	readonly removedRoutes?: readonly string[];
 }
 
 export interface IBridgeProvidersSyncResult {
@@ -1084,8 +1090,12 @@ export function validateProvidersSyncArgs(value: unknown): value is IBridgeProvi
 	if (!value || typeof value !== 'object') {
 		return false;
 	}
-	const v = value as { providers?: unknown; credentials?: unknown };
+	const v = value as { providers?: unknown; credentials?: unknown; removedRoutes?: unknown };
 	if (!Array.isArray(v.providers) || v.providers.length > 32 || !Array.isArray(v.credentials) || v.credentials.length > 32) {
+		return false;
+	}
+	if (v.removedRoutes !== undefined && (!Array.isArray(v.removedRoutes) || v.removedRoutes.length > 32
+		|| !v.removedRoutes.every(r => typeof r === 'string' && PROVIDER_ROUTE_RE.test(r)))) {
 		return false;
 	}
 	for (const p of v.providers) {

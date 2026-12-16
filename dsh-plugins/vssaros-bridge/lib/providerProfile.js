@@ -250,3 +250,30 @@ export async function writeOwnedRoute(settings, route, profile) {
 	}
 	return { changed: true, why };
 }
+/**
+ * **路由所有权规划**（2026-12-16，P0）：决定 `providers.sync` 该写什么、该删什么。
+ *
+ * 此前桥侧按 `vssaros-` 前缀推断「哪些路由是 IDE 管理的」，把用户在 dsh 设置页自建的
+ * 同前缀供应商（`vssaros-swtich` 等）判成残留并整批删掉。前缀是命名约定，不是所有权标记；
+ * 现在只有 IDE 显式下发的 `removedRoutes`（它上轮推过、这轮不再推的）才允许删除。
+ *
+ * @param {Record<string, unknown>} current settings 里现存的 providers 映射
+ * @param {Record<string, unknown>} ours 本轮负载构造出的画像
+ * @param {readonly string[]} removedRoutes IDE 显式要求删除的路由
+ * @param {ReadonlySet<string>} ownedRoutes Host 自持、任何情况下都不碰的路由
+ * @returns {{ stale: string[], preserved: string[], ops: Array<{op: string, path: string[], value?: unknown}> }}
+ */
+export function planProviderRoutes(current, ours, removedRoutes, ownedRoutes) {
+	const removable = new Set((removedRoutes ?? []).filter(r => typeof r === "string" && r.startsWith("vssaros-") && !ownedRoutes.has(r)));
+	const stale = Object.keys(current).filter(k => k.startsWith("vssaros-") && !ours[k] && removable.has(k)).sort();
+	const preserved = Object.keys(current).filter(k => k.startsWith("vssaros-") && !ours[k] && !stale.includes(k) && !ownedRoutes.has(k)).sort();
+	const ops = [];
+	for (const route of stale) {
+		ops.push({ op: "unset", path: ["providers", route] });
+	}
+	for (const [route, profile] of Object.entries(ours)) {
+		if (ownedRoutes.has(route)) { continue; }
+		ops.push({ op: "set", path: ["providers", route], value: profile });
+	}
+	return { stale, preserved, ops };
+}

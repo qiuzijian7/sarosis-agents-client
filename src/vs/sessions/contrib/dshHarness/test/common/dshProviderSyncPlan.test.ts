@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { validateProvidersSyncArgs } from '../../common/dshBridgeProtocol.js';
-import { buildProvidersSyncArgs, credentialRefFor, mergeExtensionModels, providerApiFor, providerRouteFor, providersSyncHash } from '../../common/dshProviderSyncPlan.js';
+import { buildProvidersSyncArgs, credentialRefFor, mergeExtensionModels, providerApiFor, providerRouteFor, providersSyncHash, removedRoutesFor } from '../../common/dshProviderSyncPlan.js';
 
 suite('dshProviderSyncPlan（provider 收集整形）', () => {
 	test('同步摘要对相同负载稳定且不包含明文凭据', async () => {
@@ -115,6 +115,32 @@ suite('dshProviderSyncPlan（provider 收集整形）', () => {
 		assert.ok(!validateProvidersSyncArgs(wrap({ 'X-A': 'v\r\nInjected: 1' })));// CRLF 注入
 		assert.ok(!validateProvidersSyncArgs(wrap({ 'X-A': '' })));
 		assert.ok(!validateProvidersSyncArgs(wrap('not-an-object')));
+	});
+
+	test('★ removedRoutes 只列 IDE 上轮推过、本轮不再出现的路由', () => {
+		const previous = ['vssaros-openrouter', 'vssaros-ollama', 'vssaros-codebuddy'];
+		const next = buildProvidersSyncArgs([
+			{ id: 'openrouter', displayName: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', models: [{ id: 'm' }] },
+			{ id: 'custom', displayName: 'Custom', baseURL: 'https://custom.example.com', models: [{ id: 'm' }] },
+		]);
+		assert.deepStrictEqual(removedRoutesFor(previous, next.providers), ['vssaros-codebuddy', 'vssaros-ollama']);
+		assert.deepStrictEqual(buildProvidersSyncArgs([], previous).removedRoutes, previous.slice().sort());
+		assert.deepStrictEqual(buildProvidersSyncArgs([], []).removedRoutes, []);
+		assert.deepStrictEqual(removedRoutesFor(['evil', 'vssaros-ok', 'vssaros-ok'], []), ['vssaros-ok']);
+	});
+
+	test('★ removedRoutes 进入同步摘要与跨进程校验', async () => {
+		const first = buildProvidersSyncArgs([
+			{ id: 'custom', displayName: 'Custom', baseURL: 'https://example.com/v1', models: [{ id: 'm' }] },
+		]);
+		const next = buildProvidersSyncArgs([], ['vssaros-custom']);
+		assert.ok(validateProvidersSyncArgs(first));
+		assert.ok(validateProvidersSyncArgs(next));
+		assert.deepStrictEqual(next.removedRoutes, ['vssaros-custom']);
+		assert.notStrictEqual(await providersSyncHash(first, 0), await providersSyncHash(next, 0));
+		assert.ok(!validateProvidersSyncArgs({ ...first, removedRoutes: ['evil'] }));
+		assert.ok(!validateProvidersSyncArgs({ ...first, removedRoutes: 'vssaros-custom' }));
+		assert.ok(!validateProvidersSyncArgs({ ...first, removedRoutes: new Array(33).fill('vssaros-custom') }));
 	});
 
 	test('负载校验拒绝脏输入', () => {

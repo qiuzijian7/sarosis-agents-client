@@ -86,6 +86,12 @@ export class DshProviderSync extends Disposable {
 	private _running = false;
 	private _again = false;
 	private _lastHash = '';
+	/**
+	 * 上一轮成功推送过的路由（跨桥连接保留）：本轮不再出现时才作为 `removedRoutes` 显式下发。
+	 * 桥侧只删这个清单里的条目，不再按 `vssaros-` 前缀推断所有权（用户在 dsh 设置页自建的
+	 * 同前缀供应商因此不会被误删）。
+	 */
+	private _pushedRoutes: Set<string> = new Set();
 	private _bridgeGeneration = 0;
 	private _lastDiagHash = '';
 	/** "采集偏慢"告警的节流戳（30s 兜底轮询下最多 5 分钟一条）。 */
@@ -269,7 +275,7 @@ export class DshProviderSync extends Disposable {
 					notes.push(`${providerRouteFor(source.id)}: 单源负载未通过 validateProvidersSyncArgs（见函数注释的常见不合规项），已摘除以保住其余 provider`);
 				}
 			}
-			const args = buildProvidersSyncArgs(accepted);
+			const args = buildProvidersSyncArgs(accepted, [...this._pushedRoutes]);
 			const hash = await providersSyncHash(args, bridgeGeneration);
 			if (bridgeGeneration !== this._bridgeGeneration || this._dsh.status.bridge !== 'connected' || hash === this._lastHash) {
 				return;
@@ -279,6 +285,17 @@ export class DshProviderSync extends Disposable {
 			const bridgeMs = Date.now() - tBridge;
 			if (bridgeGeneration === this._bridgeGeneration) {
 				this._lastHash = hash;
+				const nextRoutes = args.providers.map(p => p.route);
+				// 删除清单只在 Host 确认收到/处理后才从历史里移除；失败重试时仍会带上，避免残留。
+				const removed = new Set(args.removedRoutes ?? []);
+				for (const route of removed) {
+					if (!nextRoutes.includes(route)) {
+						this._pushedRoutes.delete(route);
+					}
+				}
+				for (const route of nextRoutes) {
+					this._pushedRoutes.add(route);
+				}
 			}
 			// 诊断：连同**dsh 侧实际服务**的每条路由模型数、默认模型改写结果一起打。
 			// 此前只打路由名，"路由在线但模型为空/被丢"在日志里完全不可见（实测：codebuddy 的

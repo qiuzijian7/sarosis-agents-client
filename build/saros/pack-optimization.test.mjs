@@ -1000,8 +1000,8 @@ test('prepack scrubs trial session data before publishing or reusing a seed', t 
 	assert.equal(fs.existsSync(plugin), true);
 	assertOrdered(source, 'await validateChatSurfaceSeed(profileDir, chatSurfaceSource);\n\tscrubSeedSessions(seed);', 'writeFileSync(markerPath, JSON.stringify');
 	assert.match(source, /scrubSeedSessions\(seed\);\s*writeShippedWorkspaceConfig\(\);/);
-	assert.match(source, /if \(result\.ok\) \{\s*patchDshForgeGithub\(join\(runtimeDir, 'profile-seed', 'profiles', 'vssaros'\)\);\s*scrubSeedSessions\(join\(runtimeDir, 'profile-seed'\)\);/);
-	assert.match(source, /patchDshForgeGithub\(profileDir\);\s*leaveSeedImagesGenInactive\(profileDir\);/);
+	assert.match(source, /if \(result\.ok\) \{\s*patchDshForgeGithub\(join\(runtimeDir, 'profile-seed', 'profiles', 'vssaros'\)\);\s*patchDshQueueReorder\(join\(runtimeDir, 'profile-seed', 'profiles', 'vssaros'\)\);\s*scrubSeedSessions\(join\(runtimeDir, 'profile-seed'\)\);/);
+	assert.match(source, /patchDshForgeGithub\(profileDir\);\s*patchDshQueueReorder\(profileDir\);\s*leaveSeedImagesGenInactive\(profileDir\);/);
 });
 
 test('seed path rewrite synchronizes wanted/current lockfiles and is idempotent', t => {
@@ -1069,6 +1069,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 			let chatFileLinkPatchCalls = 0;
 			let modelEffortPatchCalls = 0;
 			let sessionQueryStabilityPatchCalls = 0;
+			let queueReorderPatchCalls = 0;
 			return runInNewContext(`(async () => {\n${program}\n})()`, {
 				join: path.join, dirname: path.dirname, sep: path.sep, delimiter: path.delimiter,
 				UNSCOPED_SEED_PLUGINS,
@@ -1080,8 +1081,10 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 				patchPiAiUsage() {}, patchDshProfileMoves() {}, patchDshMultiRootAcl() {}, patchDshSessionSurface() {}, patchDshForgeGithub() {},
 				patchDshFullAccessApproval() { approvalPatchCalls++; }, patchDshSkillMenu() {},
 				patchDshChatFileLinks() { chatFileLinkPatchCalls++; },
+				patchDshThinkingLabel() {},
 				patchDshModelEffort() { modelEffortPatchCalls++; },
 				patchDshSessionQueryStability() { sessionQueryStabilityPatchCalls++; },
+				patchDshQueueReorder() { queueReorderPatchCalls++; },
 				patchDshPluginTabs() {}, prune() {}, dirSize: () => 0,
 				assertOfficialExperimentalNames() {}, assertOfficialExperimentalBundles() {},
 				pruneOtherRuntimeVersions: () => [],
@@ -1090,6 +1093,7 @@ test('fresh and reused runtime entry paths discover every unscoped vendored plug
 					assert.equal(chatFileLinkPatchCalls, 1, `apply chat file link patch before seed work (reused=${reused})`);
 					assert.equal(modelEffortPatchCalls, 1, `apply model effort patch before seed work (reused=${reused})`);
 					assert.equal(sessionQueryStabilityPatchCalls, 1, `apply session query stability patch before seed work (reused=${reused})`);
+					assert.equal(queueReorderPatchCalls, 1, `apply queue reorder patch before seed work (reused=${reused})`);
 					return discoverPlugins();
 				},
 				process: { argv: [], platform: 'win32', execPath: 'node.exe', exit: () => { throw new Error('unexpected early exit'); } },

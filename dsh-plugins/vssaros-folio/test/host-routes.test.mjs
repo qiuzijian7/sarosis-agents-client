@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { apply, candidateRoots, inspectFolioProject, resolveFolioProject } from '../lib/index.js';
+import { apply, candidateRoots, inspectFolioProject, launchStudio, resolveFolioProject, studioExecutable } from '../lib/index.js';
 let root, handler, disposeEffect, requests = 0;
 before(async () => {
 	root = await fs.mkdtemp(path.join(os.tmpdir(), 'vssaros-folio-test-'));
@@ -45,6 +45,31 @@ test('项目发现要求完整的 Folio 引擎与 UI 目录', async () => {
 
 	assert.equal((await resolveFolioProject(root, root)).root, root);
 	const state = (await call('/api/project')).json(); assert.equal(state.ok, true); assert.deepEqual(state.documents, ['UI/screens/existing.rml']);
+	assert.ok(Array.isArray(state.recent)); assert.equal(state.recent[0].path, 'UI/screens/existing.rml'); assert.equal(typeof state.recent[0].mtimeMs, 'number');
+});
+
+test('/api/recent 按最近修改排序，最新修改的下拉据此切换 RML', async () => {
+	const put = async (relative, text) => { const p = path.join(root, ...relative.split('/')); await fs.writeFile(p, text); };
+	await fs.writeFile(path.join(root, 'UI', 'screens', 'older.rml'), '<rml/>');
+	await put('UI/screens/existing.rml', '<rml>newest</rml>');
+	await fs.utimes(path.join(root, 'UI', 'screens', 'older.rml'), new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+	const recent = (await call('/api/recent')).json();
+	assert.equal(recent.ok, true);
+	assert.deepEqual(recent.documents.map(item => item.path), ['UI/screens/existing.rml', 'UI/screens/older.rml']);
+	assert.ok(recent.documents.every(item => typeof item.mtimeMs === 'number' && typeof item.size === 'number'));
+	const opened = (await call('/api/document', { query: { path: recent.documents[0].path } })).json();
+	assert.equal(opened.text, '<rml>newest</rml>');
+});
+
+test('/api/launch-studio 只按安装脚本默认路径有界启动 Folio Studio.exe', async () => {
+	assert.ok(studioExecutable().endsWith(path.join('Programs', 'Folio Studio', 'Folio Studio.exe')));
+	const missing = await launchStudio(path.join(root, 'missing', 'Folio Studio.exe'));
+	assert.equal(missing.ok, false); assert.match(missing.error, /install_studio.ps1/);
+	const response = await call('/api/launch-studio', { method: 'POST' });
+	assert.ok([200, 412].includes(response.code));
+	const executableExists = await fs.stat(studioExecutable()).then(() => true, () => false);
+	assert.equal(response.json().ok, process.platform === 'win32' && executableExists);
+	assert.equal((await call('/api/launch-studio')).code, 404);
 });
 test('/api/projects 列出候选项目并支持显式 root', async () => {
 	const list = (await call('/api/projects')).json();

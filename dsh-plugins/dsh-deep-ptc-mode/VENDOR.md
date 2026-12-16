@@ -11,7 +11,7 @@ DSH 0.2.3 从 `@deepseek-ai/dsh-session-store` 提供该接口，DSH 0.2.2 从 `
 | 上游仓库 | https://github.com/lishize20040802-rgb/dsh-deep-ptc-mode |
 | 商城条目 | `awesome-dsh-plugin.com` 策展目录，category `workflow`，安装命令 `dsh plugin --profile web add dsh-deep-ptc-mode` |
 | npm 包名 | `dsh-deep-ptc-mode`（**保留上游名**，不改成 `@vssaros/*`） |
-| 版本 | `2.3.5`（基于上游 `2.3.0`，与 `dshPluginPackages.test.ts` 的 `VENDORED_THIRD_PARTY` 一致） |
+| 版本 | `2.3.7`（基于上游 `2.3.0`；本地修复运行时光点不跟随输入框，与 `dshPluginPackages.test.ts` 的 `VENDORED_THIRD_PARTY` 一致） |
 | 许可 | **MIT**（见本目录 `LICENSE`）—— 随分发必须保留 ✓ |
 | 内容 | `lib/**`（Host 侧入口 `lib/index.mjs`、客户端 `lib/client.js`、10 个内置 Skill 与示例）、`locale/*.json`、`assets/icon.png`、`cordis.patch.yml`、`compatibility.json` |
 | 规模 | 89 个文件、≈1.09 MB |

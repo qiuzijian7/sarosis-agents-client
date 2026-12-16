@@ -52,6 +52,17 @@ export function providerRouteFor(id: string): string {
 	return `vssaros-${slug}`.slice(0, 49);
 }
 
+/**
+ * 上一轮推送过、本轮不再出现的路由 ⇒ 显式删除清单。
+ *
+ * 只认 `providerRouteFor` 产出的形状，避免把用户在 dsh 设置页自建的同前缀路由带进删除面；
+ * 桥侧还会再挡一次 `DSH_OWNED_ROUTES`（dsh 自持路由）。
+ */
+export function removedRoutesFor(previous: readonly string[], next: readonly IBridgeProviderEntry[]): string[] {
+	const current = new Set(next.map(p => p.route));
+	return [...new Set(previous)].filter(route => route.startsWith('vssaros-') && !current.has(route)).sort();
+}
+
 /** 凭证引用名：`VSSAROS_<ID>_KEY`（大写、-→_；与路由一一对应）。 */
 export function credentialRefFor(id: string): string {
 	const slug = id.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/_{2,}/g, '_').replace(/^_|_$/g, '');
@@ -174,7 +185,7 @@ function sanitizeHeaders(h: Record<string, string> | undefined): Record<string, 
 }
 
 /** 把收集到的源整形成 sync 负载；跳过未通过整形（缺 baseURL / 模型为空）的源并记入 skipped。 */
-export function buildProvidersSyncArgs(sources: readonly IDshProviderSource[]): IBridgeProvidersSyncArgs & { skipped: string[] } {
+export function buildProvidersSyncArgs(sources: readonly IDshProviderSource[], previousRoutes: readonly string[] = []): IBridgeProvidersSyncArgs & { skipped: string[] } {
 	const providers: IBridgeProviderEntry[] = [];
 	const credentials: { ref: string; value: string }[] = [];
 	const skipped: string[] = [];
@@ -218,7 +229,7 @@ export function buildProvidersSyncArgs(sources: readonly IDshProviderSource[]): 
 			models,
 		});
 	}
-	return { providers, credentials, skipped };
+	return { providers, credentials, skipped, removedRoutes: removedRoutesFor(previousRoutes, providers) };
 }
 
 /** 同步去重摘要包含凭据值与桥连接代次；缓存中不保留明文凭据。 */

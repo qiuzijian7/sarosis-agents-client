@@ -1,6 +1,8 @@
 // @vssaros/dsh-folio — Host 半边：右栏编辑器的有界文件路由。
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
 import { blankDocument, ASSET_LIMITS, documentName, documentSize, ENGINE_SCRIPT, ENGINE_WASM, findEngineRoot, isAssetPath, isAllowedPrefix, isDocumentPath, newDocumentPath, normalizeRoot, safeRelative, wasmPathOf } from './folio-files.js';
 import { registerFolioTool } from './folio-tools.js';
 export const name = 'vssaros-folio';
@@ -10,6 +12,26 @@ const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache
 const TEXT_UTF8 = new Set(['.rml', '.rcss', '.json', '.svg', '.js', '.terms', '.fsm']);
 const WEB_ROUTE_OWNERS_KEY = Symbol.for('vssaros.webRouteOwners');
 const FOLIO_PROJECT_PATH = 'F:/AIDemo_qiuzijian/AIDemo';
+const STUDIO_INSTALL_HINT = '未找到 Folio Studio.exe；请先运行 Folio 项目的 scripts/install_studio.ps1 安装';
+let lastStudioLaunch = 0;
+
+// Folio 项目 scripts/install_studio.ps1 的固定安装落点；不接受请求里的任意路径。
+export function studioExecutable() {
+	return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Folio Studio', 'Folio Studio.exe');
+}
+
+export async function launchStudio(executable = studioExecutable()) {
+	if (process.platform !== 'win32') { return { ok: false, error: 'Folio Studio.exe 仅支持 Windows' }; }
+	try { const stat = await fs.stat(executable); if (!stat.isFile()) { return { ok: false, error: STUDIO_INSTALL_HINT }; } }
+	catch { return { ok: false, error: STUDIO_INSTALL_HINT }; }
+	if (Date.now() - lastStudioLaunch < 2000) { return { ok: true, launched: false, reason: 'Folio Studio 刚刚已启动' }; }
+	const child = spawn(executable, [], { cwd: path.dirname(executable), detached: true, stdio: 'ignore' });
+	child.on('error', () => {});
+	child.unref();
+	lastStudioLaunch = Date.now();
+	return { ok: true, launched: true };
+}
+
 export async function inspectFolioProject(input) {
 	const root = normalizeRoot(input); if (!root) { return { ok: false, error: '项目根目录无效' }; }
 	try { const stat = await fs.stat(path.join(root, 'UI')); if (!stat.isDirectory()) { return { ok: false, error: 'Folio 项目缺少 UI' }; } } catch { return { ok: false, error: 'Folio 项目缺少 UI' }; }
@@ -54,6 +76,17 @@ async function listDocuments(root) {
 	const directory = path.join(root, 'UI', 'screens'); const out = [];
 	try { for (const entry of await fs.readdir(directory, { withFileTypes: true })) { if (entry.isFile() && /\.rml$/i.test(entry.name)) { out.push('UI/screens/' + entry.name); } } } catch { /* 允许新建 */ }
 	return out.sort();
+}
+
+async function listRecentDocuments(root) {
+	const directory = path.join(root, 'UI', 'screens'); const out = [];
+	try {
+		for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+			if (!entry.isFile() || !/\.rml$/i.test(entry.name)) { continue; }
+			try { const stat = await fs.stat(path.join(directory, entry.name)); out.push({ path: 'UI/screens/' + entry.name, mtimeMs: stat.mtimeMs, size: stat.size }); } catch { /* 文件刚被移除 */ }
+		}
+	} catch { /* 允许空列表 */ }
+	return out.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path)).slice(0, 50);
 }
 async function listAssets(project) {
 	const root = project.engineRoot || project.root;
@@ -109,9 +142,16 @@ export function apply(ctx, config = {}) {
 					for (const candidate of candidates) { const checked = await inspectFolioProject(candidate); inspected.push({ root: candidate, ok: checked.ok, error: checked.error }); }
 					return send(res, 200, { ok: true, projects: inspected, current: project.ok ? project.root : null });
 				}
-				if (endpoint === '/api/project' && req.method === 'GET') { return project.ok ? send(res, 200, { ok: true, root: project.root, engineRoot: project.engineRoot, documents: await listDocuments(project.root), engine: { script: ENGINE_SCRIPT, wasm: ENGINE_WASM } }) : send(res, 200, project); }
+				if (endpoint === '/api/project' && req.method === 'GET') { return project.ok ? send(res, 200, { ok: true, root: project.root, engineRoot: project.engineRoot, documents: await listDocuments(project.root), recent: await listRecentDocuments(project.root), engine: { script: ENGINE_SCRIPT, wasm: ENGINE_WASM } }) : send(res, 200, project); }
+				if (endpoint === '/api/launch-studio' && req.method === 'POST') {
+					const result = await launchStudio();
+					return send(res, result.ok ? 200 : 412, result);
+				}
 				if (!project.ok) { return send(res, 412, project); }
 				const root = project.root;
+				if (endpoint === '/api/recent' && req.method === 'GET') {
+					return send(res, 200, { ok: true, documents: await listRecentDocuments(root) });
+				}
 				if (endpoint === '/api/engine' && req.method === 'GET') {
 					const script = await readBounded(project.engineRoot || root, ENGINE_SCRIPT, ASSET_LIMITS.maxDocumentBytes);
 					const wasm = await readBounded(project.engineRoot || root, ENGINE_WASM, 6 * 1024 * 1024);

@@ -509,14 +509,18 @@ try {
 		if (!m || !/CODEBUDDY_ROUTE/.test(m[1])) { fail('⑧ index.js 缺 DSH_OWNED_ROUTES（或其中没有 CODEBUDDY_ROUTE）✗'); }
 		const syncAt = indexSrc.indexOf("case 'providers.sync':");
 		const syncBlock = syncAt >= 0 ? indexSrc.slice(syncAt, indexSrc.indexOf('case ', syncAt + 30)) : '';
+		// 2026-12-16：删除改为 IDE 显式 removedRoutes + planProviderRoutes（路径级写）。
+		// 契约不变：自持路由不删、不改、不覆盖凭据；这里同时钉住新函数的 owned 过滤。
+		const planSrc = read(ppRel);
 		const checks = [
 			[/if \(!p \|\| DSH_OWNED_ROUTES\.has\(p\.route\)\) \{ continue; \}/, '负载里的自持路由必须跳过'],
-			[/!ours\[k\] && !DSH_OWNED_ROUTES\.has\(k\)/, '"残留路由"清理必须排除自持路由'],
-			[/!k\.startsWith\('vssaros-'\) \|\| DSH_OWNED_ROUTES\.has\(k\)/, '整批写回时必须保留自持路由'],
+			[/planProviderRoutes\(current, ours, removedRoutes, DSH_OWNED_ROUTES\)/, '删除清单必须交给路由所有权规划并带上自持集合'],
+			[/if \(ownedRoutes\.has\(route\)\) \{ continue; \}/, '路径级写必须跳过自持路由'],
+			[/!ownedRoutes\.has\(r\)/, '删除清单必须排除自持路由'],
 			[/!ownedRefs\.has\(c\.ref\)/, '自持路由的凭据不得被 IDE 负载覆盖'],
 		];
 		for (const [re, label] of checks) {
-			if (!re.test(syncBlock)) { fail(`⑧ providers.sync：${label} ✗`); }
+			if (!re.test(syncBlock) && !re.test(planSrc)) { fail(`⑧ providers.sync：${label} ✗`); }
 		}
 		// 自持 provider 的入口必须在管道早退之前（dsh 独立跑也能登录、能出模型）
 		const createAt = indexSrc.indexOf('createCodeBuddyService(');

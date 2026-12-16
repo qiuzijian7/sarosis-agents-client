@@ -41,9 +41,11 @@ import { patchDshForgeGithub } from './saros/patch-dsh-forge-github.mjs';
 import { patchDshFullAccessApproval } from './saros/patch-dsh-full-access-approval.mjs';
 import { patchDshSkillMenu } from './saros/patch-dsh-skill-menu.mjs';
 import { patchDshChatFileLinks } from './saros/patch-dsh-chat-file-links.mjs';
+import { patchDshThinkingLabel } from './saros/patch-dsh-thinking-label.mjs';
 import { patchDshModelEffort } from './saros/patch-dsh-model-effort.mjs';
 import { patchDshSessionQueryStability } from './saros/patch-dsh-session-query-stability.mjs';
 import { patchDshPluginTabs } from './saros/patch-dsh-plugin-tabs.mjs';
+import { patchDshQueueReorder } from './saros/patch-dsh-queue-reorder.mjs';
 import { assertOfficialExperimentalBundles, assertOfficialExperimentalNames } from './saros/official-experimental-bundles.mjs';
 import { pruneOtherRuntimeVersions } from './saros/single-bundled-runtime.mjs';
 
@@ -228,6 +230,7 @@ async function safeBuildProfileSeed(runtimeDir, dshBin, dshVersion) {
 			const result = await tryIncrementalSeed({ root, runtimeDir, dshBin, dshVersion, pnpmShimDir: buildPnpmShimDir });
 			if (result.ok) {
 				patchDshForgeGithub(join(runtimeDir, 'profile-seed', 'profiles', 'vssaros'));
+				patchDshQueueReorder(join(runtimeDir, 'profile-seed', 'profiles', 'vssaros'));
 				scrubSeedSessions(join(runtimeDir, 'profile-seed'));
 				console.log(result.changed.length
 					? `[prepack-dsh] 增量 seed 完成（${result.changed.length} 个插件：${result.changed.join(', ')}），跳过整树重建与 Host 冷启动`
@@ -367,8 +370,10 @@ if (existsSync(bin) && !force) {
 		patchDshFullAccessApproval(target);
 		patchDshSkillMenu(target);
 		patchDshChatFileLinks(target);
+		patchDshThinkingLabel(target);
 		patchDshModelEffort(target);
 		patchDshSessionQueryStability(target);
+		patchDshQueueReorder(target);
 		patchDshPluginTabs(target);
 		console.log(`[prepack-dsh] dsh ${version} 已在 ${target}，跳过安装（${Math.round(dirSize(target) / 1024 / 1024)} MB）`);
 		await safeBuildProfileSeed(target, bin, version); // 种子缺失/过期时补建（失败不拦出包）
@@ -412,8 +417,10 @@ patchDshForgeGithub(target);
 patchDshFullAccessApproval(target);
 patchDshSkillMenu(target);
 patchDshChatFileLinks(target);
+patchDshThinkingLabel(target);
 patchDshModelEffort(target);
 patchDshSessionQueryStability(target);
+patchDshQueueReorder(target);
 patchDshPluginTabs(target);
 prune(target);
 repairRuntimeClientPackages(target);
@@ -617,6 +624,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 					throw new Error(`cached profile seed lost required plugins after prune: ${afterPruneGaps.join(', ')}`);
 				}
 				patchDshForgeGithub(profileDir);
+				patchDshQueueReorder(profileDir);
 				scrubSeedSessions(seed);
 				writeShippedWorkspaceConfig();
 				console.log('[prepack-dsh] profile seed 已是最新，跳过');
@@ -773,6 +781,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	}
 	// Later pnpm batches can select the registry copy of an unchanged transitive package.
 	patchDshForgeGithub(profileDir);
+	patchDshQueueReorder(profileDir);
 	leaveSeedImagesGenInactive(profileDir);
 	// 起一次 Host 让 web 模板依赖全部落盘（首启的 pnpm 下载就发生在这步），看到 URL 行即杀。
 	console.log('[prepack-dsh] booting Host once against the seed to materialize web-template deps…');

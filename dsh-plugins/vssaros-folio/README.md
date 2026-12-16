@@ -1,9 +1,10 @@
 # @vssaros/dsh-folio
 
-VsSaros 内置 Folio 右侧栏编辑器。
+VsSaros 内置 Folio 右侧栏编辑器：agent 编辑器的 RML 可视化预览工具。右栏只保留一个 canvas 窗口与上方顶栏（最新修改下拉、Edit/Play 模式、开启 Folio Studio 按钮）。
 
 - 不启动 Unreal Editor：复用项目内 Folio Studio 的 `folio_engine.wasm` 同源渲染器。
-- 右栏页签提供新建、打开、源码编辑、元素选中、拖动/尺寸调整、缩放与显式保存。
+- 右栏顶栏「最新修改」下拉按磁盘 mtime 倒序列出 `UI/screens/*.rml`，可直接切换不同 RML；Edit/Play 决定 canvas 是选中编辑还是交互预览。
+- 「开启 Folio Studio」按钮经 Host 有界路由启动 Folio 项目 `scripts/install_studio.ps1` 安装的 `Folio Studio.exe`；未安装时显示安装提示，不猜路径、不联网下载。
 - Host 侧只读取确认项目中的白名单资源；文档写回按 mtime 拒绝覆盖外部改动。
 - 首版优先从会话工作区发现 Folio 项目，本机 Dev 验收使用 AIDemo 项目自带引擎。
 ## Agent 工具与接口清单
@@ -33,6 +34,8 @@ VsSaros 内置 Folio 右侧栏编辑器。
 | 路由 | 方法 | 作用 |
 |---|---|---|
 | `/api/project` | GET | 项目根、文档清单、引擎路径 |
+| `/api/recent` | GET | 按 mtime 倒序的 RML 清单（最新修改下拉） |
+| `/api/launch-studio` | POST | 启动默认安装路径下的 `Folio Studio.exe` |
 | `/api/engine` | GET | 引擎 JS 与 WASM(base64) |
 | `/api/assets` | GET | 白名单资源镜像到 Emscripten FS |
 | `/api/document` | GET | 读 RML（含 mtime/size） |
