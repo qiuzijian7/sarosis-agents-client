@@ -214,15 +214,20 @@ export function TextEditor(props: FileViewerProps) {
   }, [markdownSurfaceRef])
   const markdown = viewerId === 'markdown'
   const html = viewerId === 'html'
-  const openHtmlReference = useCallback((href: string, signal: AbortSignal): void => {
-    void (async () => {
-      try {
-        const resolved = await api.resolveHtmlReference({ sessionId: scope.sessionId, cwd: scope.cwd }, path, href, signal)
-        if (!signal.aborted) openSidebarFile(ctx, scope.sessionId, resolved.path, { line: resolved.line, cwd: scope.cwd })
-      } catch (error) {
-        if (!signal.aborted) console.warn('[dsh-better-sidebar] HTML reference open refused', error)
+  const openHtmlReference = useCallback(async (href: string, signal: AbortSignal): Promise<{ path: string; line?: number } | undefined> => {
+    try {
+      const scopePayload = { sessionId: scope.sessionId, cwd: scope.cwd }
+      const resolved = await api.resolveHtmlReference(scopePayload, path, href, signal)
+      if (!signal.aborted && !resolved.unsupported) {
+        openSidebarFile(ctx, scope.sessionId, resolved.path, { line: resolved.line, cwd: scope.cwd })
+        return resolved
       }
-    })()
+    } catch (error) {
+      // Ordinary links without a file extension are not covered by the report
+      // route; only links that passed the trusted same-session resolver open.
+      if (!signal.aborted) console.warn('[dsh-better-sidebar] HTML reference open refused', error)
+    }
+    return undefined
   }, [ctx, scope.sessionId, scope.cwd, path])
   /** Newline-delimited JSON: it has its own preview (one card per record) on
    *  top of the shared editable CodeMirror surface. */
@@ -1253,6 +1258,8 @@ export function TextEditor(props: FileViewerProps) {
             title={path}
             sandboxed={!htmlNoSandbox}
             onReference={openHtmlReference}
+            scope={{ sessionId: scope.sessionId, cwd: scope.cwd }}
+            onResolve={href => api.resolveHtmlReference({ sessionId: scope.sessionId, cwd: scope.cwd }, path, href, new AbortController().signal, true)}
           />
         </>
       )}

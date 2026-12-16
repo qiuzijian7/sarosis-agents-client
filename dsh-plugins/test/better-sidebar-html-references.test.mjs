@@ -48,7 +48,8 @@ test("the sandboxed document registers only marked relative files and leaves fra
 	`, { token, scriptNonce, targets });
 	assert.deepEqual(targets, ["../src/%E5%8E%9F%20%23.ts#L12"]);
 	assert.equal(doc.getElementById("local").getAttribute("href"), "#");
-	assert.equal(doc.getElementById("unmarked").getAttribute("href"), "../plain.txt");
+	// A deliberately foreign <base> must not turn an unmarked relative href into a bridge target.
+	assert.equal(doc.getElementById("unmarked").hasAttribute("href"), false);
 	assert.equal(doc.getElementById("file").hasAttribute("href"), false);
 	assert.equal(doc.getElementById("fragment").getAttribute("href"), "#part");
 	assert.equal(doc.getElementById("fragment").target, "_self");

@@ -3562,6 +3562,91 @@ function decodeHtmlUrl(pathname) {
 		}
 	};
 }
+// src/html-reference.ts
+/** The narrow href grammar shared by the preview and the host. The public
+* artifact keeps real relative hrefs; only the sandbox copy rewrites them. */
+function hasControl(value, limit) {
+	return Array.from(value).some((character) => character.charCodeAt(0) <= limit || character.charCodeAt(0) === 127);
+}
+function parseHtmlReference(href) {
+	if (href.length > 8192 || href.includes(String.fromCharCode(92)) || href.includes("?") || hasControl(href, 32)) return void 0;
+	const hash = href.indexOf("#");
+	const path = hash < 0 ? href : href.slice(0, hash);
+	const fragment = hash < 0 ? void 0 : href.slice(hash + 1);
+	if (fragment !== void 0 && !/^L[1-9][0-9]*$/.test(fragment)) return void 0;
+	const line = fragment === void 0 ? void 0 : Number(fragment.slice(1));
+	if (line !== void 0 && !Number.isSafeInteger(line)) return void 0;
+	try {
+		const parts = path.split("/").map((raw) => {
+			const part = decodeURIComponent(raw);
+			if (part === "" || part.includes("/") || part.includes(String.fromCharCode(92)) || part.includes(":") || hasControl(part, 31) || (part === "." || part === "..") && part !== raw) throw new Error("invalid segment");
+			return part;
+		});
+		if (parts.at(-1) === "." || parts.at(-1) === "..") return void 0;
+		return line === void 0 ? { parts } : {
+			parts,
+			line
+		};
+	} catch {
+		return;
+	}
+}
+// src/html-reference-path.ts
+/** Resolve a clicked reference only within the server-selected session root.
+* General sidebar reads are intentionally NOT workspace-fenced. Resolve the
+* junction/symlink here and hand the opener the actual verified file path. */
+async function resolveHtmlReference(cwd, documentPath, href) {
+	const parsed = parseHtmlReference(href);
+	if (parsed === void 0 || !isAbsolute(cwd) || !isAbsolute(documentPath) || !/^[.]html?$/i.test(extname(documentPath))) throw new SidebarError("bad-request", "invalid HTML file reference");
+	return resolveReferenceFile(cwd, documentPath, parsed.parts, parsed.line);
+}
+/** Shared, canonical workspace fence for ordinary document links and marked reports. */
+async function resolveReferenceFile(cwd, documentPath, parts, line) {
+	if (!isAbsolute(cwd) || !isAbsolute(documentPath) || parts.length === 0 || parts.some((part) => part === "" || part.includes("/") || part.includes("\\"))) throw new SidebarError("bad-request", "invalid file reference");
+	if (process.platform === "win32" && parts.some((part) => part !== "." && part !== ".." && (/[. ]$|[<>"|*?]/.test(part) || /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:[.]|$)/i.test(part)))) throw new SidebarError("bad-request", "invalid Windows file reference");
+	const root = resolve(cwd);
+	const document = resolve(documentPath);
+	const target = resolve(dirname(document), ...parts);
+	for (const path of [document, target]) {
+		const rel = relative(root, path);
+		if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new SidebarError("forbidden", "file reference is outside the workspace", 403);
+	}
+	try {
+		const canonicalRoot = await realpath(root);
+		const prefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+		const canonical = await Promise.all([realpath(document), realpath(target)]);
+		if (canonical.some((path) => path === canonicalRoot || !path.startsWith(prefix))) throw new SidebarError("forbidden", "file reference is outside the workspace", 403);
+		const [, path] = canonical;
+		if ((await Promise.all(canonical.map((path) => stat(path)))).some((info) => !info.isFile())) throw new SidebarError("bad-request", "reference does not name a file");
+		return line === void 0 ? { path } : {
+			path,
+			line
+		};
+	} catch (error) {
+		if (error instanceof SidebarError) throw error;
+		throw new SidebarError("not-found", "file reference is unavailable", 404);
+	}
+}
+// src/html-preview-navigation.ts
+/** Plain hrefs stay file links: no routes, query strings or foreign schemes. */
+async function resolveHtmlLink(cwd, documentPath, href) {
+	const raw = href.trim();
+	const line = /^(.+)#L([1-9][0-9]*)$/.exec(raw);
+	const pathname = line?.[1] ?? raw;
+	const lineNumber = line === null ? void 0 : Number(line[2]);
+	if (line !== null && !Number.isSafeInteger(lineNumber)) throw new SidebarError("bad-request", "invalid document link");
+	if (!isAbsolute(cwd) || !isAbsolute(documentPath) || pathname === "" || raw.length > 8192 || /[\u0000-\u001f?#\\]/u.test(pathname) || /^[a-z][a-z\d+.-]*:/i.test(pathname) || /^[a-z]:/i.test(pathname)) throw new SidebarError("bad-request", "invalid document link");
+	return resolveReferenceFile(cwd, documentPath, pathname.split("/").map((part) => {
+		let value;
+		try {
+			value = decodeURIComponent(part).normalize("NFC");
+		} catch {
+			throw new SidebarError("bad-request", "invalid document link");
+		}
+		if (value === "" || value.includes("/") || value.includes("\\") || /[\u0000-\u001f<>:"|?*]/u.test(value)) throw new SidebarError("bad-request", "invalid document link");
+		return value;
+	}), lineNumber);
+}
 // src/bundle-route.ts
 /**
 * Lazy chunk route: serves the client bundle's chunk scripts
@@ -5341,7 +5426,7 @@ const SIDECHAT_IMAGE_MEDIA_TYPES = [
 	"image/webp",
 	"image/gif"
 ];
-const SIDECHAT_MAX_IMAGE_BYTES = 10485760;
+const SIDECHAT_MAX_IMAGE_BYTES = 0xa00000;
 const SIDECHAT_MAX_MESSAGE_IMAGE_BYTES = 20971520;
 function projectSidechatContent(content, separator = "\n") {
 	if (typeof content === "string") return { text: content };
@@ -5518,8 +5603,7 @@ function resultBlocks(content) {
 /** The plain text of one tool/result message (its text blocks, under either
 *  of the two shapes {@link resultBlocks} reads). */
 function toolResultText(data) {
-	const message = data.message;
-	const blocks = resultBlocks(message?.content);
+	const blocks = resultBlocks(data.message?.content);
 	if (blocks === void 0) return "";
 	const parts = [];
 	for (const item of blocks) {
@@ -6821,7 +6905,7 @@ function summarize(calls, live) {
 	let running;
 	let preparing;
 	let runningDetail = "";
-	let runningSeq = -Infinity;
+	let runningSeq = -1e400;
 	const ordered = calls.slice().sort((left, right) => left.seq - right.seq);
 	for (const call of ordered) {
 		const kind = activityOf(call.name);
@@ -9092,80 +9176,6 @@ const PAGE_BYTES = 131072;
 */
 const WRITE_BODY_GUARD_BYTES = 8388608;
 // src/index.ts
-/** The narrow href grammar shared by the preview and the host. The public
- * artifact keeps real relative hrefs; only the sandbox copy rewrites them. */
-function hasControl(value, limit) {
-	return Array.from(value).some(character => character.charCodeAt(0) <= limit || character.charCodeAt(0) === 127);
-}
-function parseHtmlReference(href) {
-	if (href.length > 8192 || href.includes(String.fromCharCode(92)) || href.includes('?') || hasControl(href, 32))
-		return undefined;
-	const hash = href.indexOf('#');
-	const path = hash < 0 ? href : href.slice(0, hash);
-	const fragment = hash < 0 ? undefined : href.slice(hash + 1);
-	if (fragment !== undefined && !/^L[1-9][0-9]*$/.test(fragment))
-		return undefined;
-	const line = fragment === undefined ? undefined : Number(fragment.slice(1));
-	if (line !== undefined && !Number.isSafeInteger(line))
-		return undefined;
-	try {
-		const parts = path.split('/').map(raw => {
-			const part = decodeURIComponent(raw);
-			// An encoded separator or scheme must not change the path structure.
-			if (part === '' || part.includes('/') || part.includes(String.fromCharCode(92)) || part.includes(':') || hasControl(part, 31)
-				|| ((part === '.' || part === '..') && part !== raw))
-				throw new Error('invalid segment');
-			return part;
-		});
-		if (parts.at(-1) === '.' || parts.at(-1) === '..')
-			return undefined;
-		return line === undefined ? { parts } : { parts, line };
-	}
-	catch {
-		return undefined;
-	}
-}
-/** Resolve a clicked reference only within the server-selected session root.
- * General sidebar reads are intentionally NOT workspace-fenced. Resolve the
- * junction/symlink here and hand the opener the actual verified file path. */
-async function resolveHtmlReference(cwd, documentPath, href) {
-	const parsed = parseHtmlReference(href);
-	if (parsed === undefined || !isAbsolute(cwd) || !isAbsolute(documentPath) || !/^[.]html?$/i.test(extname(documentPath))) {
-		throw new SidebarError('bad-request', 'invalid HTML file reference');
-	}
-	if (process.platform === 'win32' && parsed.parts.some(part => part !== '.' && part !== '..'
-		&& (/[. ]$|[<>"|*?]/.test(part) || /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:[.]|$)/i.test(part)))) {
-		throw new SidebarError('bad-request', 'invalid Windows file reference');
-	}
-	const root = resolve(cwd);
-	const document = resolve(documentPath);
-	const target = resolve(dirname(document), ...parsed.parts);
-	for (const path of [document, target]) {
-		const rel = relative(root, path);
-		if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-			throw new SidebarError('forbidden', 'HTML file reference is outside the workspace', 403);
-		}
-	}
-	try {
-		const canonicalRoot = await realpath(root);
-		const prefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
-		const canonical = await Promise.all([realpath(document), realpath(target)]);
-		// Keep the canonical casing too: Windows directories can be case-sensitive.
-		if (canonical.some(path => path === canonicalRoot || !path.startsWith(prefix))) {
-			throw new SidebarError('forbidden', 'HTML file reference is outside the workspace', 403);
-		}
-		const [, path] = canonical;
-		const stats = await Promise.all(canonical.map(path => stat(path)));
-		if (stats.some(info => !info.isFile()))
-			throw new SidebarError('bad-request', 'HTML reference does not name a file');
-		return parsed.line === undefined ? { path } : { path, line: parsed.line };
-	}
-	catch (error) {
-		if (error instanceof SidebarError)
-			throw error;
-		throw new SidebarError('not-found', 'HTML reference file is unavailable', 404);
-	}
-}
 /**
 * dsh-better-sidebar host half: the /sidebar JSON API (explorer listing, file
 * read/write, git), the /sidebar/file media route (images), the /sidebar/html
@@ -9740,10 +9750,13 @@ function buildApi(ctx, resolved, getSettings, assistantLive, archiveTasks, sidec
 			const record = payload;
 			return searchFiles(cwd, requireString(payload, "query"), { exclude: compileExcludePatterns(record.exclude, cwd) });
 		},
-		'html.resolveReference': async (payload) => {
-			const sessionId = requireString(payload, 'sessionId');
-			const cwd = await activeWorktreeRootOf(ctx, sessionId, await sessionCwdOf(ctx, sessionId, undefined, true));
-			return resolveHtmlReference(cwd, requireString(payload, 'documentPath'), requireString(payload, 'href'));
+		"html.resolveReference": async (payload) => {
+			const sessionId = requireString(payload, "sessionId");
+			const cwd = await activeWorktreeRootOf(ctx, sessionId, await sessionCwdOf(ctx, sessionId, void 0, true));
+			const documentPath = requireString(payload, "documentPath");
+			const href = requireString(payload, "href");
+			if (payload.ordinaryLink === true) return resolveHtmlLink(cwd, documentPath, href);
+			return resolveHtmlReference(cwd, documentPath, href);
 		},
 		"fs.read": async (payload) => {
 			const { cwd } = await cwdOf(payload);
@@ -10132,9 +10145,7 @@ async function importLegacyPrefs(ctx, settings, ns) {
 */
 function apply(ctx, config) {
 	const resolved = resolveSidebarConfig(config);
-	const fence = (req, peer) => typeof ctx.connection.requestRejection === "function"
-		? ctx.connection.requestRejection(req) === void 0
-		: peer?.principal?.kind === "owner";
+	const fence = (req, peer) => typeof ctx.connection.requestRejection === "function" ? ctx.connection.requestRejection(req) === void 0 : peer?.principal?.kind === "owner";
 	const agentOpenRegistry = new AgentOpenRegistry();
 	let settingsFace;
 	let openToolsDisposers = null;

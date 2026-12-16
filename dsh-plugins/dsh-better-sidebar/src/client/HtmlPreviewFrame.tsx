@@ -1,104 +1,109 @@
-/**
- * The HTML preview iframe shared by the editor's html viewer and the changes
- * tab. In a normal web deployment it is the historical route-src frame. In the
- * desktop shell with the sandbox ON it must be self-contained: the shell
- * rejects every `dsh-app:` request from an opaque-origin subframe (#1143),
- * so the trusted top frame fetches the document and its local resources,
- * rewrites them through `html-preview-inline.ts`, and frames the result as a
- * sandboxed `blob:` document. The sandbox attribute never gains
- * `allow-same-origin`.
- */
+/** Sandboxed HTML / Markdown previews keep their opaque origin. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { hostHttpBase, isDesktopShell } from './desktop-env.ts'
 import { HTML_IFRAME_SANDBOX } from './html-preview.ts'
 import { inlineHtmlDocument } from './html-preview-inline.ts'
 import { referenceIndexFromMessage, type HtmlPreviewReferences } from './html-preview-references.ts'
+import { htmlUrl } from './api.ts'
+import { prepareHtmlNavigation } from './html-preview-navigation.ts'
 
-/** One preview frame; `src` is the route URL of the saved HTML file. */
 export interface HtmlPreviewFrameProps {
-  /** Absolute (or page-relative) `/sidebar/html/...` URL. */
   src: string
   title: string
   className?: string
-  /** Whether the sandbox attribute is applied. Off is the explicit unsafe
-   *  escape hatch owned by the editor settings; the changes surface always
-   *  sandboxes. */
   sandboxed: boolean
-  /** The page base; injected for tests. Defaults to `hostHttpBase()`. */
   baseUrl?: string
-  /** Only the saved-file editor may opt into opening local references. */
-  onReference?: (href: string, signal: AbortSignal) => void
+  onResolve?: (href: string) => Promise<unknown>
+  scope?: { sessionId: string; cwd: string }
 }
-
-/** Fetch one same-origin resource for the inliner. */
 async function fetchInlineResource(url: string, signal: AbortSignal): Promise<{ bytes: Uint8Array; mediaType: string } | undefined> {
   const response = await fetch(url, { credentials: 'same-origin', cache: 'no-cache', signal })
   if (!response.ok) return undefined
   const mediaType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim() || 'application/octet-stream'
   return { bytes: new Uint8Array(await response.arrayBuffer()), mediaType }
 }
-
-/** Custom shell schemes need not expose secure-context-only randomUUID. */
-function randomBridgeKey(): string {
+function key(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
-
-/**
- * Render the HTML preview. Browser / unsandboxed desktop: route-src iframe,
- * exactly as before. Sandboxed desktop: fetch the saved document and its local
- * assets from the top frame, then frame an inlined blob. A fetch failure falls
- * back to route-src rather than inventing a new error surface.
- */
+/** The blank navigation route only returns the verified file's own view. */
 export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
-  const { src, title, className, sandboxed, onReference } = props
+  const { src, title, className, sandboxed, scope, onResolve } = props
   const baseUrl = props.baseUrl ?? hostHttpBase()
   const inline = sandboxed && isDesktopShell(baseUrl)
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const [blobUrl, setBlobUrl] = useState<string | undefined>(undefined)
+  const [blobUrl, setBlobUrl] = useState<string | undefined>()
   const [failed, setFailed] = useState(false)
-
+  const [error, setError] = useState<string | undefined>()
+  const [attempt, setAttempt] = useState(0)
+  const verify = useRef(onResolve)
+  verify.current = onResolve
+  const scopePayload = scope === undefined ? undefined : { sessionId: scope.sessionId, cwd: scope.cwd }
+  const documentKey = `${src}|${scope?.sessionId ?? ''}|${scope?.cwd ?? ''}`
+  useEffect(() => { setAttempt(0) }, [documentKey])
   useEffect(() => {
-    if (!inline || src === '') {
-      setBlobUrl(undefined)
-      setFailed(false)
-      return
-    }
+    setBlobUrl(undefined); setFailed(false); setError(undefined)
+    if (!inline || scopePayload === undefined || !src.includes('/sidebar/html/')) return
     const controller = new AbortController()
     let cancelled = false
     let objectUrl: string | undefined
-    const references: HtmlPreviewReferences | undefined = onReference === undefined ? undefined : {
-      token: randomBridgeKey(), scriptNonce: randomBridgeKey(), targets: [],
-    }
+    let navigated = false
+    // The plain changes viewer retains its exact legacy resource-only inlining.
+    const references: HtmlPreviewReferences = { token: key(), scriptNonce: key(), targets: [] }
     const onMessage = (event: MessageEvent): void => {
       const frame = frameRef.current
-      if (onReference === undefined || references === undefined || cancelled || objectUrl === undefined
-        || frame === null || frame.src !== objectUrl || !frame.isConnected) return
-      const index = referenceIndexFromMessage(event, frame.contentWindow, navigator.userActivation?.isActive === true,
-        references.token, references.targets.length)
+      if (cancelled || objectUrl === undefined || frame === null || frame.src !== objectUrl || !frame.isConnected) return
+      const index = referenceIndexFromMessage(event, frame.contentWindow, navigator.userActivation?.isActive === true, references.token, references.targets.length)
       const href = index === undefined ? undefined : references.targets[index]
-      if (href !== undefined) onReference(href, controller.signal)
+      if (href === undefined || !href || navigated) return
+      navigated = true
+      void (async () => {
+        try {
+          const resolved = await verify.current?.(href)
+          if (cancelled || typeof resolved !== 'object' || resolved === null || !('path' in resolved) || typeof resolved.path !== 'string' || resolved.path === '') {
+            if (!cancelled) {
+              navigated = false
+              setError('This link could not be opened.')
+            }
+            return
+          }
+          // Parent-resolved files always go through the existing canonical route.
+          // Replace the frame URL; the token only refers to its original document.
+          setBlobUrl(htmlUrl(scopePayload, resolved.path).replace(/#.*$/, ''))
+        } catch { navigated = false; if (!cancelled) setError('This link could not be opened.') }
+      })()
     }
-    setBlobUrl(undefined)
-    setFailed(false)
     void (async () => {
       try {
-        const documentUrl = new URL(src, baseUrl).href
-        const response = await fetch(documentUrl, {
-          credentials: 'same-origin',
-          cache: 'no-cache',
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error(`html preview fetch failed: ${response.status}`)
-        const source = await response.text()
-        const inlined = await inlineHtmlDocument(source, documentUrl, (url) => fetchInlineResource(url, controller.signal), references)
+        const response = await fetch(src, { credentials: 'same-origin', cache: 'no-cache', signal: controller.signal })
+        if (!response.ok) throw new Error('preview failed')
+        const documentUrl = new URL(src, baseUrl)
+        if (verify.current === undefined) {
+          const inlined = await inlineHtmlDocument(await response.text(), documentUrl.href, url => fetchInlineResource(url, controller.signal))
+          if (cancelled || controller.signal.aborted) return
+          objectUrl = URL.createObjectURL(new Blob([inlined], { type: 'text/html;charset=utf-8' }))
+          setBlobUrl(objectUrl)
+          return
+        }
+        const directory = new URL('./', documentUrl)
+        const context = new URL('__dsh_links__/__dsh_links__.html', directory)
+        const framed = await inlineHtmlDocument(await response.text(), context.href, async url => {
+          // The bridge document keeps the authored relative asset paths. Fetch
+          // only files under the trusted page's own base, then strip the bridge
+          // directory so sibling styles and images remain unchanged when inlined.
+          const origin = new URL('', baseUrl)
+          let asset: URL
+          try { asset = new URL(url) } catch { return undefined }
+          if (asset.protocol !== origin.protocol || asset.host !== origin.host || asset.username !== origin.username || asset.password !== origin.password) return undefined
+          const bridgePrefix = new URL('__dsh_links__/', directory).pathname
+          if (!asset.pathname.startsWith(bridgePrefix) || asset.search !== '' || asset.hash !== '') return undefined
+          const relative = asset.pathname.slice(bridgePrefix.length)
+          return fetchInlineResource(new URL(relative, directory).href, controller.signal)
+        }, references)
         if (cancelled || controller.signal.aborted) return
-        objectUrl = URL.createObjectURL(new Blob([inlined], { type: 'text/html;charset=utf-8' }))
-        if (references !== undefined && references.targets.length > 0) window.addEventListener('message', onMessage)
+        objectUrl = URL.createObjectURL(new Blob([framed], { type: 'text/html;charset=utf-8' }))
+        window.addEventListener('message', onMessage)
         setBlobUrl(objectUrl)
-      } catch {
-        if (cancelled || controller.signal.aborted) return
-        setFailed(true)
-      }
+      } catch { if (!controller.signal.aborted) setFailed(true) }
     })()
     return () => {
       cancelled = true
@@ -106,18 +111,13 @@ export function HtmlPreviewFrame(props: HtmlPreviewFrameProps): ReactNode {
       controller.abort()
       if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
     }
-  }, [inline, src, baseUrl, onReference])
-
-  const frameSrc = inline ? (failed ? src : blobUrl) : src
-  return (
-    <iframe
-      ref={frameRef}
-      className={className}
-      src={frameSrc}
-      sandbox={sandboxed ? HTML_IFRAME_SANDBOX : undefined}
-      referrerPolicy="no-referrer"
-      allow=""
-      title={title}
-    />
-  )
+  }, [inline, src, baseUrl, scope?.sessionId, scope?.cwd, attempt])
+  if (inline && blobUrl !== undefined && scopePayload !== undefined && blobUrl.startsWith("/sidebar/html/")) {
+    return <HtmlPreviewFrame key={src} src={htmlUrl(scopePayload, blobUrl)} title={title} className={className} sandboxed={sandboxed} baseUrl={baseUrl} scope={scope} onResolve={onResolve} />
+  }
+  const failedRoute = failed ? src : undefined
+  return (<>
+    {error !== undefined && <div role="alert">{error} <button type="button" onClick={() => setAttempt(a => a + 1)}>Retry</button></div>}
+    <iframe key={src} ref={frameRef} className={className} src={failedRoute ?? (inline ? blobUrl : src)} sandbox={sandboxed ? HTML_IFRAME_SANDBOX : undefined} referrerPolicy="no-referrer" allow="" title={title} />
+  </>)
 }

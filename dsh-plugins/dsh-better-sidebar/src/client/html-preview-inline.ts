@@ -243,6 +243,17 @@ function isStylesheet(link: Element): boolean {
   return rel.includes('stylesheet') && link.hasAttribute('href')
 }
 
+function inlineHtmlBase(doc: Document, documentUrl: string): string {
+  let baseUrl = documentUrl
+  const authoredBase = doc.querySelector('base[href]')?.getAttribute('href')
+  if (authoredBase !== undefined && authoredBase !== null && authoredBase !== '') {
+    try {
+      baseUrl = new URL(authoredBase, documentUrl).href
+    } catch {}
+  }
+  return baseUrl
+}
+
 /**
  * Build the self-contained document for one HTML file.
  * @param html - The authored HTML text.
@@ -257,19 +268,9 @@ export async function inlineHtmlDocument(
   references?: HtmlPreviewReferences,
 ): Promise<string> {
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  const bridge = references === undefined ? undefined : prepareHtmlPreviewReferences(doc, references)
-  const baseElement = doc.querySelector('base[href]')
-  let baseUrl = documentUrl
-  const authoredBase = baseElement?.getAttribute('href')
-  if (authoredBase !== undefined && authoredBase !== null && authoredBase !== '') {
-    try {
-      baseUrl = new URL(authoredBase, documentUrl).href
-    } catch {
-      // A malformed base falls back to the document URL.
-    }
-  }
-  baseElement?.removeAttribute('href')
-
+  const baseUrl = inlineHtmlBase(doc, documentUrl)
+  const bridge = references === undefined ? undefined : prepareHtmlPreviewReferences(doc, references, baseUrl)
+  doc.querySelector('base[href]')?.removeAttribute('href')
   const cache = new ResourceCache(fetchResource)
   const tasks: Promise<void>[] = []
 

@@ -456,9 +456,9 @@ export const api = {
     call<{ matches: string[]; dirs: string[]; truncated: boolean }>('fs.search', scopePayload(scope, { query, exclude }), signal),
   fsRead: (scope: SessionScope, path: string, signal?: AbortSignal) =>
     call<FsReadResult>('fs.read', scopePayload(scope, { path }), signal),
-  resolveHtmlReference: (scope: SessionScope, path: string, href: string, signal: AbortSignal) =>
-    call<{ path: string; line?: number }>('html.resolveReference', {
-      sessionId: scope.sessionId, documentPath: resolveSidebarPath(scope.cwd, path), href,
+  resolveHtmlReference: (scope: SessionScope, path: string, href: string, signal: AbortSignal, ordinaryLink = false) =>
+    call<{ path: string; line?: number; unsupported?: boolean }>('html.resolveReference', {
+      sessionId: scope.sessionId, documentPath: resolveSidebarPath(scope.cwd, path), href, ordinaryLink,
     }, signal),
   /** One page of a large text file, for the read-only paged preview.
    *  `offset` is the byte position to start at (0 for the first page); the

@@ -34,6 +34,7 @@ import { searchFiles } from './fs-search.ts'
 import { compileExcludePatterns } from './exclude-patterns.ts'
 import { decodeHtmlUrl } from './html-route.ts'
 import { resolveHtmlReference } from './html-reference-path.ts'
+import { resolveHtmlLink } from './html-preview-navigation.ts'
 import { registerBundleRoute } from './bundle-route.ts'
 import { createDirectoryWatchers, type DirectoryWatchers } from './fs-watch.ts'
 import { createSidechatPushHub } from './sidechat-push.ts'
@@ -877,7 +878,10 @@ function buildApi(
     'html.resolveReference': async (payload) => {
       const sessionId = requireString(payload, 'sessionId')
       const cwd = await activeWorktreeRootOf(ctx, sessionId, await sessionCwdOf(ctx, sessionId, undefined, true))
-      return resolveHtmlReference(cwd, requireString(payload, 'documentPath'), requireString(payload, 'href'))
+      const documentPath = requireString(payload, 'documentPath')
+      const href = requireString(payload, 'href')
+      if (payload.ordinaryLink === true) return resolveHtmlLink(cwd, documentPath, href)
+      return resolveHtmlReference(cwd, documentPath, href)
     },
     'fs.read': async (payload) => {
       const { cwd } = await cwdOf(payload)
