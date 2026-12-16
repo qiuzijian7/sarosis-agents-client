@@ -39,7 +39,13 @@ export function prepareHtmlPreviewReferences(doc: Document, references: HtmlPrev
       if (path !== null && parseHtmlReference(path)) return path
       if (parseHtmlReference(raw.split('#')[0] ?? '')) return raw
     }
-    return raw.startsWith('#') ? '' : raw
+    if (raw.startsWith('#')) return ''
+    // Only local file paths go through the parent's workspace resolver.
+    // External URLs keep their authored href and behaviour.
+    let resolved: URL
+    try { resolved = new URL(raw, source) } catch { return '' }
+    if (resolved.protocol !== source.protocol || resolved.host !== source.host || resolved.username !== source.username || resolved.password !== source.password) return ''
+    return raw
   }).filter(Boolean)
   references.targets.splice(0, references.targets.length, ...targets)
   if (targets.length === 0) return undefined
