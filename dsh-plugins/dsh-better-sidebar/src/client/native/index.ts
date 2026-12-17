@@ -34,6 +34,7 @@ import type { BetterSidebarService, TabDescriptor } from '../service.ts'
 import type { SidebarStore } from '../state.ts'
 import { webTerminals } from '../terminal-client.ts'
 import type { NativeGuideCatalog } from './guide-catalog.ts'
+import { DirectoryGuide } from './directory-guide.js'
 import { NativeGuide } from './guide.tsx'
 import { EDITOR_KIND, FILES_KIND, nativeId } from './guide-ids.ts'
 import { mountedSessionId } from './surface.ts'
@@ -260,6 +261,8 @@ export interface NativeSurfaceDeps {
    * surface without mounting the start page).
    */
   readonly guideCatalog?: NativeGuideCatalog
+  /** Optional host policy for the start directory; never unregisters tabs. */
+  readonly isDirectoryEntryVisible?: (entry: { providerId: string; kind: string; entryId: string }) => boolean
   /**
    * The activation's optional dsh-context diagnostics controller (see
    * ../context-diagnostics.ts). Forwarded into the tab bodies' injected bag,
@@ -290,6 +293,10 @@ export interface NativeSurfaceDeps {
  */
 export function registerNativeSurface(deps: NativeSurfaceDeps): () => void {
   const { ctx, store, service, records, reportFailure, diagnostics, guideCatalog } = deps
+  const directoryPolicy = ctx.get('vssarosDirectoryPolicy') as { isDirectoryEntryVisible?: (candidate: NativeGuideEntry) => boolean } | undefined
+  const isDirectoryEntryVisible = directoryPolicy === undefined
+    ? deps.isDirectoryEntryVisible
+    : (entry: NativeGuideEntry) => directoryPolicy.isDirectoryEntryVisible?.(entry) ?? deps.isDirectoryEntryVisible?.(entry) ?? true
   // Bind the store BEFORE any body can render: the per-session state is the
   // authority for the explorer's expansion set, so the native surface and the
   // workbench share one set per session and a closed tab cannot drop it.
@@ -336,8 +343,14 @@ export function registerNativeSurface(deps: NativeSurfaceDeps): () => void {
     // Its lifetime follows the `guideTakeover` preference, so turning the
     // switch off unregisters the chain entry and the shipped guide resumes.
     let disposeGuide: (() => void) | undefined
+    let guideWithPolicy = false
     const syncGuide = (): void => {
-      if (guideCatalog === undefined) return
+      if (guideCatalog === undefined || service.getTabs().length === 0) return
+      const showGuideWithPolicy = store.getPrefs().guideTakeover !== false && isDirectoryEntryVisible !== undefined
+      if (disposeGuide !== undefined && guideWithPolicy !== showGuideWithPolicy) {
+        disposeSafely(disposeGuide, 'the previous start-page guide presentation')
+        disposeGuide = undefined
+      }
       if (store.getPrefs().guideTakeover === false) {
         if (disposeGuide !== undefined) {
           disposeSafely(disposeGuide, 'the start-page guide takeover')
@@ -347,6 +360,25 @@ export function registerNativeSurface(deps: NativeSurfaceDeps): () => void {
       }
       if (disposeGuide !== undefined) return
       const catalog = guideCatalog
+      if (showGuideWithPolicy) {
+        const visible = isDirectoryEntryVisible!
+        try {
+          disposeGuide = ctx.slots.inject('sidebar.right.tab.guide', () => ctx.slots.register({
+            name: 'sidebar.right.tab.guide',
+            select: () => ({}),
+            priority: -1,
+            inject: (_sessionId: string) => ({
+              entries: catalog.getSnapshot().map(entry => ({ ...entry, tabKind: entry.kind })),
+              isDirectoryEntryVisible: visible,
+              store,
+            }),
+          }, DirectoryGuide))
+        } catch (error) {
+          disposeGuide = undefined
+          reportFailure?.('register start-page directory filter', error)
+        }
+        return
+      }
       try {
         disposeGuide = ctx.slots.inject('sidebar.right.tab.guide', () => {
           try {
@@ -386,6 +418,7 @@ export function registerNativeSurface(deps: NativeSurfaceDeps): () => void {
                   : undefined
                 return {
                   catalog,
+                  ...(isDirectoryEntryVisible === undefined ? {} : { isDirectoryEntryVisible }),
                   store,
                   service,
                   ...(shellMenu === undefined ? {} : { shellMenu }),
@@ -399,6 +432,7 @@ export function registerNativeSurface(deps: NativeSurfaceDeps): () => void {
             return () => {}
           }
         })
+        if (disposeGuide !== undefined) { guideWithPolicy = showGuideWithPolicy }
       } catch (error) {
         reportFailure?.('register start page', error)
       }

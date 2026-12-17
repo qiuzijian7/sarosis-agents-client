@@ -48,8 +48,9 @@ function WorkspaceMonitor({ sessionsList, sidebar, state }) {
                 if (update.teams === undefined)
                     return;
                 const added = discover(update.teams.filter(team => team.captainSessionId === current));
-                // Do not replace a file/terminal, or navigate a session whose surface is not bound.
-                if (added !== undefined && sidebar.mounted.getSnapshot() === current && !sidebar.isExpanded()) {
+                // Reveal the team tab even if the right column is already open (for example, the new-session guide).
+                // Do not navigate a session whose surface is not bound.
+                if (added !== undefined && sidebar.mounted.getSnapshot() === current) {
                     state.select(current, added);
                     sidebar.openTab(TEAM_TAB_KIND);
                 }

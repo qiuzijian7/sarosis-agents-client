@@ -137,7 +137,7 @@ const VENDORED_THIRD_PARTY: Record<string, { readonly upstream: string; readonly
 	},
 	'agent-teams-vendored': {
 		upstream: '@nanmicoder/dsh-agent-teams',
-		version: '0.1.34-vssaros.2',
+		version: '0.1.34-vssaros.5',
 		why: 'AgentTeams 多智能体协作随包内置（MIT，上游 NanmiCoder/dsh-agent-teams；队长、成员、带依赖的任务、消息传递、Web GUI 树形监控与质量闸门）。用户 2026-12-14 要求「参考该插件，复刻进本项目中，随包安装，默认开启；删除本项目中的 dsh-master 插件」。保留上游包名避免与 npm 同名包形成双 provider；provenance 与接线见该目录 VENDOR.md。',
 	},
 };

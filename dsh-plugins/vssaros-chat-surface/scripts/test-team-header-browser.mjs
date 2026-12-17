@@ -1,0 +1,55 @@
+/* Real Chrome fixture: mocked activity/navigation, no VsSaros window. */
+import { build } from 'esbuild';
+import { resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+const root=process.cwd();
+const runtime = await build({ stdin: { contents: ['export {createElement,useSyncExternalStore,useRef,useState,useCallback,useEffect,StrictMode} from "react";','export {createRoot} from "react-dom/client";','export {createPortal} from "react-dom";','export {jsx,jsxs} from "react/jsx-runtime";'].join('\n'), resolveDir: root }, bundle: true, write: false, format: 'iife', globalName: 'S', platform: 'browser', define: { 'process.env.NODE_ENV': '"production"' }, nodePaths: [resolve(root,'node_modules')] });
+const built = await build({ entryPoints: [resolve(root, 'dsh-plugins/vssaros-chat-surface/lib/client.teamHeader.js')], bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'RegisteredChunk', loader: { '.js': 'jsx' }, jsx: 'automatic', jsxImportSource: 'react', nodePaths: [resolve(root, 'node_modules')] });
+const bridgeCode = await readFile(resolve(root,'dsh-plugins/vssaros-chat-surface/lib/client.teamNative.js'),'utf8');
+const { chromium } = await import('playwright-core');
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--disable-background-networking'] });
+try {
+ const page = await browser.newPage({ viewport: { width: 900, height: 680 } });
+ const errors = []; page.on('pageerror', error => errors.push(error.message));
+ await page.setContent('<!doctype html><html><head><style>.titleCluster{width:180px;overflow:clip;display:flex}.header{display:flex}#native-action{display:inline-block;width:16px;height:16px}</style></head><body><div class="titleCluster header"><div id="mount"></div><span id="native-action">✓</span><input id="outside" aria-label="outside"></div></body></html>');
+ await page.addScriptTag({ content: runtime.outputFiles[0].text });
+ await page.evaluate((bridgeText) => { let chunk; window.__ModuleLoader__ = { load(value) { chunk = value; } }; new Function('window',bridgeText)(window); window.__nativeNativeChunk = chunk; }, bridgeCode);
+ await page.addScriptTag({ content: built.outputFiles[0].text });
+ const mounted = await page.evaluate(() => {
+  const react=S; const h=react.createElement; window.react=react;
+  const task={ teamId:'team-a',captainSessionId:'lead',name:'协作团队',phase:'running',members:[{id:'a',name:'甲',role:'分析',activity:'working'},{id:'b',name:'乙',role:'测试',activity:'idle'},{id:'waiting',name:'丙',role:'设计',activity:'unstarted'}] };
+  window.calls=[]; window.current='lead'; window.updateCalls=0; const subscribers=new Set(); const activity={ subscribe(fn){subscribers.add(fn);return()=>subscribers.delete(fn);}, getSnapshot(){return {teams:[task],archivedTeams:[]};} };
+  const registrations=[]; const slots={ register(options,Component){if(options.name!=='conversation.session.header.actions'||options.id!=='agent-teams-lineage'||options.order!==65)throw Error('wrong slot register'); registrations.push([options,Component]); return ()=>{};}, inject(name,mount){if(name!=='conversation.session.header.actions')throw Error('wrong inject slot'); return mount.bind(context.slots)();} };
+  const context={slots,effect(callback){const dispose=callback(); return typeof dispose==='function'?dispose:()=>{};}};
+   const initialNativeInstall=window.__nativeNativeChunk.factory(id=>S).installNativeHeader; initialNativeInstall(context,{current:()=>current,activity,apply(){window.updateCalls++;},readProvider:async()=>({teams:[task]}),open:async(parent,child)=>{calls.push({parent,child}); if(child==='b'&&!window.failedOnce){window.failedOnce=true;throw Error('成员会话读取失败');}}});
+  if(registrations.length!==1)throw Error('one official action expected'); const [options,Component]=registrations[0]; window.registeredLineageOptions=options;
+  const Host=()=>{const id=react.useSyncExternalStore(fn=>{window.notifySession=fn;return()=>{};},()=>current);return h(Component,{sessionId:id,useSession:select=>select({sessionId:id}),source:options.inject().source});};
+  window.frontBridge=window.__nativeNativeChunk; window.Host=Host; window.Component=Component; window.renderHost=()=>{const rr=S.createRoot(document.getElementById('mount'));window.root=rr;rr.render(S.createElement(S.StrictMode,null,S.createElement(Host)));}; window.renderHost(); return {name:options.name,id:options.id,order:options.order};
+ });
+ assert.deepEqual(mounted,{name:'conversation.session.header.actions',id:'agent-teams-lineage',order:65});
+ const trigger=page.locator('[data-agent-team-trigger]'); const dialog=page.locator('[data-agent-team-switcher]');
+ const eq=async(actual,expected,label)=>assert.deepEqual(await actual,expected,label);
+ await trigger.waitFor({state:'visible',timeout:3500}); await eq(trigger.innerText(),'协作团队\n⌄','trigger'); await eq(page.locator('#native-action').count(),1,'native sibling intact');
+ await trigger.click({timeout:3000}); await dialog.waitFor({state:'visible',timeout:3000}); await page.waitForTimeout(90);
+ await eq(dialog.locator('[role=menuitem]').evaluateAll(rows=>rows.map(row=>row.dataset.agentMember)),['lead','a','b','waiting'],'roster');
+ await eq(dialog.evaluate(el=>el.parentElement===document.body),true,'portal escaped clipped header');
+ const bounds=await dialog.boundingBox(); assert.ok(bounds && bounds.x>=0 && bounds.x+bounds.width<=900 && bounds.y>=0 && bounds.y+bounds.height<=680,'fits viewport');
+ await eq(dialog.locator('[data-agent-member=a]').getAttribute('data-agent-working'),'true','live working state');
+ await eq(dialog.locator('[data-agent-member=waiting]').getAttribute('aria-disabled'),'true','disabled attribute');
+ await dialog.locator('[data-agent-member=waiting]').click({force:true,timeout:3000}); await eq(page.evaluate(()=>calls.length),0,'disabled does not navigate');
+ await eq(dialog.getByRole('alert').innerText(),'该成员尚未就绪，无法打开会话。','unavailable reason');
+ await page.keyboard.press('Escape'); await eq(dialog.count(),0,'Escape closes'); await eq(trigger.evaluate(el=>document.activeElement===el),true,'Escape restores focus');
+ await trigger.focus(); await page.keyboard.press('ArrowDown'); await dialog.waitFor({state:'visible',timeout:3000}); await page.waitForTimeout(90);
+ await eq(dialog.locator(':focus').getAttribute('data-agent-member'),'lead','initial row focus');
+ await trigger.click({timeout:3000}); await page.evaluate(()=>window.notifySession()); await eq(trigger.count(),1,'employee session keeps team selector');
+ await page.evaluate(()=>{window.current='ordinary';window.notifySession();}); await page.waitForTimeout(80); await eq(trigger.count(),0,'ordinary session hides selector');
+ await page.evaluate(()=>{window.current='lead';window.notifySession();}); await trigger.waitFor({state:'visible',timeout:3000});
+ const canceled=await page.evaluate(async()=>{ const registered=[]; window.calls=[]; const exported=[]; const result=[]; const host={slots:{register(options,component){registered.push(component);exported.push(options);return ()=>{};return ()=>{};},inject(name,mount){return mount();}},effect(callback){return callback()||(()=>{});}}; const members=[{id:"a",name:"甲",activity:"idle"}]; const teams=[{teamId:"team-a",captainSessionId:"lead",name:"协作团队",phase:"running",members}]; const options={current:()=>"lead",activity:{getSnapshot:()=>({teams,archivedTeams:[]}),subscribe:()=>()=>{}},apply(){},readProvider:()=>Promise.resolve({teams:[]}),open:()=>Promise.resolve("cancelled")}; const handle=window.__nativeNativeChunk.factory(id=>S).installNativeHeader(host,options); await exported[0].inject().source.open({parent:'lead',child:'a'}).catch(reason=>result.push(reason.message)); return {result,component:registered[0]?.name}; });
+ await eq(canceled.result,['会话切换已取消。'],'cancel response rejects with the exact explanatory error');
+ await eq(canceled.component,'TeamLineageButton','real bridge registers the header component');
+ await page.keyboard.press('Escape'); await eq(dialog.count(),0,'Escape closes menu'); await trigger.focus(); await page.keyboard.press('ArrowDown'); await dialog.waitFor({state:'visible',timeout:3000});
+ await dialog.locator('[data-agent-member=a]').click({timeout:3000}); await eq(dialog.count(),0,'successful choice closes popup');
+ await eq(await page.evaluate(()=>document.querySelector('[role=alert]')?.textContent??null),null,'no stale navigation error');
+ console.log('Chromium fixture passed: component registration, menu/disabled guards, portal, Tab/Escape and arrow-key cycle, retry, ordinary-session isolation, cancellation and successful choice.');
+} finally { await browser.close(); }

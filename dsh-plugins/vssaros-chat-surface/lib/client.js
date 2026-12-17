@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-17: 目录默认入口过滤（client.teamHeader.js / client.teamNative.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 品牌 chunk 提到 ALWAYS_CHUNKS 无条件装载，无桥的远程 web 也换 VsSaros logo/title（client.brand.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 两处侧栏隐藏实现都排除官方插件页页头（修复重启后页签又消失；client.workbenchNav.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 侧栏隐藏行不得误伤官方插件页页头（保住「已安装/连接器」页签；client.workbenchNav.js）；入口 rev 随改动刷新。
@@ -40,6 +41,7 @@ window.__ModuleLoader__.load({
 		//   启动时机，若在 root 槽注册前就跑到我们的槽注册，会把客户端 boot 顺序打乱 ✗）。
 		//   语言切换改用**惰性获取**：`ctx.get("locale")`（服务已 provide，无需 inject）✓。
 		const inject = ["uiWorkspace", "uiSession", "theme", "slots", "remote", "remote.agentPresets", "sessions", "workspaces", "sidebarRight", "sidebarRightTabs", "layout"];
+		const directoryInject = ["slots", "settings"];
 		// 每个换皮部件一个 package-local chunk（见各文件头）。加载/注册失败的部件只影响它自己，
 		// 不影响其它部件与聊天本身；失败原因记在 window.__vssarosChatSurface.partErrors。
 		// 任务队列（排队消息）：**用 dsh 官方 QueueDock**（`conversation.input.dock` / id `queue` / order 20）。
@@ -53,6 +55,27 @@ window.__ModuleLoader__.load({
 		//     · 切换走**官方 remote API**（`ctx.remote.agentPresets.select`）⇒ 没有宿主桥也能切 ✓
 		//   ⚠ 第五轮：它**不在** PART_CHUNKS 里（那儿有"无桥就整批不装"的早退 ⇒ desktop 里不生效 ✗）
 		//   ⇒ 走上面那条**独立装载路径**（ALWAYS 部件）✓ ⇒ 这里不再列它。
+		// Load the filter independently of the desktop bridge; unregister on disposal.
+		ctx.effect(() => {
+			let active = true; let sequence = 0; let current = null; let cleanup = null;
+			const release = () => { try { cleanup?.(); } catch (error) { console.error('[vssaros] directory visibility release', error); } cleanup = null; };
+			const install = async () => {
+				const id = ++sequence; release();
+				try {
+					const part = await require.async('./client.nativeDirectory.js');
+					if (!active || id !== sequence) { return; }
+					const installPolicy = typeof part.installDirectoryPolicy === 'function' ? part.installDirectoryPolicy : current?.installDirectoryPolicy;
+					current = part;
+					if (typeof installPolicy === 'function' && typeof ctx.slots?.inject === 'function') { cleanup = installPolicy(ctx); }
+				} catch (error) { console.error('[vssaros] directory visibility policy', error); }
+			};
+			ctx.inject(directoryInject, child => {
+				const modules = child.get('modules');
+				const off = modules?.subscribeModules ? modules.subscribeModules(install) : null;
+				void install();
+				return () => { active = false; sequence++; off?.(); release(); };
+			});
+		}, 'vssaros sidebar: directory visibility policy');
 		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
 			// 品牌行只走 ALWAYS_CHUNKS（无条件装载）；见守卫 ⑭-b。
 			// 侧栏品牌区（client.brand.js）已移到 ALWAYS_CHUNKS：无桥的远程 web 也要换成 VsSaros，
@@ -647,11 +670,30 @@ window.__ModuleLoader__.load({
 					state.partErrors = Object.assign({}, state.partErrors, { "client.submissionControls.js": String(error?.message || error) });
 					console.error("[vssaros] submission controls failed to load", error);
 				});
+			async function installNativeTeamHeader(ctx) {
+				const modules = ctx.get("modules"); if (!modules || typeof modules.activeRecords !== "function" || typeof modules.subscribeModules !== "function") { return; }
+				const resolve = () => [...modules.activeRecords()].find(row => row.id === "@nanmicoder/dsh-agent-teams/client" || row.id === "@nanmicoder/dsh-agent-teams");
+				const reader = async owner => { const response = await fetch("/plugins/dsh-agent-teams/state?session=" + encodeURIComponent(owner) + "&summary=1", { credentials: "same-origin", cache: "no-store" }); if (!response.ok) { throw new Error("团队目录刷新失败（" + response.status + "）。"); } const payload = await response.json(); if (!Array.isArray(payload.teams) || !payload.teams.every(team => team && typeof team.teamId === "string" && typeof team.captainSessionId === "string")) { throw new Error("团队目录响应无效。"); } return payload; };
+				return ctx.effect(() => {
+					const owner = ctx.sessions.list; let record, stop, unsubscribe;
+					const sync = () => {
+						const next = resolve(); if (next === record && stop) { return; } if (stop) { stop(); stop = undefined; } record = next;
+						const access = record?.exports?.__teamHeaderActivity; if (typeof access !== "function") { return; }
+						const activity = access(); if (!activity || typeof activity.getSnapshot !== "function" || typeof activity.subscribe !== "function") { return; }
+						const current = () => { const snapshot = owner.getSnapshot() || {}; return "current" in snapshot ? snapshot.current : Object.values(snapshot.byId || {}).find(row => (row.retainedBy?.mainView ?? 0) > 0)?.id; };
+						stop = require("./client.teamNative.js").installNativeHeader(ctx, { current, activity, apply: record.exports.__teamHeaderApply, open: (...args) => record.exports.__teamHeaderOpen(...args), readProvider: reader }).stop;
+					}; sync(); unsubscribe = modules.subscribeModules(sync);
+					return () => { unsubscribe(); stop?.(); };
+				}, "agent teams: native conversation selector");
+			}
 			const loadAlwaysChunk = (file) => Promise.resolve()
 				.then(() => require.async(file))
 				.then((part) => {
 					if (part && typeof part.install === "function") {
 						part.install(ctx, { bridge, state, projectWorkspaces, projectDialog });
+					}
+					if (file === "./client.teamHeader.js") {
+						void installNativeTeamHeader(ctx);
 					}
 				})
 				.catch((e) => {

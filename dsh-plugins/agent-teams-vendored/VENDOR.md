@@ -9,7 +9,7 @@
 | 上游仓库 | https://github.com/NanmiCoder/dsh-agent-teams |
 | 本地参考提交 | `1a75e07` (`Merge pull request #392 from NanmiCoder/codex/release-v0.1.34`) |
 | npm 包名 | `@nanmicoder/dsh-agent-teams`（**保留上游名**，不改成 `@vssaros/*`） |
-| 版本 | `0.1.34-vssaros.2`（上游 `0.1.34` + 本地 AgentTeams/Bot 兼容修订） |
+| 版本 | `0.1.34-vssaros.5`（上游 `0.1.34` + 本地 AgentTeams/Bot 兼容修订 + 新团队在已展开右栏中自动打开） |
 | 许可 | MIT（见本目录 `LICENSE`）—— 随分发必须保留 |
 | 内容 | `lib/**`、`assets/**`、`locale/*.json`、`release-notes/**`、`compatibility.json`、`scripts/*.mjs`、说明文档 |
 | 规模 | 164 个文件、约 7.32 MB |

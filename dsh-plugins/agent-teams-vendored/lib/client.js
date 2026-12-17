@@ -5966,7 +5966,7 @@
 							updateActivitySnapshots(update, scope);
 							if (update.teams === void 0) return;
 							const added = discover(update.teams.filter((team) => team.captainSessionId === current));
-							if (added !== void 0 && sidebar.mounted.getSnapshot() === current && !sidebar.isExpanded()) {
+							if (added !== void 0 && sidebar.mounted.getSnapshot() === current) {
 								state.select(current, added);
 								sidebar.openTab(TEAM_TAB_KIND);
 							}
@@ -8014,6 +8014,9 @@
 					console.warn(`agent-teams: failed to open member transcript ${childId}: ${String(error)}`);
 					return "failed";
 				});
+				exports.__teamHeaderActivity = () => ({ getSnapshot: () => activitySnapshots, subscribe: subscribeActivitySnapshots });
+				exports.__teamHeaderApply = update => updateActivitySnapshots(update);
+				exports.__teamHeaderOpen = (parent, child) => openMemberRequest(parent, child);
 				const openMember = (parentId, childId) => {
 					openMemberRequest(parentId, childId);
 				};

@@ -61,6 +61,8 @@ export interface GuideGridProps {
   prefs: Pick<SidebarPrefs, 'guideOrder' | 'guideHidden' | 'guideRows' | 'guideAlign' | 'tabsEnabled'>
   /** Pane width in CSS pixels. */
   width: number
+  /** View-only host filter; omitted by Better Sidebar's own callers. */
+  isDirectoryEntryVisible?: (entry: NativeGuideEntry) => boolean
   onOpen: (entry: NativeGuideEntry, params?: Record<string, unknown>) => void
   onSaveOrder?: (order: readonly string[]) => void
   onToggleHidden?: (entry: NativeGuideEntry, hidden: boolean) => void
@@ -377,8 +379,12 @@ export function NativeGuide(props: NativeGuideProps) {
     () => store.getSnapshot(),
   )
   const prefs = snapshot.prefs
-  const liveEntries = entries.filter(entry => entry.descriptorId === undefined
+  // VsSaros passes its directory policy through the host registration.
+  const visibleToHost = props.isDirectoryEntryVisible ?? (() => true)
+  // Host policy affects neither enabled features nor the settings inventory.
+  const enabledEntries = entries.filter(entry => entry.descriptorId === undefined
     || prefs.tabsEnabled[entry.descriptorId] !== false)
+  const liveEntries = enabledEntries.filter(visibleToHost)
   const inventory = mergeGuideEntries(entries, descriptors, prefs.tabsEnabled)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const width = useGuideWidth(rootRef)

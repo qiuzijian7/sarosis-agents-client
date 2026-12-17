@@ -14,6 +14,8 @@
     "cordis.patch.yml",
     "lib/client.*.js",
     "lib/client.account.js",
+    "lib/client.teamHeader.js",
+    "lib/client.teamNative.js",
     "lib/client.agents.js",
     "lib/client.appUpdate.js",
     "lib/client.approval.js",
@@ -64,7 +66,8 @@
     "lib/client.promptTransport.js",
     "lib/client.interactionRecovery.js",
     "lib/client.submissionControls.js",
-    "lib/client.forgeMarkers.js"
+    "lib/client.forgeMarkers.js",
+    "lib/client.nativeDirectory.js"
   ],
   "scripts": {
     "build:session-row": "node scripts/build-session-row.mjs",
@@ -76,7 +79,8 @@
     "test:prompt-transport": "node --test test/prompt-transport.test.mjs",
     "test:interaction-recovery": "node --test test/interaction-recovery.test.mjs",
     "test:codebuddy-auth-recovery": "node --test test/codebuddy-auth-recovery.test.mjs",
-    "test:submission-controls": "node --test test/submission-controls.test.mjs"
+    "test:submission-controls": "node --test test/submission-controls.test.mjs",
+    "test:directory-visibility": "node --test test/directory-visibility.test.mjs"
   },
   "devDependencies": {
     "clsx": "2.1.1",

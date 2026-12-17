@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R20,F61,Q16 -->
+<!-- deep-ptc:project-cards v1 next=R22,F61,Q16 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -189,3 +189,10 @@
 - **Q13** dev 与安装包共用仓库根 profile-seed 的官方实验 bundle 默认口径；prepack、增量种子、发布守卫、首启覆盖守卫须对账同一清单，防止 dev 新装时与正式包漂移。
 - **Q14** 时间线（@deepseek-ai/dsh-timeline）作为产品默认开启的实验性插件，与 Forge/会话搜索/语音输入一同列入官方实验 bundle 单一真源，并随 profile-seed 分发；dev 与安装包共用该口径。
 - **Q15** [done] 插件管理入口须随包可用：官方 @deepseek-ai/dsh-client-ui-plugin-manager 必须完整随 dsh-runtime 分发；0.3.0-rc.1 上游移除 settings.section 后，构建期补丁须恢复「设置 → 插件管理」并随运行时与 profile-seed 分发，dev 与正式包都不得依赖用户外部安装；构建期自愈与发布守卫共同保证。
+
+
+## 右侧栏目录的入口范围
+<!-- card id=c4 kind=setting category=product rev=1 updated=2026-12-17T09:14:31.655Z -->
+
+- **R20** 右侧栏目录默认按稳定身份只展示常用独立入口，不展示任务专用、重复或无独立用途的卡片；保留页面注册、既有资源/任务打开能力与用户偏好。
+- **R21** 新增目录入口需随所属插件显式确认可独立使用，来源未确认的目录卡片默认隐藏且不删除。

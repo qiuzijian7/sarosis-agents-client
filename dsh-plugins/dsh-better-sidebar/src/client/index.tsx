@@ -199,6 +199,7 @@ export function apply(ctx: Context): void {
     () => registerNativeSurface({
       ctx, store: sidebarStore, service, records: nativeRecords, diagnostics,
       guideCatalog: nativeGuide.catalog,
+      ...(typeof isDirectoryEntryVisible === 'function' ? { isDirectoryEntryVisible } : {}),
       reportFailure: (phase, error) => { fail(`native ${phase}`, error) },
     }),
     'dsh-better-sidebar: native right-Sidebar registrations',
