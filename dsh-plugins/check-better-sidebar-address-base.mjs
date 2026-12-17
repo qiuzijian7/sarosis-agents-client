@@ -20,8 +20,15 @@ const BUNDLES = ['client.js', 'client-registry.js', 'client-editor.js'];
 function sourceOf(file) {
 	const text = readFileSync(join(LIB, file), 'utf8');
 	const start = text.indexOf('function resolveAddressPath');
-	const end = text.indexOf('// src/client/resource-address.ts', start);
-	if (start < 0 || end < 0) throw new Error(`${file}: 找不到 resolveAddressPath`);
+	if (start < 0) throw new Error(`${file}: 找不到 resolveAddressPath`);
+	// 旧实现依赖 esbuild 的 `// src/client/resource-address.ts` 注释当结束锚点；
+	// 2026-12-17 的 bundle 结构变化后该注释不再稳定 ⇒ 改用花括号配对截出整个函数体。
+	let depth = 0, opened = false, end = -1;
+	for (let i = text.indexOf('{', start); i < text.length; i++) {
+		if (text[i] === '{') { depth++; opened = true; }
+		else if (text[i] === '}') { depth--; if (opened && depth === 0) { end = i + 1; break; } }
+	}
+	if (end < 0) throw new Error(`${file}: resolveAddressPath 函数体不完整`);
 	return text.slice(start, end);
 }
 

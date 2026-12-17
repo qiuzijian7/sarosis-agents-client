@@ -186,6 +186,9 @@ function loadChunk(fileName, documentStub, windowStub) {
 	});
 	const requireFn = (spec) => {
 		if (spec === 'react') { return fakeReact; }
+		if (spec === 'react-dom' || spec === 'react/jsx-runtime') {
+			return { jsx: fakeReact.createElement, jsxs: fakeReact.createElement, createPortal: (node) => node };
+		}
 		if (['client.sessionRow.js', 'client.conversationHeader.js'].includes(fileName) && spec === 'react/jsx-runtime') { return { jsx: fakeReact.createElement, jsxs: fakeReact.createElement }; }
 		if (['client.sessionRow.js', 'client.conversationHeader.js'].includes(fileName) && (spec === '@deepseek-ai/dsh-client-ui-primitives' || spec === '@deepseek-ai/dsh-client-ui-primitives/client')) { return {}; }
 		throw new Error('未登记的共享模块 ' + spec);
@@ -199,7 +202,18 @@ function loadChunk(fileName, documentStub, windowStub) {
 		throw new Error(`${fileName}: load({chunk}) 写成了 ${JSON.stringify(captured.chunk)}（必须等于文件名 —— 装载器按它做模块 id）`);
 	}
 	const exports_ = captured.factory(requireFn);
-	if (typeof exports_.install !== 'function') { throw new Error(`${fileName}: 没有导出 install(ctx, shell)`); }
+	// 目录策略 / 团队页头等 chunk 走**专用装载路径**（require.async / require(...).installNativeHeader），
+	// 不导出 install(ctx, shell)；它们只需能装载并导出约定的入口函数 ✓。
+	const POLICY_CHUNKS = {
+		'client.nativeDirectory.js': 'installDirectoryPolicy',
+		'client.teamHeader.js': 'installTeamHeader',
+		'client.teamNative.js': 'installNativeHeader',
+	};
+	if (POLICY_CHUNKS[fileName]) {
+		if (typeof exports_[POLICY_CHUNKS[fileName]] !== 'function') { throw new Error(`${fileName}: 没有导出 ${POLICY_CHUNKS[fileName]}`); }
+	} else if (typeof exports_.install !== 'function') {
+		throw new Error(`${fileName}: 没有导出 install(ctx, shell)`);
+	}
 	return { exports: exports_ };
 }
 
@@ -258,6 +272,39 @@ function makeShell() {
 	notes.push(`语法编译检查 ${targets.length} 个文件`);
 }
 
+// ── ⓪-a 入口守卫：主包 factory 必须能被**真跑一次**（2026-12-17）──────────────────────
+// 为什么：⓪ 只编译不执行，而 `window.__ModuleLoader__.load({ factory })` 的顶层若引用了
+// 只在 `apply(ctx)` 里才存在的 `ctx`（或任何未定义标识符），语法检查照样全绿，
+// 浏览器 boot 却报 `import failed: ctx is not defined` ⇒ 整个换皮包不激活，
+// 侧栏退回官方 deepseek 品牌、所有 client.*.js chunk 都不装载（真机 21:58 日志实证）。
+// ⇒ 这里用与 chunk 装载同款的 Function 包真执行一次 factory 并核对导出的模块面。
+{
+	const docStub = makeDocumentStub();
+	const winStub = makeWindowStub(docStub);
+	let captured = null;
+	const sandboxWindow = Object.assign({}, winStub, {
+		__ModuleLoader__: { load: (mod) => { captured = mod; } },
+	});
+	const noopRequire = () => { throw new Error('主包 factory 顶层不许 require 共享模块'); };
+	try {
+		const src = fs.readFileSync(path.join(LIB, 'client.js'), 'utf8');
+		const module_ = { exports: {} };
+		const factoryFn = new Function('window', 'document', 'require', 'module', 'exports', src);
+		factoryFn(sandboxWindow, docStub, noopRequire, module_, module_.exports);
+		if (!captured) { throw new Error('没有调用 window.__ModuleLoader__.load(...)'); }
+		if (typeof captured.factory !== 'function') { throw new Error('load({factory}) 不是函数'); }
+		// chunk 有两种合法模块面：返回 exports，或写 module.exports；主包用的是前者。
+		const returned = captured.factory(noopRequire);
+		const face = returned && typeof returned === 'object' ? returned : module_.exports;
+		for (const key of ['apply', 'inject', 'name']) {
+			if (typeof face[key] === 'undefined') { throw new Error(`主包没有导出 ${key}`); }
+		}
+	} catch (e) {
+		problems.push(`client.js 入口 factory 真跑失败（浏览器会报 import failed）: ${String((e && e.message) || e)}`);
+	}
+	notes.push('主包 client.js 入口 factory 真跑检查');
+}
+
 // ── ⓪-b 独立 bundle 的 CSS Modules 不许生成互相污染的短类名 ──────────────────
 // esbuild 的 minifyIdentifiers/minify:true 会把两个独立 CSS Module 同时压成 .a/.b/.e；
 // header 的 `.e{position:absolute}` 会让官方会话行脱离文档流，表现为展开后会话与下一工作区重叠。
@@ -305,9 +352,12 @@ if (!arrMatch) {
 	problems.push('client.js 里找不到 PART_CHUNKS 数组（守卫采集面失效 ⇒ 必须同步改这里）');
 } else {
 	const wired = [...arrMatch[1].matchAll(/"\.\/([^"]+)"/g)].map(m => m[1]);
-	// ⚠ 2026-10-21 第五轮：**独立装载路径**的部件（`ALWAYS_CHUNKS`）同样算"已接线" ——
-	//   它们不走 PART_CHUNKS（那儿有"无桥就整批不装"的早退 ⇒ dsh desktop 里不生效 ✗）
-	//   ⇒ 接线清单 = PART_CHUNKS ∪ ALWAYS_CHUNKS（两个清单都要能逐字比对 ⇒ 写成常量 ✓）。
+	// ⚠ 接线清单有**三条**合法路径（2026-12-17 补第三条）：
+	//   ① PART_CHUNKS（无桥就整批不装）；
+	//   ② ALWAYS_CHUNKS（无条件异步装载，含 client.brand.js 品牌覆盖）；
+	//   ③ 专用装载路径：client.js 里 `require.async('...')` / `require('...')` 直接引用的
+	//      chunk（目录入口过滤策略、团队页头/原生页头），不出现在上面两个数组里。
+	// ⇒ 逐字比对时三条都要认，否则新增的合法 chunk 会被误报"没接线"。
 	const alwaysMatch = /const ALWAYS_CHUNKS = \[([\s\S]*?)\];/.exec(clientSrc);
 	if (!alwaysMatch) {
 		problems.push('client.js 里找不到 ALWAYS_CHUNKS 数组（独立装载路径的部件清单 ⇒ 守卫采集面失效 ✗）');
@@ -315,6 +365,10 @@ if (!arrMatch) {
 		for (const m of alwaysMatch[1].matchAll(/"\.\/([^"]+)"/g)) {
 			if (!wired.includes(m[1])) { wired.push(m[1]); }
 		}
+	}
+	// 专用装载里 `file === "./client.teamHeader.js"` 是比较式而非 require 调用 ⇒ 单独采集。
+	for (const m of clientSrc.matchAll(/(?:require(?:\.async)?\(\s*|file\s*===\s*)["']\.\/(client\.[^"']+\.js)["']/g)) {
+		if (!wired.includes(m[1])) { wired.push(m[1]); }
 	}
 	const onDisk = fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).sort();
 	const missing = onDisk.filter(f => !wired.includes(f));
@@ -326,24 +380,26 @@ if (!arrMatch) {
 
 // ── ② 装载 + install（真行为） + 注册参数收集 ───────────────────────────────────────────
 const ourEntries = [];
-for (const file of fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).sort()) {
-	const doc = makeDocumentStub();
-	const win = makeWindowStub(doc);
-	let loaded;
-	try {
-		loaded = loadChunk(file, doc, win);
-	} catch (e) {
-		problems.push(`${file}: 装载失败 — ${String((e && e.message) || e)}`);
-		continue;
-	}
-	const { shell } = makeShell();
-	let regs = [];
-	try {
-		regs = captureRegistration(loaded.exports, shell);
-	} catch (e) {
-		problems.push(`${file}: install() 抛错 — ${String((e && e.message) || e)}`);
-		continue;
-	}
+	for (const file of fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).sort()) {
+		const doc = makeDocumentStub();
+		const win = makeWindowStub(doc);
+		let loaded;
+		try {
+			loaded = loadChunk(file, doc, win);
+		} catch (e) {
+			problems.push(`${file}: 装载失败 — ${String((e && e.message) || e)}`);
+			continue;
+		}
+		// 专用装载 chunk 没有 install(ctx, shell) ⇒ 不参与注册参数采集（装载成功即算接线 ✓）。
+		if (typeof loaded.exports.install !== 'function') { continue; }
+		const { shell } = makeShell();
+		let regs = [];
+		try {
+			regs = captureRegistration(loaded.exports, shell);
+		} catch (e) {
+			problems.push(`${file}: install() 抛错 — ${String((e && e.message) || e)}`);
+			continue;
+		}
 	for (const r of regs) {
 		const entry = (r.entry && r.entry.entry) ? r.entry.entry : r.entry;
 		const name = (entry && entry.name) || r.slot;

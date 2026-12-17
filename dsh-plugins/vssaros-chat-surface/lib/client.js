@@ -55,27 +55,31 @@ window.__ModuleLoader__.load({
 		//     · 切换走**官方 remote API**（`ctx.remote.agentPresets.select`）⇒ 没有宿主桥也能切 ✓
 		//   ⚠ 第五轮：它**不在** PART_CHUNKS 里（那儿有"无桥就整批不装"的早退 ⇒ desktop 里不生效 ✗）
 		//   ⇒ 走上面那条**独立装载路径**（ALWAYS 部件）✓ ⇒ 这里不再列它。
-		// Load the filter independently of the desktop bridge; unregister on disposal.
-		ctx.effect(() => {
-			let active = true; let sequence = 0; let current = null; let cleanup = null;
-			const release = () => { try { cleanup?.(); } catch (error) { console.error('[vssaros] directory visibility release', error); } cleanup = null; };
-			const install = async () => {
-				const id = ++sequence; release();
-				try {
-					const part = await require.async('./client.nativeDirectory.js');
-					if (!active || id !== sequence) { return; }
-					const installPolicy = typeof part.installDirectoryPolicy === 'function' ? part.installDirectoryPolicy : current?.installDirectoryPolicy;
-					current = part;
-					if (typeof installPolicy === 'function' && typeof ctx.slots?.inject === 'function') { cleanup = installPolicy(ctx); }
-				} catch (error) { console.error('[vssaros] directory visibility policy', error); }
-			};
-			ctx.inject(directoryInject, child => {
-				const modules = child.get('modules');
-				const off = modules?.subscribeModules ? modules.subscribeModules(install) : null;
-				void install();
-				return () => { active = false; sequence++; off?.(); release(); };
-			});
-		}, 'vssaros sidebar: directory visibility policy');
+		// ⚠ 只能由 apply(ctx) 调用：factory 顶层没有 `ctx`，真机曾因此在 web boot 抛
+		// `ReferenceError: ctx is not defined` ⇒ 整个换皮包不激活、侧栏退回官方 deepseek 品牌。
+		/** Load the filter independently of the desktop bridge; unregister on disposal. */
+		function installDirectoryVisibilityPolicy(context) {
+			context.effect(() => {
+				let active = true; let sequence = 0; let current = null; let cleanup = null;
+				const release = () => { try { cleanup?.(); } catch (error) { console.error('[vssaros] directory visibility release', error); } cleanup = null; };
+				const install = async () => {
+					const id = ++sequence; release();
+					try {
+						const part = await require.async('./client.nativeDirectory.js');
+						if (!active || id !== sequence) { return; }
+						const installPolicy = typeof part.installDirectoryPolicy === 'function' ? part.installDirectoryPolicy : current?.installDirectoryPolicy;
+						current = part;
+						if (typeof installPolicy === 'function' && typeof context.slots?.inject === 'function') { cleanup = installPolicy(context); }
+					} catch (error) { console.error('[vssaros] directory visibility policy', error); }
+				};
+				context.inject(directoryInject, child => {
+					const modules = child.get('modules');
+					const off = modules?.subscribeModules ? modules.subscribeModules(install) : null;
+					void install();
+					return () => { active = false; sequence++; off?.(); release(); };
+				});
+			}, 'vssaros sidebar: directory visibility policy');
+		}
 		const PART_CHUNKS = ["./client.hero.js", "./client.skin.js", "./client.usage.js", "./client.tools.js", "./client.openInApp.js", "./client.settings.js", "./client.sessionLabel.js", "./client.workspace.js", "./client.sessions.js", "./client.agents.js", "./client.persona.js", "./client.fileCards.js", "./client.cardActions.js", "./client.imageTokens.js", "./client.todos.js", "./client.subagents.js", "./client.delegate.js", "./client.welcome.js", "./client.capsule.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.worktreeChip.js", "./client.market.js", "./client.scheduleCard.js",
 			// 品牌行只走 ALWAYS_CHUNKS（无条件装载）；见守卫 ⑭-b。
 			// 侧栏品牌区（client.brand.js）已移到 ALWAYS_CHUNKS：无桥的远程 web 也要换成 VsSaros，
@@ -258,6 +262,7 @@ window.__ModuleLoader__.load({
 
 		function apply(ctx) {
 			const bridge = window.vssarosDsh;
+			installDirectoryVisibilityPolicy(ctx);
 			const projectWorkspaces = createProjectWorkspacesSource(window.EventSource);
 			const projectDialog = {};
 			const state = window.__vssarosChatSurface = {
