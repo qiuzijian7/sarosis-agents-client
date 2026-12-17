@@ -45,8 +45,9 @@ suite('偏好端口回收（只回收自己的残留 Host）', () => {
 		const at = src.indexOf('export async function reclaimLoopbackPort(');
 		assert.ok(at > 0, '缺少 reclaimLoopbackPort');
 		const body = src.slice(at, at + 2600);
-		assert.match(body, /if \(await isLoopbackPortFree\(port\)\) \{\s*\n\s*return 'free';/,
-			'必须先判空闲（空闲就不用回收）');
+		assert.match(body, /if \(await isLoopbackPortFree\(port\)\) \{/, '必须先判空闲（空闲就不用回收）');
+		assert.match(body, /if \(starting\.length === 0\) \{ return 'free'; \}/,
+			'空闲且**没有正在启动的自家 Host**才允许直接 free（真机 EADDRINUSE 就是漏了这一步）');
 		assert.match(body, /findLoopbackPortOwner\(port\)/, '必须取监听端口的 owner pid');
 		assert.match(body, /processCommandLine\(owner\)/, '必须取 owner 的命令行做归属判断');
 		// 归属判定：命令行必须含本次 dsh bin 路径；不匹配 ⇒ foreign（不动）
@@ -68,12 +69,63 @@ suite('偏好端口回收（只回收自己的残留 Host）', () => {
 
 	test('3) supervisor：resolveHostPort 回落 0 时必须尝试回收偏好端口', () => {
 		const src = code(SUPERVISOR);
-		const iResolve = src.indexOf('let hostPort = await resolveHostPort(hostHome);');
+		const iResolve = src.indexOf('let hostPort = await resolveHostPort(hostHome, dsh.bin);');
 		const iReclaim = src.indexOf('await reclaimLoopbackPort(preferredPort, dsh.bin);');
-		assert.ok(iResolve > 0, '找不到 resolveHostPort 调用（变量名变了？）');
+		assert.ok(iResolve > 0, '找不到 resolveHostPort 调用（变量名/参数变了？）');
 		assert.ok(iReclaim > iResolve, '必须在 resolveHostPort 判 0 之后尝试 reclaim');
 		// 必须把 dsh.bin 传进去 —— 归属判定靠它，不能凭"端口上有进程"就杀
 		assert.match(src, /await reclaimLoopbackPort\(preferredPort, dsh\.bin\);/, '必须把 dsh.bin 传进去做归属判定');
 		assert.match(src, /端口会变，前端缓存与 prompt 前缀缓存可能失效/, '回落 0 时必须留下降级日志（否则现场看不出"为什么端口又变了"）');
+	});
+
+	test('4) 端口"此刻空闲"仍可能被自家 keepAlive Host 抢：必须按命令行识别竞争进程', () => {
+		const src = code(PORT_MANAGER);
+		const at = src.indexOf('export function findOwnHostsOnPort(');
+		assert.ok(at > 0, '缺少 findOwnHostsOnPort（真机 2026-12-17：旧 Host 还没 listen，netstat 看不见它）');
+		const body = src.slice(at, at + 1800);
+		assert.match(body, /norm\(ownDshBinPath\)|bin = norm/, '必须按本次 dsh bin 路径判归属，绝不碰别人的进程');
+		assert.match(body, /new RegExp\(`--port/, '必须按 --port <偏好端口> 构造判据（注释里出现 --port 不算）');
+		assert.match(body, /declaresPort\.test\(line\)/, '必须把"声明同一端口"作为归属判据，不能只看有 node 进程');
+		assert.match(body, /pid === process\.pid\) \{ continue; \}/, '不许把自己算成竞争 Host');
+
+		const resolveAt = src.indexOf('export async function resolveHostPort(');
+		const resolveBody = src.slice(resolveAt, resolveAt + 900);
+		assert.match(resolveBody, /findOwnHostsOnPort\(preferred, ownDshBinPath\)/,
+			'resolveHostPort 判空闲后必须再查竞争 Host，否则又会复用刚被声明的端口');
+		assert.match(resolveBody, /return 0;/, '有竞争必须回落 0（交给 reclaim 回收后再复用）');
+	});
+
+	test('5) reclaim：端口空闲但有正在启动的自家 Host ⇒ 先回收，不能直接 free', () => {
+		const src = code(PORT_MANAGER);
+		const at = src.indexOf('export async function reclaimLoopbackPort(');
+		const body = src.slice(at, at + 2600);
+		assert.match(body, /findOwnHostsOnPort\(port, ownDshBinPath\)/, '空闲分支也必须查正在启动的自家 Host');
+		assert.match(body, /for \(const pid of starting\) \{ killTree\(pid\); \}/,
+			'有竞争必须回收它（端口此刻空闲 ≠ 安全）');
+		const iFree = body.indexOf("return 'free';");
+		const iKillStarting = body.indexOf('for (const pid of starting) { killTree(pid); }');
+		assert.ok(iFree > 0 && iKillStarting > 0, 'free 分支与回收分支都要在');
+	});
+
+	test('6) supervisor 必须把 dsh.bin 传给 resolveHostPort', () => {
+		const src = code(SUPERVISOR);
+		assert.match(src, /resolveHostPort\(hostHome, dsh\.bin\)/,
+			'不传 dsh.bin 就查不出哪些 node 是自家 Host（真机 EADDRINUSE 的修复入口）');
+	});
+
+	test('7) wmic 探测不出来 ⇒ 保守回落 --port 0，不许静默当成"没有竞争"', () => {
+		const src = code(PORT_MANAGER);
+		const at = src.indexOf('export function findOwnHostsOnPort(');
+		const body = src.slice(at, at + 1800);
+		assert.match(body, /if \(r\.error \|\| r\.status !== 0\) \{ return undefined; \}/,
+			'wmic 不可用（ENOENT/EPERM/非 0）必须返回 undefined');
+		const resolveAt = src.indexOf('export async function resolveHostPort(');
+		const resolveBody = src.slice(resolveAt, resolveAt + 900);
+		assert.match(resolveBody, /competing === undefined \|\| competing\.length > 0/,
+			'探测失败也必须回落 0（宁可端口漂移，也不让 Host 撞 EADDRINUSE）');
+		const reclaimAt = src.indexOf('export async function reclaimLoopbackPort(');
+		const reclaimBody = src.slice(reclaimAt, reclaimAt + 2600);
+		assert.match(reclaimBody, /if \(starting === undefined\) \{ return 'unknown'; \}/,
+			'探测失败不许当成 free 直接复用偏好端口');
 	});
 });

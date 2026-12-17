@@ -117,10 +117,17 @@ export async function allocateLoopbackHostPort(): Promise<number> {
  * 复用**不保证**端口恒定（多实例并发、端口被占时仍会变），但消除了"每次重启都变"这一
  * 必然漂移 —— 而长会话的每一次 resume 都伴随 Host 重启，正是缓存反复失效的来源。
  */
-export async function resolveHostPort(dshHome: string): Promise<number> {
+export async function resolveHostPort(dshHome: string, ownDshBinPath = ''): Promise<number> {
 	const preferred = await readPreferredHostPort(dshHome);
 	if (preferred === undefined) { return 0; }
-	return await isLoopbackPortFree(preferred) ? preferred : 0;
+	if (!await isLoopbackPortFree(preferred)) { return 0; }
+	// ★ 2026-12-17：端口空闲但自家 keepAlive Host 还在启动（命令行已声明同一端口）⇒ 回落 0，
+	//   由 reclaimLoopbackPort 先回收它再复用；否则新 Host 必然 EADDRINUSE。
+	if (ownDshBinPath) {
+		const competing = findOwnHostsOnPort(preferred, ownDshBinPath);
+		if (competing === undefined || competing.length > 0) { return 0; }
+	}
+	return preferred;
 }
 
 /** `netstat -ano` 里监听该回环端口的 pid（拿不到就 undefined）。 */
@@ -157,6 +164,40 @@ export function processCommandLine(pid: number): string | undefined {
 	}
 }
 
+/**
+ * ★ 2026-12-17（真机 07:59:48 `EADDRINUSE 127.0.0.1:11495` ⇒ Host code 1 ⇒ 桌面窗口只报「启动失败」）：
+ * 端口"此刻空闲"**不等于**能安全复用。上一实例退出时 keepAlive 留下的 Host 还在启动，
+ * 命令行已带上 `--port <port>`，但 webserver 还没 listen ⇒ `netstat` 看不见它 ⇒
+ * `findLoopbackPortOwner` 那条回收路径也管不到。新实例探测到空闲就复用，旧 Host 抢先占住 ⇒
+ * 新 Host 的 `webserver (required)` 激活失败 ⇒ 24 个插件等待服务 ⇒ Host 退出 code 1。
+ *
+ * 判据与 `reclaimLoopbackPort` 同源：命令行必须含本次 dsh `bin.js` 绝对路径（绝不碰别人）。
+ * 探测不出来返回 `undefined` ⇒ 调用方保守回落 `--port 0` 换端口，宁可端口漂移也不误杀/不让 Host 起不来。
+ */
+export function findOwnHostsOnPort(port: number, ownDshBinPath: string): number[] | undefined {
+	if (!Number.isInteger(port) || port <= 0 || !ownDshBinPath) { return []; }
+	let out = '';
+	try {
+		const r = spawnSync('wmic', ['process', 'get', 'CommandLine,ProcessId', '/format:list'], { encoding: 'utf8', windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+		if (r.error || r.status !== 0) { return undefined; }
+		out = String(r.stdout || '');
+	} catch {
+		return undefined;
+	}
+	const norm = (s: string): string => s.replace(/\//g, '\\').toLowerCase();
+	const bin = norm(ownDshBinPath);
+	const declaresPort = new RegExp(`--port\\s+${port}(?![0-9])`);
+	const found: number[] = [];
+	for (const block of out.split(/\r?\n\s*\r?\n/)) {
+		const cmd = /CommandLine=(.+)/i.exec(block)?.[1]?.trim();
+		const pid = Number(/ProcessId=(\d+)/i.exec(block)?.[1]);
+		if (!cmd || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) { continue; }
+		const line = norm(cmd);
+		if (line.includes(bin) && declaresPort.test(line)) { found.push(pid); }
+	}
+	return found;
+}
+
 /** 结束一棵进程树（残留 Host 与其子进程）。 */
 function killTree(pid: number): void {
 	try {
@@ -189,24 +230,30 @@ export async function reclaimLoopbackPort(
 	ownDshBinPath: string,
 ): Promise<'free' | 'reclaimed' | 'foreign' | 'unknown'> {
 	if (await isLoopbackPortFree(port)) {
-		return 'free';
+		// ★ 2026-12-17：端口空着，但自家 keepAlive Host 可能还在启动、马上就来 listen 这个端口。
+		//   `netstat` 看不见它 ⇒ 必须按命令行识别；回收后再复用，否则新 Host 必然 EADDRINUSE。
+		const starting = ownDshBinPath ? findOwnHostsOnPort(port, ownDshBinPath) : [];
+		if (starting === undefined) { return 'unknown'; }
+		if (starting.length === 0) { return 'free'; }
+		for (const pid of starting) { killTree(pid); }
+	} else {
+		if (!ownDshBinPath) {
+			return 'unknown';
+		}
+		const owner = findLoopbackPortOwner(port);
+		if (owner === undefined) {
+			return 'unknown';
+		}
+		const cmd = processCommandLine(owner);
+		if (!cmd) {
+			return 'unknown';
+		}
+		const norm = (s: string): string => s.replace(/\//g, '\\').toLowerCase();
+		if (!norm(cmd).includes(norm(ownDshBinPath))) {
+			return 'foreign';   // ⚠ 别人的进程：动都不要动
+		}
+		killTree(owner);
 	}
-	if (!ownDshBinPath) {
-		return 'unknown';
-	}
-	const owner = findLoopbackPortOwner(port);
-	if (owner === undefined) {
-		return 'unknown';
-	}
-	const cmd = processCommandLine(owner);
-	if (!cmd) {
-		return 'unknown';
-	}
-	const norm = (s: string): string => s.replace(/\//g, '\\').toLowerCase();
-	if (!norm(cmd).includes(norm(ownDshBinPath))) {
-		return 'foreign';   // ⚠ 别人的进程：动都不要动
-	}
-	killTree(owner);
 	const deadline = Date.now() + 2500;
 	while (Date.now() < deadline) {
 		await new Promise(resolve => setTimeout(resolve, 150));

@@ -467,6 +467,17 @@ export function redactSecrets(line: string): string {
 }
 
 /**
+ * ★ 2026-12-17：Host 启动失败时把**根因行**放到错误信息最前面。
+ * 原来只取 `this._log.slice(-8)`，EADDRINUSE 那行被后续插件日志挤掉 ⇒ 用户只看到堆栈 +
+ * 「飞书入站 / 浏览器不可达」等噪音，看不出是端口冲突。尾部上下文仍保留，便于排查。
+ */
+function hostFailureDetail(log: readonly string[]): string {
+	const tail = log.slice(-8);
+	const root = [...log].reverse().find(line => /\bError:|\berror\s+[\w-]+:|startup failed|did not activate/i.test(line));
+	return root && !tail.includes(root) ? [root, ...tail].join(' | ') : tail.join(' | ');
+}
+
+/**
  * 推导 pnpm 会实际解析到的 store 目录（用来校正种子带来的 storeDir）。
  *
  * pnpm 的默认店不是常量：**先看 `<项目所在盘>:\\.pnpm-store\\v<N>` 是否已存在，存在就用它，
@@ -2302,7 +2313,7 @@ export class DshHostSupervisor extends Disposable {
 				//     ② system 提示里的 `http://127.0.0.1:<port>` 字节变 ⇒ prompt 前缀缓存整段失效。
 				//   ⚠ 只回收命令行里含本次 dsh `bin.js` 的进程；别人的进程一律不动（回落 0）。
 				const hostHome = this.effectiveDshHome(options.dshHome);
-				let hostPort = await resolveHostPort(hostHome);
+				let hostPort = await resolveHostPort(hostHome, dsh.bin);
 				if (hostPort === 0) {
 					const preferredPort = await readPreferredHostPort(hostHome);
 					if (preferredPort !== undefined) {
@@ -4292,7 +4303,7 @@ export class DshHostSupervisor extends Disposable {
 				child.stdout?.on('data', onData);
 				child.stderr?.on('data', onData);
 			}
-			child.once('exit', code => finish(() => reject(new Error(`Host 启动期间退出（code ${code}）：${redactSecrets(this._log.slice(-8).join(' | '))}`))));
+			child.once('exit', code => finish(() => reject(new Error(`Host 启动期间退出（code ${code}）：${redactSecrets(hostFailureDetail(this._log))}`))));
 			child.once('error', err => finish(() => reject(err)));
 
 			if (pipe && token) {

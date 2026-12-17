@@ -68,4 +68,18 @@ suite('Host 起不来不许变成纯黑屏', () => {
 		assert.match(src, /VsSaros 后台服务启动失败/,
 			'桌面窗口必须有"后台服务启动失败"的文案（Host 挂掉时用户唯一能看到的提示）');
 	});
+
+	test('3) Host 启动失败信息必须带上根因行（不许只剩尾部噪音）', () => {
+		const supervisor = 'src/vs/sessions/contrib/dshHarness/electron-main/dshHostSupervisor.ts';
+		const src = stripComments(read(supervisor));
+		assert.match(src, /hostFailureDetail\(this\._log\)/,
+			'失败信息必须走根因摘要（真机 EADDRINUSE 首行被 slice(-8) 挤掉 ⇒ UI 只剩堆栈）');
+		assert.ok(!/redactSecrets\(this\._log\.slice\(-8\)/.test(src),
+			'不许再直接把最后 8 行日志当全部失败信息');
+		const at = src.indexOf('function hostFailureDetail(');
+		assert.ok(at > 0, '缺少 hostFailureDetail');
+		const body = src.slice(at, at + 900);
+		assert.match(body, /slice\(-8\)/, '仍要保留尾部上下文');
+		assert.match(body, /reverse\(\)\.find\(/, '必须倒序找根因行');
+	});
 });
