@@ -73,8 +73,6 @@ node --test --test-timeout=30000 build/saros/patch-dsh-skill-menu.test.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Skill menu regression tests failed"; exit 1 }
 node --test --test-timeout=30000 build/saros/patch-dsh-model-effort.test.mjs
 if ($LASTEXITCODE -ne 0) { Write-Error "Model effort regression tests failed"; exit 1 }
-node --test --test-timeout=30000 build/saros/patch-dsh-queue-reorder.test.mjs
-if ($LASTEXITCODE -ne 0) { Write-Error "Queue reorder regression tests failed"; exit 1 }
 node dsh-plugins/vssaros-images-gen/scripts/build-media.mjs --check
 if ($LASTEXITCODE -ne 0) { Write-Error "Creative media bundle artifacts must be rebuilt"; exit 1 }
 node --test --test-timeout=30000 dsh-plugins/test/images-gen-client.test.mjs dsh-plugins/test/images-gen-host.test.mjs dsh-plugins/test/images-gen-gallery.test.mjs dsh-plugins/test/images-gen-result-node.test.mjs dsh-plugins/test/images-gen-gif-core.test.mjs dsh-plugins/test/video-preview.test.mjs
@@ -196,6 +194,10 @@ try {
   if ($LASTEXITCODE -ne 0) { Write-Error "Staged chat file link regression tests failed; rebuild full staging"; exit 1 }
   node --test --test-timeout=30000 build/saros/patch-dsh-thinking-label.test.mjs
   if ($LASTEXITCODE -ne 0) { Write-Error "Thinking label regression tests failed"; exit 1 }
+  # ★ Build #473：prepack 已把补丁打进源 dsh-runtime ⇒ 无 STAGED 变量时这里会误判
+  #   "reviewed runtime must still be patchable"（changed=0）。和另外两个 staged 测试同作用域。
+  node --test --test-timeout=30000 build/saros/patch-dsh-queue-reorder.test.mjs
+  if ($LASTEXITCODE -ne 0) { Write-Error "Staged queue reorder regression tests failed; rebuild full staging"; exit 1 }
 } finally {
   $env:VSSAROS_STAGED_DSH_RUNTIME = $previousStagedRuntime
 }

@@ -1480,3 +1480,21 @@ test('mangler preserves exports from generated files imported by compiled source
 	const source = fs.readFileSync(path.join(ROOT, 'build/lib/mangle/index.ts'), 'utf8');
 	assert.match(source, /'comfyTVStageMeta\.generated'/);
 });
+
+test('queue reorder gate must run against the staged runtime, not the prepack-patched source', () => {
+	// 真机 Build #473：prepack 在 10:02 把补丁打进源 dsh-runtime，10:10 的门禁没设
+	// VSSAROS_STAGED_DSH_RUNTIME ⇒ fixture 已是补丁态 ⇒ changed=0 ⇒ 3 个用例误红 ⇒ 没出包。
+	const generate = fs.readFileSync(path.join(ROOT, '.ci/scripts/generate-exe.ps1'), 'utf8');
+	const assign = generate.indexOf('$env:VSSAROS_STAGED_DSH_RUNTIME = Join-Path $appStaging');
+	const restore = generate.indexOf('$env:VSSAROS_STAGED_DSH_RUNTIME = $previousStagedRuntime');
+	const gate = generate.indexOf('patch-dsh-queue-reorder.test.mjs');
+	assert.ok(assign > 0 && restore > assign, '缺少 staged runtime 的 try/finally 作用域');
+	assert.equal(generate.split('patch-dsh-queue-reorder.test.mjs').length - 1, 1,
+		'门禁只能在 staged 作用域里出现一次（放在无 STAGED 变量的早段 ⇒ CI 误红）');
+	assert.ok(gate > assign && gate < restore,
+		'queue reorder 门禁必须在 VSSAROS_STAGED_DSH_RUNTIME 赋值之后、finally 恢复之前');
+	assert.match(generate, /Staged queue reorder regression tests failed; rebuild full staging/,
+		'失败文案必须指向「重建 staging」');
+	assert.doesNotMatch(generate, /Write-Error "Queue reorder regression tests failed"/,
+		'不许保留旧位置的失败文案（产物态与源态口径不能混）');
+});
