@@ -658,6 +658,8 @@ await t('统一 HomeItemRegistry：官方 tab registry 让无手工目录行的�
 			title: () => '团队协作',
 			guide: [{ id: 'activity', order: 80, title: () => '团队协作', description: () => '队长统筹分工' }] },
 		{ id: '@acme/future/page', kind: 'future-tool', title: () => '未来插件' },
+		{ id: '@acme/standalone', kind: 'acme-board', title: () => '独立看板' },
+		{ id: 'internal/settings', kind: 'settings', title: () => '设置', guide: [{ id: 'settings', title: () => '设置' }] },
 		{ id: '@deepseek-ai/dsh-client-ui-sidebar-right/guide', kind: 'guide', title: () => '指南' },
 	];
 	const opened = [];
@@ -673,8 +675,10 @@ await t('统一 HomeItemRegistry：官方 tab registry 让无手工目录行的�
 	const start = tabClient.selectHomeItems(registry.snapshot(), 'start').map(item => item.key);
 	assert.ok(start.includes('rightbar:agent-teams:@nanmicoder/dsh-agent-teams/activity'),
 		'agent-teams 只注册官方 tab 也必须自动进入开始页目录');
-	assert.ok(start.includes('rightbar:future-tool:@acme/future/page'),
-		'同类未来插件无需改任何硬编码目录行');
+	assert.equal(start.includes('rightbar:future-tool:@acme/future/page'), false, '未知页面必须得到显式确认，不能仅靠 kind 名字进入开始页');
+	assert.equal(start.includes('rightbar:settings:internal/settings'), false, '内部设置页即使有 guide 数组也不得自动展示');
+	assert.equal(start.some(key => key.includes('acme-board')), false, '未确认的第三方 page kind 不因标题不同自动进入开始页');
+	assert.equal(ctx.sidebarRightTabs.entries().some(entry => entry.kind === 'acme-board'), true, '原右栏页仍保留注册');
 	assert.equal(start.some(key => key.includes(':guide:')), false, 'guide 宿主页不得投影');
 	const agentTeams = registry.get('rightbar:agent-teams:@nanmicoder/dsh-agent-teams/activity');
 	assert.equal(agentTeams.title, '团队协作', '标题来自注册方 thunk');
@@ -702,9 +706,12 @@ await t('HomeItemRegistry：按右栏 kind 去重，工作台承载与内部页�
 		{ id: 'deep-ptc', kind: 'deep-ptc', title: () => '深度 PTC', description: () => '右栏页面' },
 		{ id: 'plan', kind: 'plan', title: () => '计划', description: () => '右栏页面' },
 		{ id: 'team-a', kind: 'agent-teams', title: () => '团队协作', description: () => '队长统筹分工' },
+		{ id: 'scheduleTask', kind: 'scheduleTask', title: () => '任务详情', description: () => '右栏页面' },
+		{ id: 'vssaros-room-settings-right', kind: 'vssaros-room-settings-right', title: () => '群设置', description: () => '右栏页面' },
 	];
+	const internalEntries = [{ id: 'files', kind: 'files', title: () => '工作区文件', description: () => '浏览会话工作区的文件' }, { id: 'terminal', kind: 'terminal', title: () => '新建终端', description: () => '在会话工作区运行命令' }, { id: '@deepseek-ai/dsh-client-ui-schedule/task', kind: 'scheduleTask', title: () => '任务详情', description: () => '右栏页面' }, { id: 'vssaros-room-settings-right', kind: 'vssaros-room-settings-right', title: () => '群设置', description: () => '右栏页面' }, { id: 'vssaros-room-settings-right', kind: 'vssaros-wb:default:room', title: () => '群设置', description: () => '右栏页面' }];
 	const entries = [...guides, { id: 'timeline', kind: 'timeline', title: () => '时间线', description: () => '任务树与定时报告' }, { id: 'deep-ptc', kind: 'deep-ptc', title: () => '深度 PTC', description: () => '右栏页面' }, { id: 'team-b', kind: 'agent-teams', title: () => '另一个团队', description: () => '成员协作' }];
-	ctx.sidebarRightTabs = { guide: () => guides, entries: () => entries, get: kind => guides.find(v => v.kind === kind), subscribe: () => () => { } };
+	ctx.sidebarRightTabs = { guide: () => guides, entries: () => [...entries, ...internalEntries], get: kind => guides.find(v => v.kind === kind), subscribe: () => () => { } };
 	ctx.sidebarRight = { openTab: kind => openedRight.push(kind) };
 	Object.defineProperty(ctx, 'slots', { configurable: true, value: { entriesOfSlot: () => [{ options: { id: 'ext/task', title: '任务详情', label: '任务详情' } }, { options: { id: 'vssaros-workbench', title: '工作台', label: '工作台' } }, { options: { id: 'acme/review', title: '代码评审', label: '代码评审', description: '查看评审' } }] } });
 	const page = { key: 'vssaros/automation/default', title: '自动化任务', description: '流程调度', icon: 'clock', pageId: 'default', workbenchId: 'vssaros/automation', canonicalId: 'vssaros/automation', kind: 'component', route: '', hidden: false, retired: false, enabled: true, availability: 'ready', renderHandle: 'component:vssaros/automation/default', sourceKind: 'registered', sourcePackage: '', state: 'active', replacements: [], aliases: [], replacedBy: '', visibility: { start: true, launcher: false, nativeTab: true, routeWhitelist: false, deepLink: false } };
@@ -722,19 +729,26 @@ await t('HomeItemRegistry：按右栏 kind 去重，工作台承载与内部页�
 	assert.equal(timeline.title, '时间线');
 	assert.ok(visible.includes('vssaros/automation/default'), '没有右栏承载时工作台必须保留');
 	assert.ok(visible.includes('tool:automation'), '普通工具不与工作台页混淆');
+	assert.equal(visible.includes('rightbar:scheduleTask:@deepseek-ai/dsh-client-ui-schedule/task'), false, '任务详情容器不进开始页');
+	assert.equal(visible.some(key => /room-settings-right|group-settings/.test(key)), false, '群设置容器或承载页不进开始页');
+	assert.equal(c.sidebarGuideEntriesOf(service).find(guide => guide.kind === 'scheduleTask').title, '任务详情', '隐藏容器不影响原注册的 guide 元数据');
+	assert.ok(ctx.sidebarRightTabs.guide().some(guide => guide.kind === 'vssaros-room-settings-right'), '原右栏页仍可打开');
+	assert.ok(ctx.sidebarRightTabs.entries().some(entry => entry.kind === 'scheduleTask'), '原任务页仍可打开');
+
 	// Simulate the native adapter's synthesized carrier for the registered automation page.
 	entries.push({ id: 'automation-carrier', kind: 'vssaros-wb:default:cceeec1e', title: () => '自动化任务', description: () => '流程调度' });
 	const refreshed = c.createHomeItemRegistry(service, { getTabs: () => tabs });
 	const after = refreshed.snapshot(); const start = c.selectHomeItems(after, 'start').map(item => item.key);
 	assert.equal(start.filter(key => refreshed.get(key)?.title === '自动化任务').length, 1, '工作台与承载右栏只显示一次');
 	assert.ok(start.includes('vssaros/automation/default'), '保留真实可打开的目录页面');
+	assert.ok(refreshed.get('rightbar:scheduleTask:@deepseek-ai/dsh-client-ui-schedule/task'), '原任务页可按 key 取到，仅对开始页隐藏');
 	assert.ok(start.includes('tool:automation'), '普通工具不能被隐藏');
 	assert.equal(refreshed.get('tool:automation')?.tabId, 'automation', '没有匹配 kind 时原生工具本身不被改名或隐藏');
 	assert.equal(refreshed.get('vssaros/automation/default')?.title, '自动化任务', '承载场景下目录页仍可按原 key 打开');
 	assert.equal(c.openSidebarGuideItem(service, timeline), true);
 	assert.deepEqual(openedRight, ['timeline']);
 	const order = c.normalizeHomeOrder(['vssaros/automation/default', 'rightbar:agent-teams:team-a', 'rightbar:timeline:timeline', 'tool:automation'], start);
-	assert.deepEqual(order.slice(0, 4), start.toSorted((a, b) => order.indexOf(a) - order.indexOf(b)), '原有工作台、团队、时间线和道具卡的顺序不会被补位打乱');
+	assert.deepEqual(order.slice(0, 3), start.filter(key => order.includes(key)).toSorted((a, b) => order.indexOf(a) - order.indexOf(b)).slice(0, 3), '原有工作台、团队、时间线的相对顺序不会被补位打乱');
 	assert.equal(new Set(start.filter(key => refreshed.get(key)?.guideKind === 'timeline')).size, 1);
 	const oldTimelinePin = reg.get('rightbar:timeline:@deepseek-ai/dsh-timeline');
 	const pinnedKeys = ['rightbar:timeline:timeline', 'rightbar:timeline:@deepseek-ai/dsh-timeline', 'rightbar:agent-teams:team-a'].filter(key => reg.get(key)).map(key => reg.get(key));
@@ -746,6 +760,47 @@ await t('HomeItemRegistry：按右栏 kind 去重，工作台承载与内部页�
 	assert.ok([...c.selectHomeItems(after, 'nativeTab'), ...c.selectHomeItems(after, 'anchor')].every(item => !['plugins', 'schedules', 'vssaros-workbench'].includes(item.panelId)), '宿主内置面板不自动固定或注册为原生 tab');
 	service.dispose();
 });
+await t('开始页注册：不等可选右栏，适配器到达不重复声明/注册', async () => {
+		const c = loadClient();
+	const ctx = fakeCtx();
+	let preference = { guideTakeover: true };
+	let notifyPreference;
+	let sidebarCallback;
+	const sidebar = { registerTab: () => () => { }, getTabs: () => [], getSnapshot: () => ({ prefs: preference }), subscribeState: fn => { notifyPreference = fn; return () => { notifyPreference = null; }; } };
+	const slot = { guide: [], subscribers: [] };
+	const registrations = [];
+	slot.inject = (name, factory) => { const entry = [name, factory()]; slot.guide.push(entry); return () => { slot.guide = slot.guide.filter(v => v !== entry); }; };
+	slot.register = (opts, comp) => { if (opts.name !== 'sidebar.right.tab.guide') { return () => { }; } const entry = { opts, comp }; registrations.push(entry); slot.guide.push(entry); return () => { const i = registrations.indexOf(entry); if (i >= 0) { registrations.splice(i, 1); slot.guide = slot.guide.filter(v => v !== entry); } }; };
+	slot.subscribe = (key, fn) => { if (key !== 'sidebar.right.tab.guide') { return () => { }; } slot.subscribers.push(fn); return () => { slot.subscribers = slot.subscribers.filter(v => v !== fn); }; };
+	ctx.slots = slot;
+	ctx.inject = (names, fn) => { if (names.includes('betterSidebar')) { sidebarCallback = fn; } else { fn(ctx); } return () => { }; };
+	ctx.effect = fn => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => { }; };
+	const routeStorage = new Map();
+	const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+	const sandboxWindow = { location: { search: '', hash: '', origin: 'http://127.0.0.1:1' }, localStorage: { getItem: key => routeStorage.get(key) || null, setItem: (key, value) => routeStorage.set(key, value), removeItem: key => routeStorage.delete(key) } };
+	Object.defineProperty(globalThis, 'window', { configurable: true, value: sandboxWindow });
+	Object.assign(ctx, { uiWorkspace: { startSession: () => { } }, reflect: { provide: () => () => { } } });
+	const savedFetch = globalThis.fetch; globalThis.fetch = async () => ({ ok: true, json: async () => ({ revision: 0, state: emptyState() }) });
+	try { c.apply(ctx); } finally { globalThis.fetch = savedFetch; }
+	try {
+		assert.equal(c.__sidebarLayoutV1Enabled(), true, '独立环境定义自己的布局状态，不沿用别个模块的全局读写');
+		assert.equal(registrations.length, 1, '右栏未就绪时已按槽位声明注册一次');
+		assert.equal(typeof sidebarCallback, 'function', '可选右栏稍后接入');
+		const detachSidebar = sidebarCallback({ betterSidebar: sidebar });
+		const notify = notifyPreference;
+		assert.equal(registrations.length, 1, '可选右栏到达不产生第二次注册');
+		assert.equal(slot.subscribers.length, 0, '使用宿主原生的槽位生命周期，不再维护额外监听');
+		await Promise.resolve();
+		assert.equal(registrations.length, 1, '初始注册完成后仍保留一份自定义开始页');
+		const countBeforeUnload = registrations.length;
+		detachSidebar(); slot.guide.forEach(entry => { if (typeof entry[1] === 'function') { entry[1](); } });
+	} finally {
+		delete globalThis.__vssarosOpenHomeAnchor;
+		delete globalThis.__vssarosHomeItemRegistry;
+		if (savedWindow) { Object.defineProperty(globalThis, 'window', savedWindow); } else { delete globalThis.window; }
+	}
+});
+
 await t('统一 HomeItemRegistry：父 ctx 已卸载时四个来源读取都不得抛', () => {
 	const staleClient = loadClient();
 	const { service } = serviceOf(staleClient);

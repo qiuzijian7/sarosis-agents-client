@@ -1076,7 +1076,10 @@ window.__ModuleLoader__.load({
 			};
 			// Presentation-only policy; registrations and source keys stay unchanged.
 			const INTERNAL_SIDEBAR_KINDS = new Set(['guide', 'plan', 'text', 'compaction-summary', 'deep-ptc', 'subagentchat', 'schedule-task', 'changes-review', 'forge-changes', 'forge-review']);
-			const isPublicSidebar = kind => Boolean(kind) && !INTERNAL_SIDEBAR_KINDS.has(kind) && !kind.startsWith('vssaros-wb') && !kind.includes('/task');
+			// 此处只收录经过确认可独立使用的右栏入口；其他页仍由宿主注册、打开。
+			// 不按标题或名称相似度自动投放；未知 kind 默认不显示在开始页。
+			const PUBLIC_SIDEBAR_KINDS = new Set(['files', 'terminal', 'timeline', 'session-inspector-log', 'vssaros-master-board', 'ego-browser:watch', 'agent-teams']);
+			const isPublicSidebar = kind => PUBLIC_SIDEBAR_KINDS.has(kind) && !INTERNAL_SIDEBAR_KINDS.has(kind);
 			const homeTargetOf = (item, entries = []) => {
 				if (!item) { return ''; }
 				if (item.kind === HOME_ITEM_KIND_GUIDE && item.guideKind) {
@@ -1155,6 +1158,7 @@ window.__ModuleLoader__.load({
 				for (const tab of officialTabs) {
 					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, tab.kind)) || catalogTabTypes.has(tab.kind)) { continue; }
 					const item = homeItemOfOfficialTab(tab);
+					if (!homeTargetOf(item)) { item.visibility = homeItemVisibility(false, false, false); }
 					if (byKey.has(homeItemKey(HOME_ITEM_KIND_GUIDE, tab.kind + ':' + tab.id)) || claimedLabels.has(item.title + '\u0000' + item.description)) { continue; }
 					record(item);
 				}
@@ -2044,36 +2048,41 @@ window.__ModuleLoader__.load({
 		 * 升序选举；shipped `NativeGuide` 默认 priority 0，这里用 -10 稳定胜出，不再依赖 live
 		 * `guideTakeover:false` 是否生效，也不写回用户设置。
 		 */
-		function installVsSarosHomeGuide(ctx, service, betterSidebar) {
-			if (!ctx || !ctx.slots || typeof ctx.slots.inject !== 'function' || typeof ctx.slots.register !== 'function') { return null; }
-			let disposeRegistration = null;
+					function installVsSarosHomeGuide(ctx, service, betterSidebar) {
+			if (!ctx || !ctx.slots || typeof ctx.slots.register !== 'function') { return null; }
 			const HomeGuide = makeVsSarosHomeGuide(service, ctx, betterSidebar);
-			try {
-				const disposeInjection = ctx.slots.inject('sidebar.right.tab.guide', () => {
-					disposeRegistration = ctx.slots.register({
-						name: 'sidebar.right.tab.guide',
-						priority: -10,
-						select: () => ({}),
-						inject: sessionId => ({ sessionId, service, betterSidebar, ctx }),
-					}, HomeGuide);
-					return disposeRegistration;
-				});
-				const a = disposerOf(disposeInjection);
-				const b = disposerOf(disposeRegistration);
+			let disposeRegistration = null;
+			const release = () => {
+				const dispose = disposeRegistration;
+				if (!dispose) { return; }
+				disposeRegistration = null;
+				dispose();
+				if (globalThis.__vssarosHomeGuideOwner === 'vssaros-workbenches') { delete globalThis.__vssarosHomeGuideOwner; }
+			};
+			const register = () => {
+				const previous = disposeRegistration;
+				const nativeDispose = ctx.slots.register({
+					name: 'sidebar.right.tab.guide', priority: -10, select: () => ({}),
+					inject: sessionId => ({ sessionId, service, betterSidebar, ctx }),
+				}, HomeGuide);
+				disposeRegistration = disposerOf(nativeDispose);
+				if (!disposeRegistration) { throw new Error('start page registration returned no disposer'); }
+				if (previous && previous !== disposeRegistration) { previous(); }
 				globalThis.__vssarosHomeGuideOwner = 'vssaros-workbenches';
-				return () => {
-					if (a) { a(); }
-					if (b && b !== a) { b(); }
-					if (globalThis.__vssarosHomeGuideOwner === 'vssaros-workbenches') {
-						delete globalThis.__vssarosHomeGuideOwner;
-					}
-				};
+				return release;
+			};
+			try {
+				if (typeof ctx.slots.inject !== 'function') { register(); return release; }
+				const stop = disposerOf(ctx.slots.inject('sidebar.right.tab.guide', register));
+				return () => { try { if (stop) { stop(); } } finally { release(); } };
 			} catch (error) {
+				release();
 				console.warn('[vssaros-workbenches] 自家开始页注册失败：' + String(error && error.message || error));
 				return null;
 			}
 		}
-		/** P2 右栏业务视图：不套 Frame、不渲染 ConversationMount，中栏主会话保持唯一。 */
+
+		/** P2 右栏业务视图：不套 Frame，不渲染第二个主会话。 */
 		function makeSidebarWorkbenchView(service, page) {
 			const fallback = page;
 			return function VssarosSidebarWorkbenchView(props) {
@@ -2700,12 +2709,13 @@ window.__ModuleLoader__.load({
 		 * live `guideTakeover` 只作诊断：VsSaros 主页通过 chain 的负 priority 接管 shipped guide，
 		 * 不再因为用户 live 设置或覆盖层时序把整个新布局短路；也不写回用户设置。
 		 */
-		function installSidebarLayoutOwnership(ctx, service, betterSidebar) {
+		function installSidebarLayoutOwnership(ctx, service, betterSidebar, guideInstalled) {
 			if (!betterSidebar || typeof betterSidebar.registerTab !== 'function') { return () => { }; }
 			const adapter = installSidebarWorkbenchAdapter(ctx, service, betterSidebar);
 			const disposeImage = registerImageReferenceTab(betterSidebar);
 			const disposeOfficialPlugins = registerOfficialPluginsTab(betterSidebar, service, ctx);
 			let disposeGuide = null;
+			let ownsGuide = false;
 			let overrideLogged = false;
 			const syncOwnership = () => {
 				const configured = readSidebarLayoutV1Config(ctx);
@@ -2716,20 +2726,24 @@ window.__ModuleLoader__.load({
 					console.info('[vssaros-workbenches] dsh-better-sidebar 的 live guideTakeover 仍为 true；VsSaros 主页以 priority -10 接管开始页，不写回用户设置。');
 				}
 				if (configured) {
-					if (!disposeGuide) { disposeGuide = installVsSarosHomeGuide(ctx, service, betterSidebar); }
-					void service.migrateLegacyTabs();
-				} else if (disposeGuide) {
-					disposeGuide();
-					disposeGuide = null;
-				}
-				setSidebarLayoutV1(configured && !!disposeGuide);
+					const active = guideInstalled ? guideInstalled() : !!disposeGuide;
+					if (!active && !ownsGuide) {
+						// 直接调用此适配器的旧组合沿用自带注册；正常插件入口由主上下文统一注册。
+						disposeGuide = installVsSarosHomeGuide(ctx, service, betterSidebar);
+						ownsGuide = !!disposeGuide;
+					}
+					if (active || ownsGuide) { void service.migrateLegacyTabs(); }
+				} else { stopOwnership(); }
+				setSidebarLayoutV1(configured && (!!guideInstalled ? guideInstalled() : ownsGuide && !!disposeGuide));
 			};
 			const unsubscribeState = typeof betterSidebar.subscribeState === 'function'
 				? betterSidebar.subscribeState(syncOwnership) : () => { };
+			const stopOwnership = () => { if (ownsGuide && disposeGuide) { disposeGuide(); disposeGuide = null; ownsGuide = false; } };
+			if (typeof ctx.effect === 'function') { ctx.effect(() => stopOwnership, 'vssaros-workbenches: optional guide ownership'); }
 			syncOwnership();
 			return () => {
 				try { unsubscribeState(); } catch { /* 父 ctx 可能已回收订阅 */ }
-				if (disposeGuide) { disposeGuide(); disposeGuide = null; }
+				stopOwnership();
 				adapter.dispose();
 				disposeImage();
 				disposeOfficialPlugins();
@@ -5194,37 +5208,51 @@ window.__ModuleLoader__.load({
 				service.registerManifestPages();
 				return () => { delete globalThis.__vssarosWorkbenchManifestPagesRegistered; };
 			}, 'vssaros-workbenches: manifest catalog');
-			// P2/P3：软等待 `betterSidebar`，不放进 module.exports.inject（独立 dsh 组合没装插件也能启动）。
+			// 可选右栏集成不控制开始页注册的时机；guide 使用正常槽位的声明生命周期。
+			let liveSidebar = null;
+			let sidebarAttached = false;
+			let disposeLayout = null;
+			let initialHomeRegistry = null;
+			const ensureHomeLookup = () => {
+				const registry = sidebarAttached ? getHomeItemRegistry(service, liveSidebar) : (initialHomeRegistry || (initialHomeRegistry = getHomeItemRegistry(service, null)));
+				globalThis.__vssarosHomeItemRegistry = registry;
+				globalThis.__vssarosOpenHomeAnchor = key => {
+					const item = registry.get(key);
+					if (!item) { return; }
+					if (item.origin.registry === HOME_ITEM_SOURCE_PANELS) { openSidebarPanelItem(service, item); return; }
+					if (item.origin.registry === HOME_ITEM_SOURCE_GUIDES || item.origin.registry === HOME_ITEM_SOURCE_OFFICIAL_TABS) { openSidebarGuideItem(service, item); return; }
+if (item.origin.registry === HOME_ITEM_SOURCE_TABS && liveSidebar && typeof liveSidebar.openTab === 'function') { liveSidebar.openTab({ type: item.tabId }); return; }
+					const open = globalThis.__vssarosOpenWorkbenchCatalogPage;
+					if (typeof open === 'function' && open(item.catalogKey) === true) { return; }
+					if (item.workbenchId && typeof service.open === 'function') { service.open(item.workbenchId); }
+				};
+			};
+			const stopLayout = () => { if (disposeLayout) { disposeLayout(); disposeLayout = null; } };
+			let disposeGuide = null;
+			const guideWanted = () => !sidebarAttached || !liveSidebar || !sidebarGuideReleased(liveSidebar);
+			const detachGuide = () => { if (disposeGuide) { disposeGuide(); disposeGuide = null; } };
+			const attachGuide = () => { if (!disposeGuide && guideWanted()) { disposeGuide = installVsSarosHomeGuide(ctx, service, liveSidebar, guideWanted); } };
+			attachGuide();
 			try {
-				if (typeof ctx.inject === 'function') {
-					ctx.inject(['betterSidebar'], (scoped) => {
-						const sidebar = optionalService(scoped, 'betterSidebar');
-						if (!sidebar) { return; }
-						// 左栏 item 完全由 anchor 决定 ⇒ registry / 打开桥 / DOM 桥不能依赖「开始」页是否挂载。
-						const registry = getHomeItemRegistry(service, sidebar);
-						globalThis.__vssarosHomeItemRegistry = registry;
-						if (typeof globalThis.__vssarosOpenHomeAnchor !== 'function') {
-							globalThis.__vssarosOpenHomeAnchor = key => {
-								const item = registry.get(key);
-								if (!item) { return; }
-									if (item.origin.registry === HOME_ITEM_SOURCE_PANELS) { openSidebarPanelItem(service, item); return; }
-									if (item.origin.registry === HOME_ITEM_SOURCE_GUIDES || item.origin.registry === HOME_ITEM_SOURCE_OFFICIAL_TABS) { openSidebarGuideItem(service, item); return; }
-								if (item.origin.registry === HOME_ITEM_SOURCE_TABS && typeof sidebar.openTab === 'function') {
-									sidebar.openTab({ type: item.tabId }); return;
-								}
-								const open = globalThis.__vssarosOpenWorkbenchCatalogPage;
-								if (typeof open === 'function' && open(item.catalogKey) === true) { return; }
-								if (item.workbenchId && typeof service.open === 'function') { service.open(item.workbenchId); }
-							};
-						}
-						try { installHomeAnchorBridge(); } catch { /* DOM 未就绪时由后续重贴兜底 */ }
-						return installSidebarLayoutOwnership(ctx, service, sidebar);
-					});
-				}
-			} catch (error) {
-				console.warn('[vssaros-workbenches] 注入 betterSidebar 失败（右栏目录/新主页不启用）：' + String((error && error.message) || error));
+			if (typeof ctx.inject === 'function') {
+			ctx.inject(['betterSidebar'], scoped => {
+			liveSidebar = optionalService(scoped, 'betterSidebar');
+			if (!liveSidebar) { return; }
+			sidebarAttached = true;
+			ensureHomeLookup();
+			try { installHomeAnchorBridge(); } catch { /* DOM 未就绪时由后续重贴兜底 */ }
+			disposeLayout = installSidebarLayoutOwnership(ctx, service, liveSidebar, () => !!disposeGuide) || (() => { });
+			let unsubscribe = () => { };
+			if (typeof liveSidebar.subscribeState === 'function') {
+				unsubscribe = liveSidebar.subscribeState(() => { if (guideWanted()) { attachGuide(); } else { detachGuide(); } });
 			}
-
+			return () => { try { unsubscribe(); } catch { /* 父 ctx 可能已回收订阅 */ } detachGuide(); stopLayout(); };
+			});
+			}
+			} catch (error) {
+			console.warn('[vssaros-workbenches] 注入 betterSidebar 失败（右栏目录/新主页不启用）：' + String(error && error.message || error));
+			}
+			ensureHomeLookup();
 			/* ★ 2026-10-26 深链：`?wb=vssaros/agents`（也接受 `vssaros:agents`）⇒ 注册后自动打开该工作台。
 			   为什么加：IDE 的 **Bots 页签目前承载的是插件 SSR 页**（`/x/agents/`，内容是旧的），
 			   而 React 工作台只存在于 dsh 客户端里。有了深链，宿主/用户可以用 URL 直接打开它，

@@ -27,6 +27,7 @@ import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createProjectWorkspaces } from './projectWorkspace.js';
+import { enabledBy, observeProgress } from './connectionDiagnostics.mjs';
 
 export const name = 'vssaros-chat-surface';
 
@@ -439,4 +440,8 @@ export function apply(ctx, config) {
 		const unregister = page.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler });
 		return () => { projects.dispose(); unregister(); };
 	}), 'vssaros-chat-surface: authenticated routes');
+	if (enabledBy(config)) {
+		const write = line => process.stdout.write(line + '\n');
+		try { observeProgress(ctx, { write }); } catch {}
+	}
 }
