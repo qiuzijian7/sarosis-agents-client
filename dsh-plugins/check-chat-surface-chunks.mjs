@@ -71,7 +71,6 @@ const OFFICIAL_ENTRIES = [
  *     （第一版就取了 -25，本守卫当场报出来 ✓）。
  */
 const OUR_BASELINE = [
-	{ slot: 'conversation.session.header.actions', id: 'vssaros-context-entry', order: -27 },
 	{ slot: 'conversation.session.header.actions', id: 'vssaros-subagents', order: -25 },
 	{ slot: 'conversation.session.header.actions', id: 'agent-preset', order: -10 },
 	// ⚠ 2026-10-16 新增的 `vssaros-delegate`（conversation.input.dock, order 15）**刻意不进本表**：
@@ -331,7 +330,7 @@ function makeShell() {
 		const short = [...classes].filter(name => name.length <= 1);
 		if (short.length) { problems.push(`${file} 生成了跨 bundle 易碰撞的短 CSS 类名：${short.join(', ')} ✗`); }
 	}
-	for (const script of ['build-session-row.mjs', 'build-conversation-header.mjs']) {
+	for (const script of ['build-session-row.mjs']) {
 		const src = fs.readFileSync(path.join(PLUGIN_DIR, 'scripts', script), 'utf8');
 		for (const [needle, why] of [
 			[/minify:\s*false/, '必须关闭整体 minify'],
@@ -371,7 +370,9 @@ if (!arrMatch) {
 		if (!wired.includes(m[1])) { wired.push(m[1]); }
 	}
 	const onDisk = fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).sort();
-	const missing = onDisk.filter(f => !wired.includes(f));
+	const retiredHero = ['client.hero.js', 'client.preset.js', 'client.skin.js', 'client.workspace.js'];
+	for (const file of retiredHero) { if (wired.includes(file)) { problems.push(`已退役的顶部覆写不应重新接线: ${file}`); } }
+	const missing = onDisk.filter(f => !retiredHero.includes(f) && !wired.includes(f));
 	const ghost = wired.filter(f => !onDisk.includes(f));
 	if (missing.length) { problems.push(`这些 chunk **没接线**（文件在包里但永远不会被装载 ⇒ 功能静静失效）: ${missing.join(', ')}`); }
 	if (ghost.length) { problems.push(`PART_CHUNKS 里指向了不存在的文件: ${ghost.join(', ')}`); }
@@ -380,7 +381,8 @@ if (!arrMatch) {
 
 // ── ② 装载 + install（真行为） + 注册参数收集 ───────────────────────────────────────────
 const ourEntries = [];
-	for (const file of fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f)).sort()) {
+	const retiredShell = ['client.hero.js', 'client.preset.js', 'client.skin.js', 'client.workspace.js'];
+	for (const file of fs.readdirSync(LIB).filter(f => /^client\..+\.js$/.test(f) && !retiredShell.includes(f)).sort()) {
 		const doc = makeDocumentStub();
 		const win = makeWindowStub(doc);
 		let loaded;
@@ -639,38 +641,6 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 	}
 	if (fcDesktop.includes('firstRowPathOf(target.closest(CARD_SELECTOR))')) {
 		problems.push('client.fileCards.js 又把交付卡卡头改回"打开第一个文件"了（`firstRowPathOf(...)`）⇒ 官方 openReview 被 stopPropagation 吃掉 ✗（2026-10-30）');
-	}
-}
-
-// ── ④-c 分屏入口属于常驻会话页头，不再由导航浮层测量定位 ──────────────────
-{
-	const nav = fs.readFileSync(path.join(LIB, 'client.workbenchNav.js'), 'utf8');
-	const sessions = fs.readFileSync(path.join(LIB, 'client.sessions.js'), 'utf8');
-	const header = fs.readFileSync(path.join(LIB, 'client.conversationHeader.js'), 'utf8');
-	if (/HeroSplitChip|data-vssaros-hero-split/.test(nav)) { problems.push('导航层不许保留 Hero 分屏浮层'); }
-	if (/data-vssaros-new-window/.test(sessions)) { problems.push('会话 utilities 不许重复注册分屏入口'); }
-	if (!header.includes('data-vssaros-conversation-header-actions') || !header.includes('vssaros.conversation.header.actions')) {
-		problems.push('缺少常驻页头分屏动作区');
-	}
-	// ★ 2026-12-11（装机版报障：三枚页头动作在会话栏左上角竖排）：
-	//   仅靠注入的全局 <style> 摆布局，装机版归档同步 / HMR 清样式后 <header> 退化成 block ⇒ 竖排。
-	//   inline 的 grid/flex 与按内容幂等的样式注入必须由生成脚本与产物同时保证。
-	const buildScript = fs.readFileSync(path.join(PLUGIN_DIR, 'scripts', 'build-conversation-header.mjs'), 'utf8');
-	if (!/display: \"grid\", gridTemplateColumns/.test(buildScript)
-		|| !/display: \"flex\", alignItems: \"center\"/.test(buildScript)) {
-		problems.push('常驻页头必须 inline 指定 grid 与动作区 flex（否则装机版样式缺席会竖排）✗');
-	}
-	if (!header.includes('previousHeaderStyle') || !header.includes('previousHeaderStyle.textContent=headerStyle.textContent')
-		|| header.includes('if(!document.head.querySelector("[data-vssaros-conversation-header-style]"))')) {
-		problems.push('页头样式必须按内容幂等替换旧/空 <style> 占位，不许只按属性判存在 ✗');
-	}
-	if (!buildScript.includes('profile-seed/profiles/vssaros/node_modules')) {
-		problems.push('页头生成脚本必须能解析种子里的 clsx（否则 --check 失败、产物无法重产）✗');
-	}
-	const always = (/const ALWAYS_CHUNKS = \[([\s\S]*?)\];/.exec(clientSrc) || [])[1] || '';
-	const parts = (/const PART_CHUNKS = \[([\s\S]*?)\];/.exec(clientSrc) || [])[1] || '';
-	if (!always.includes('./client.conversationHeader.js') || parts.includes('./client.conversationHeader.js')) {
-		problems.push('常驻页头必须只走 ALWAYS_CHUNKS，覆盖空会话首屏且不重复加载');
 	}
 }
 
@@ -2543,13 +2513,8 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			notify: (level, message) => splitNotes.push({ level, message }),
 		};
 		try {
-			const loaded = loadChunk('client.conversationHeader.js', splitDoc, splitWin);
-			loaded.exports.NewWindowChip().props.onClick();
-			if (splitState.newWindowEntry !== 'failed' || splitState.newWindowEntryError !== 'split guard failure' || splitNotes[0]?.level !== 'warn') {
-				problems.push('常驻页头分屏失败必须保存诊断并通知用户');
-			}
-			if (!fs.readFileSync(path.join(LIB, 'client.conversationHeader.js'), 'utf8').includes('[vssaros-ws] splitChatPane failed:')) {
-				problems.push('常驻页头分屏失败必须保留 console.warn 诊断');
+			if ('NewWindowChip' in loadChunk('client.conversationHeader.js', splitDoc, splitWin).exports) {
+				problems.push('官方页头的主视图分屏入口应已退役');
 			}
 		} catch (error) { problems.push('常驻页头分屏失败检查异常：' + error.message); }
 		// ★ 2026-11-03 二次（用户要求「在下拉框中显示 VsSaros，而不是独立按钮」）：
@@ -3368,127 +3333,6 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			problems.push('modelAccounts A\'：必须只在账号条真的画出来时才藏官方按钮（老版本桥插件没有 API 时，官方按钮是唯一的操作入口）✗');
 		}
 		notes.push('client.modelAccounts.js: 两个扩展位注册 / 状态映射 / A\' 隐藏与还原 / 结构不符退回 A 断言通过');
-	}
-}
-
-// ── ⑰ 模式槽守卫（client.preset.js；2026-11-21 改成数据驱动）────────────────────────────────
-// 口径：**页面里不许出现任何 preset id 字面量**。
-//   模式清单由各插件 package.json 的 `vssarosModePresets` 声明 → Host 汇总 →
-//   `/x/chat-surface/api/modes-list` 下发；前端只按下发数据过滤 / 分组 / 取名。
-//   ⇒ 这里用**任意 fixture id** 验证数据驱动行为 + 反向突变，而不是抄一份绝对清单
-//     （抄清单正是「加一个模式要改两处」的病根）。
-// 另钉三条历史契约：① 注册到 hero 槽；② 切换走官方 remote；③ 不得回宿主桥。
-{
-	const doc = makeDocumentStub();
-	const win = makeWindowStub(doc);
-	let loaded = null;
-	try { loaded = loadChunk('client.preset.js', doc, win); } catch (e) {
-		problems.push(`client.preset.js: 装载失败 — ${String((e && e.message) || e)}`);
-	}
-	if (loaded) {
-		const t = loaded.exports.__test;
-		const need = ['modeIndex', 'fallbackIndex', 'modesOf', 'labelOf', 'descOf', 'resolveCurrent'];
-		if (!t || need.some(k => typeof t[k] !== 'function')) {
-			problems.push('client.preset.js: 缺 __test 的数据驱动纯函数（' + need.join('/') + '）✗');
-		} else {
-			// fixture 故意用与真实 preset 无关的名字 ⇒ 前端若残留硬编码 id，下面必红。
-			const catalog = [
-				{ id: 'fx-a', group: 'alpha', label: '甲模式', desc: '甲说明', visible: true },
-				{ id: 'fx-b', group: 'beta', label: '乙模式', desc: '乙说明', visible: true },
-				{ id: 'fx-hidden', group: 'alpha', label: '隐藏档', visible: false },
-			];
-			const roster = [
-				{ id: 'fx-a', name: 'A' }, { id: 'fx-b', name: 'B' },
-				{ id: 'fx-hidden' },
-				{ id: 'fx-agent', name: 'Some Bot' },
-			];
-			const idx = t.modeIndex(catalog);
-			const modes = t.modesOf(roster, idx);
-			const kept = modes.map(p => String(p.id)).sort();
-			if (JSON.stringify(kept) !== JSON.stringify(['fx-a', 'fx-b'])) {
-				problems.push(`client.preset.js: 菜单必须只留下发目录里 visible 的项，实际 ${kept.join('/')} ✗`);
-			}
-			// 分组与文案都由目录决定
-			if (idx.groupOrder.join(',') !== 'alpha,beta' || !idx.groups.get('beta').has('fx-b')) {
-				problems.push('client.preset.js: 分组必须由目录的 group 决定 ✗');
-			}
-			if (t.labelOf(roster[0], idx) !== '甲模式' || t.descOf(roster[0], idx) !== '甲说明') {
-				problems.push('client.preset.js: 名称 / 说明必须由下发目录提供 ✗');
-			}
-			// P0-1：种类判定（mode / legacy / bot / unknown），绝不允许回落 modes[0] 冒充
-			const cases = [
-				['fx-a', 'mode', '甲模式'],
-				['fx-hidden', 'legacy', '隐藏档'],
-				['fx-agent', 'bot', 'Bot · Some Bot'],
-				['', 'mode', '甲模式'],
-				['ghost', 'unknown', 'ghost'],
-			];
-			for (const [cur, kind, label] of cases) {
-				const r = t.resolveCurrent(roster, cur, modes, idx);
-				if (!r || r.kind !== kind || r.label !== label) {
-					problems.push(`client.preset.js: resolveCurrent(${JSON.stringify(cur)}) 应为 {${kind}, ${label}}，实际 ${JSON.stringify(r)} ✗`);
-				}
-			}
-			// ★ 反向突变 1：目录删掉一项 ⇒ 菜单立刻少一项（证明不是白名单写死）
-			const shrunk = t.modesOf(roster, t.modeIndex(catalog.filter(r => r.id !== 'fx-b')));
-			if (shrunk.map(p => String(p.id)).join(',') !== 'fx-a') {
-				problems.push('client.preset.js: 改目录没有改变菜单 ⇒ 过滤仍是硬编码 ✗');
-			}
-			// ★ 反向突变 2：改 group ⇒ 分组跟着变
-			const regrouped = t.modeIndex(catalog.map(r => r.id === 'fx-b' ? { ...r, group: 'gamma' } : r));
-			if (regrouped.groupOrder.indexOf('gamma') < 0 || !regrouped.groups.get('gamma').has('fx-b')) {
-				problems.push('client.preset.js: 改 group 没有改变分组 ⇒ 分组仍是硬编码 ✗');
-			}
-			// ★ 反向突变 3：空目录 ⇒ 零可见模式；**降级不许编造菜单**。
-			//    旧守卫把「按 roster 无 name 猜内置」钉成契约，而那份降级会丢 VsSaros 档、
-			//    放出声明为 visible:false 的官方档 ⇒ 2026-11-21 改为空索引 + 只读错误提示。
-			if (t.modesOf(roster, t.modeIndex([])).length !== 0) {
-				problems.push('client.preset.js: 空目录仍显示模式 ⇒ 不是数据驱动 ✗');
-			}
-			const fb = t.fallbackIndex([{ id: 'fx-no-name' }, { id: 'fx-named', name: 'X' }]);
-			if (fb.visible.size !== 0 || t.modesOf(roster, fb).length !== 0) {
-				problems.push('client.preset.js: 降级索引编造了模式项（端点不可用时必须为空，由只读提示接管）✗');
-			}
-			const presetSrc = String(fs.readFileSync(path.join(LIB, 'client.preset.js'), 'utf8'));
-			if (!/catalog.length === 0/.test(presetSrc) || !/modeCatalogError/.test(presetSrc) || !/data-vssaros-mode-seat/.test(presetSrc)) {
-				problems.push('client.preset.js: 目录为空时必须渲染只读错误 chip（不编造菜单、不静默消失）✗');
-			}
-			// ★ 页面源码不许出现任何具体 preset id 字面量（「彻底去硬编码」的机器保证）
-			// 期望清单**不手写**：活跃档从唯一真源读、第三方从它自己的声明读，
-			// 再加三个已删除的幽灵 id（防止有人把它们重新写回页面）。
-			const truth = await import(pathToFileURL(path.resolve('dsh-plugins/vssaros-agents/lib/core/modePresetIds.generated.js')).href);
-			const thirdParty = JSON.parse(fs.readFileSync(path.resolve('dsh-plugins/dsh-deep-ptc-mode/package.json'), 'utf8')).vssarosModePresets.map(r => r.id);
-			const banned = [...truth.MODE_PRESET_IDS, ...thirdParty, 'vssaros-full', 'vssaros-minimal', 'vssaros-cordis'];
-			for (const id of banned) {
-				if (new RegExp("['\"]" + id + "['\"]").test(presetSrc)) {
-					problems.push(`client.preset.js: 仍残留硬编码 preset id「${id}」⇒ 改回数据驱动声明 ✗`);
-				}
-			}
-			const hostSrc = String(fs.readFileSync(path.join(LIB, 'index.js'), 'utf8'));
-			if (!/MODE_LIST_API/.test(presetSrc) || !/vssarosModePresets/.test(hostSrc) || !/MODE_LIST_PATH/.test(hostSrc)) {
-				problems.push('模式目录通道不完整：页面要读下发端点、Host 要读 vssarosModePresets 声明 ✗');
-			}
-		}
-		// 切换通道
-		const src = fs.readFileSync(path.join(LIB, 'client.preset.js'), 'utf8');
-		if (!/remote\.agentPresets\.select\(/.test(src)) {
-			problems.push('client.preset.js: 切换必须走官方 ctx.remote.agentPresets.select（无桥环境也能切）✗');
-		}
-		if (/bridge\.switchPreset/.test(src)) {
-			problems.push('client.preset.js: 不得回到宿主桥 bridge.switchPreset（dsh desktop / 全窗没有桥 ⇒ 点了没反应）✗');
-		}
-		// 注册槽
-		try {
-			const regs = captureRegistration(loaded.exports, makeShell().shell);
-			const hit = regs.some((r) => {
-				const spec = r && r.entry && r.entry.entry ? r.entry.entry : (r && r.entry);
-				return r.slot === 'conversation.hero.agentPreset' || (spec && spec.name === 'conversation.hero.agentPreset');
-			});
-			if (!hit) { problems.push('client.preset.js: 必须注册到 conversation.hero.agentPreset（否则官方 seat 仍会把 agent 列进模式菜单）✗'); }
-		} catch (e) {
-			problems.push(`client.preset.js: install() 抛错 — ${String((e && e.message) || e)}`);
-		}
-		notes.push('模式槽守卫：数据驱动（fixture 目录 + 3 组反向突变 + 零 id 字面量）/ 当前名称不冒充（6 例）/ 切换走官方 remote / 注册到 hero 槽');
 	}
 }
 

@@ -911,9 +911,18 @@ const DEFAULT_ITEMS = [
 					"rightTab:" + it.id, { name: SLOT_RIGHT_TAB, key: it.id }, PageBody(it)));
 				// 页签类型登记（schedule 同款通路；effect 包裹 ⇒ 服务缺失时只影响这条，不拖垮 install ✓）。
 				try {
-					ctx.effect(() => ctx.sidebarRightTabs.register({
+					// 开始页目录只消费定义里的 guide；仅已验证的常用独立工作台可以贡献目录卡。
+					const DIRECTORY_WORKBENCH_IDS = new Set([
+						"vssaros-wb-kb", "vssaros-wb-memory-tab", "vssaros-wb-marketplace", "vssaros-wb-dashboard",
+						"vssaros-wb-sessions", "vssaros-wb-session-tiles", "vssaros-wb-codebase", "vssaros-wb-media",
+					]);
+					const registration = {
 						id: it.id, kind: it.id, priority: "extension", title: () => it.name,
-					}), "vssaros-wb:" + it.id);
+					};
+					if (DIRECTORY_WORKBENCH_IDS.has(it.id) && !it.hidden && !it.offline) {
+						registration.guide = [{ id: it.id, order: 100, title: () => it.name }];
+					}
+					ctx.effect(() => ctx.sidebarRightTabs.register(registration), "vssaros-wb:" + it.id);
 				} catch (e) { noteFail("tabType:" + it.id, e); }
 			}
 

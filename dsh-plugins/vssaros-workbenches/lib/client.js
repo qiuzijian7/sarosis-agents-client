@@ -5120,10 +5120,13 @@ window.__ModuleLoader__.load({
 				if (typeof ctx.inject === 'function') {
 					ctx.inject(['sidebarRightTabs', 'sidebarRight'], (scope) => {
 						try {
+							// Cordis 0.3 proxies refuse overwriting another owner's service, even when
+							// received through inject. Keep optional refs as local values and expose
+							// them via read-only getters instead of writing into the context proxy.
 							const faces = optionalService(scope, 'sidebarRightTabs');
-							if (faces) { service.ctx.sidebarRightTabs = faces; }
 							const right = optionalService(scope, 'sidebarRight');
-							if (right) { service.ctx.sidebarRight = right; }
+							if (faces) { Object.defineProperty(service.ctx, 'sidebarRightTabs', { configurable: true, get: () => faces }); }
+							if (right) { Object.defineProperty(service.ctx, 'sidebarRight', { configurable: true, get: () => right }); }
 							if (globalThis.__vssarosHomeItemRegistry && typeof globalThis.__vssarosHomeItemRegistry.invalidate === 'function') {
 								globalThis.__vssarosHomeItemRegistry.invalidate();
 							}

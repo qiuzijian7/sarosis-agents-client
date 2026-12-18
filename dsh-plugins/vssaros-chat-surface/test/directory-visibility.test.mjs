@@ -7,6 +7,7 @@ import { isDirectoryCardVisible, installDirectoryPolicy } from '../src/nativeDir
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const visible = (providerId, entryId) => isDirectoryCardVisible({ key: providerId + '::' + entryId, providerId, entryId });
+const workbenchVisible = id => isDirectoryCardVisible({ key: 'dsh-better-sidebar:' + id + '::' + id, providerId: 'dsh-better-sidebar:' + id, entryId: id, kind: id });
 
 test('standalone launch tools remain in the directory', () => {
 	for (const [provider, id] of [
@@ -15,6 +16,28 @@ test('standalone launch tools remain in the directory', () => {
 		['dsh-better-sidebar:sidechat', 'sidechat'], ['@deepseek-ai/dsh-client-ui-sidebar-files', 'workspace'],
 		['@deepseek-ai/dsh-client-ui-sidebar-terminal', 'new'], ['@deepseek-ai/dsh-client-ui-sidebar-browser', 'new'],
 	]) { assert.equal(visible(provider, id), true, provider + '::' + id); }
+});
+
+test('verified standalone workbench entries stay on the start page', () => {
+	for (const id of [
+		'vssaros-wb-kb', 'vssaros-wb-memory-tab', 'vssaros-wb-marketplace',
+		'vssaros-wb-dashboard', 'vssaros-wb-sessions', 'vssaros-wb-session-tiles',
+		'vssaros-wb-codebase', 'vssaros-wb-media',
+	]) { assert.equal(workbenchVisible(id), true, id); }
+});
+
+test('hidden, duplicate and unregistered workbench identities remain out', () => {
+	for (const id of [
+		'vssaros-wb-kanban', 'vssaros-wb-workflow', 'vssaros-wb-imagegen', 'vssaros-wb-skills',
+		'vssaros-wb-scheduler', 'vssaros-wb-mcp', 'vssaros-wb-agents', 'vssaros-wb-loop',
+		'vssaros-wb-finance', 'vssaros-wb-kb2',
+	]) { assert.equal(workbenchVisible(id), false, id); }
+	assert.equal(visible('future-provider', 'vssaros-wb-kb'), false, 'provider must be Better Sidebar');
+	assert.equal(visible('dsh-better-sidebar:files', 'vssaros-wb-kb'), false, 'entryId must match tab');
+	assert.equal(isDirectoryCardVisible({ providerId: 'dsh-better-sidebar:files', entryId: 'files', kind: 'vssaros-wb-kb' }), true,
+		'the official files entry stays visible');
+	assert.equal(isDirectoryCardVisible({ providerId: 'dsh-better-sidebar:' + 'files', entryId: 'vssaros-wb-kb', kind: 'files' }), false,
+		'a mismatched workbench entry is not allowed');
 });
 
 test('duplicate and task-specific views stay out of the directory by default', () => {
@@ -50,4 +73,5 @@ test('shipped client contains the bridge and whitelisted chunk for the filter', 
 	const pkg = JSON.parse(readFileSync(resolve(testDirectory, '../package.json'), 'utf8'));
 	assert.match(client, /client\.nativeDirectory\.js/);
 	assert.ok(pkg.files.includes('lib/client.nativeDirectory.js'));
+	assert.match(client, /const directoryInject = \["slots"\];/, 'directory filtering must not wait for an optional settings service');
 });

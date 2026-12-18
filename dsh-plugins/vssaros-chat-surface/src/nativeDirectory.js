@@ -1,5 +1,19 @@
 // View-only directory policy: registrations and task-to-page entry points are unaffected.
 // Only verified standalone launch cards belong here; unrecognized cards remain visible.
+// 工作台入口由 desktopWorkbenches 经 Better Sidebar 注册为 native tab：其 provider
+// 固定为 "dsh-better-sidebar:<id>"，entryId 等于 workbench tab 的 id。只放行
+// workbench-directory.mjs 中已确认可见的常用入口，不按前缀放行未知入口。
+const WORKBENCH_PROVIDER_PREFIX = 'dsh-better-sidebar:';
+const WORKBENCH_TAB_IDS = new Set([
+	'vssaros-wb-kb',
+	'vssaros-wb-memory-tab',
+	'vssaros-wb-marketplace',
+	'vssaros-wb-dashboard',
+	'vssaros-wb-sessions',
+	'vssaros-wb-session-tiles',
+	'vssaros-wb-codebase',
+	'vssaros-wb-media',
+]);
 const DIRECTORY_CARDS = new Set([
 	'dsh-better-sidebar:files::files',
 	'dsh-better-sidebar:editor::editor',
@@ -16,7 +30,10 @@ export function isDirectoryCardVisible(entry) {
 	if (entry === null || typeof entry !== 'object') { return true; }
 	const providerId = String(entry.providerId ?? '');
 	const entryId = String(entry.entryId ?? '');
-	return DIRECTORY_CARDS.has(providerId + '::' + entryId);
+	if (DIRECTORY_CARDS.has(providerId + '::' + entryId)) { return true; }
+	return providerId === WORKBENCH_PROVIDER_PREFIX + entryId
+		&& String(entry.kind ?? '') === entryId
+		&& WORKBENCH_TAB_IDS.has(entryId);
 }
 
 /** Install the view-only policy with the host; removing the effect unregisters it. */

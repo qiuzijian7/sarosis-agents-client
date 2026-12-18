@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 		let _deepseek_ai_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 		let react_jsx_runtime = require("react/jsx-runtime");
 		let react_dom = require("react-dom");
-		require("@deepseek-ai/dsh-session/surface");
+		// compatibility: DSH 0.3 no longer exposes session/surface in the client module table; no symbols from it are used here.
 		//#region C:/Users/QIUZIJ~1/AppData/Local/Temp/vssaros-sidebar-build-hbpmAO/src/prefs-shared.ts
 		/** The side-chat tab descriptor id; also the key of its settings blob. */
 		const SIDECHAT_PREFS_ID = "sidechat";

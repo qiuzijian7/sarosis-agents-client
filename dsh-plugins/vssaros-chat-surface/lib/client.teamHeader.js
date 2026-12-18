@@ -32,6 +32,17 @@ var import_react = require("react");
 var import_react_dom = require("react-dom");
 
 // dsh-plugins/vssaros-chat-surface/src/nativeDirectory.js
+var WORKBENCH_PROVIDER_PREFIX = "dsh-better-sidebar:";
+var WORKBENCH_TAB_IDS = /* @__PURE__ */ new Set([
+  "vssaros-wb-kb",
+  "vssaros-wb-memory-tab",
+  "vssaros-wb-marketplace",
+  "vssaros-wb-dashboard",
+  "vssaros-wb-sessions",
+  "vssaros-wb-session-tiles",
+  "vssaros-wb-codebase",
+  "vssaros-wb-media"
+]);
 var DIRECTORY_CARDS = /* @__PURE__ */ new Set([
   "dsh-better-sidebar:files::files",
   "dsh-better-sidebar:editor::editor",
@@ -48,7 +59,10 @@ function isDirectoryCardVisible(entry) {
   }
   const providerId = String(entry.providerId ?? "");
   const entryId = String(entry.entryId ?? "");
-  return DIRECTORY_CARDS.has(providerId + "::" + entryId);
+  if (DIRECTORY_CARDS.has(providerId + "::" + entryId)) {
+    return true;
+  }
+  return providerId === WORKBENCH_PROVIDER_PREFIX + entryId && String(entry.kind ?? "") === entryId && WORKBENCH_TAB_IDS.has(entryId);
 }
 
 // dsh-plugins/vssaros-chat-surface/src/teamHeader.js
