@@ -425,3 +425,4 @@ docs/plans/aidemo-master-handover-guide.html
 /.ptc-*
 # 本地编译输出副本（插件产物在各自插件目录的 lib/ 下）
 /lib/
+ptc-dev-live-view.png

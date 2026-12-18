@@ -414,7 +414,8 @@ async function main(): Promise<void> {
 		if (disposed || adding || !viewVisible || tree || paneHeadRetries >= 3) { return; }
 		const prefix = `dsh-desktop-pane-${windowId}-`;
 		const views = await channel.call<IDshViewInfo[]>(DshHarnessChannelCommand.ListViews).catch(() => undefined);
-		const orphan = views?.find(v => v.ownerWindowId === windowId && v.viewId.startsWith(prefix));
+		const orphan = views?.find(v => v.ownerWindowId === windowId && v.viewId.startsWith(prefix)
+			&& !titles.has(v.viewId) && !closing.has(v.viewId) && !retiredPanes.has(v.viewId));
 		if (!orphan || tree || disposed) { return; }
 		paneHeadRetries++;
 		log(`[dshDesktopOnly] orphan pane ${orphan.viewId}: rebuilding tree from ListViews`);
@@ -432,9 +433,12 @@ async function main(): Promise<void> {
 	let viewVisible = false;
 	let activeViewId = viewId;
 	let sequence = 0;
+	let viewGeneration = 0;
 	const titles = new Map<string, string>();
 	const shown = new Set<string>();
 	const closing = new Map<string, number>();
+	// An explicitly closed view stays retired while its native cleanup is pending.
+	const retiredPanes = new Set<string>();
 	const history: ISplitSnapshot[] = [];
 	const log = (error: unknown) => console.warn('[dshDesktopOnly] split:', error);
 	const snapshot = (): ISplitSnapshot => ({ tree, ratio, maxId });
@@ -458,7 +462,12 @@ async function main(): Promise<void> {
 	const setVisible = (id: string, visible: boolean) => {
 		if (shown.has(id) === visible) { return; }
 		if (visible) { shown.add(id); } else { shown.delete(id); }
-		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible }).catch(log);
+		const generation = viewGeneration;
+		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible }).catch(log).then(() => {
+			if (generation !== viewGeneration || disposed || closing.has(id) || retiredPanes.has(id)) { return; }
+			// A hide sent before close may finish after another pane has been shown.
+			if ((!visible || !leaves().includes(id)) && shown.has(id)) { setVisible(id, false); }
+		});
 	};
 	const layout = () => {
 		const { main, content } = getAreas(!!tree);
@@ -497,9 +506,14 @@ async function main(): Promise<void> {
 			.every(({ box }) => box.width >= MIN_CHAT_WIDTH && box.height >= MIN_CHAT_HEIGHT);
 	};
 	const focusView = () => {
-		if (!viewVisible) { return; }
+		if (!viewVisible || disposed) { return; }
 		const id = shown.has(activeViewId) ? activeViewId : viewId;
-		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible: true, focus: true }).catch(log);
+		const generation = viewGeneration;
+		if (id !== viewId && (retiredPanes.has(id) || leaves().includes(id))) { return; }
+		void channel.call<void>(DshHarnessChannelCommand.SetViewVisible, { viewId: id, visible: true, focus: true }).catch(log).then(() => {
+			if (generation !== viewGeneration || disposed || !viewVisible) { return; }
+			if (id !== viewId && !shown.has(id)) { setVisible(id, false); }
+		});
 	};
 	const addChatPane = async (target?: string, zone?: DshDropZone) => {
 		if (adding || !viewVisible || disposed) { return; }
@@ -532,6 +546,9 @@ async function main(): Promise<void> {
 			tree = next;
 			maxId = undefined;
 			titles.set(id, shellLocalize('dsh.desktop.numberedChatPane', "聊天 {0}", ++sequence));
+			retiredPanes.delete(id);
+			shown.delete(id);
+			viewGeneration++;
 			layout();
 			activeViewId = id;
 			focusView();
@@ -543,12 +560,24 @@ async function main(): Promise<void> {
 		}
 	};
 	const retire = (id: string) => {
+		retiredPanes.add(id);
+		viewGeneration++;
 		setVisible(id, false);
 		if (activeViewId === id) { activeViewId = viewId; }
 		closing.set(id, window.setTimeout(() => {
 			closing.delete(id);
 			titles.delete(id);
-			void channel.call<void>(DshHarnessChannelCommand.DisposeView, { viewId: id }).catch(log);
+			if (disposed || leaves().includes(id) || !retiredPanes.has(id)) { return; }
+			const generation = viewGeneration;
+			void channel.call<boolean>(DshHarnessChannelCommand.DisposeView, { viewId: id }).catch(log).then(removed => {
+				if (removed === false) {
+					log(`聊天窗格 ${id} 已关闭，但后台视图未能销毁，保留状态以重试`);
+					return;
+				}
+				if (generation === viewGeneration && !disposed && !leaves().includes(id) && retiredPanes.has(id)) {
+					shown.delete(id);
+				}
+			});
 		}, CLOSE_GRACE_MS));
 	};
 	const undo = () => {
@@ -562,6 +591,7 @@ async function main(): Promise<void> {
 		for (const id of nextIds) {
 			window.clearTimeout(closing.get(id));
 			closing.delete(id);
+			retiredPanes.delete(id);
 		}
 		tree = previous.tree;
 		for (const id of tree ? splitLeaves(tree) : []) {
@@ -572,11 +602,11 @@ async function main(): Promise<void> {
 		layout();
 	};
 	const close = (ids: string[]) => {
-		if (!tree || !ids.length) { return; }
+		const targets = ids.filter(id => leaves().includes(id));
+		if (!targets.length) { return; }
 		remember();
-		for (const id of ids) {
-			if (!tree || !leaves().includes(id)) { continue; }
-			tree = removeSplitLeaf(tree, id);
+		for (const id of targets) {
+			tree = removeSplitLeaf(tree!, id);
 			if (maxId === id) { maxId = undefined; }
 			retire(id);
 		}

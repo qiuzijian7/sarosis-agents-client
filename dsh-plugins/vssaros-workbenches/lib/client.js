@@ -1074,21 +1074,65 @@ window.__ModuleLoader__.load({
 				const officialTabsStamp = JSON.stringify(officialTabs.map(tab => [tab.id, tab.kind, tab.title, tab.description]));
 				return { snap, pages, tabs, tabsStamp, panels, panelsStamp, guides, guidesStamp, officialTabs, officialTabsStamp };
 			};
+			// Presentation-only policy; registrations and source keys stay unchanged.
+			const INTERNAL_SIDEBAR_KINDS = new Set(['guide', 'plan', 'text', 'compaction-summary', 'deep-ptc', 'subagentchat', 'schedule-task', 'changes-review', 'forge-changes', 'forge-review']);
+			const isPublicSidebar = kind => Boolean(kind) && !INTERNAL_SIDEBAR_KINDS.has(kind) && !kind.startsWith('vssaros-wb') && !kind.includes('/task');
+			const homeTargetOf = (item, entries = []) => {
+				if (!item) { return ''; }
+				if (item.kind === HOME_ITEM_KIND_GUIDE && item.guideKind) {
+					if (item.origin.registry === 'sidebarRightTabs.entries' && item.key.includes(':vssaros-wb-')) {
+						const page = entries.find(entry => entry.kind === HOME_ITEM_KIND_CATALOG && entry.title === item.title);
+						return page ? 'page:' + page.catalogKey : '';
+					}
+					return isPublicSidebar(item.guideKind) ? 'sidebar:' + item.guideKind : '';
+				}
+				if (item.kind === HOME_ITEM_KIND_TAB) { return 'tool:' + item.tabId; }
+				if (item.kind === HOME_ITEM_KIND_CATALOG) { return 'page:' + item.catalogKey; }
+				if (item.kind === HOME_ITEM_KIND_PANEL) {
+					return ['plugins', 'schedules', 'vssaros-workbench'].includes(item.panelId) || /(?:^|\/)(?:task|task-.*|.*-task|detail|details|review|reviews|plugins|schedules|vssaros-workbench)$/i.test(item.panelId) ? '' : 'panel:' + item.panelId;
+				}
+				return '';
+			};
+			const projectHomeItems = entries => {
+				const targets = new Map();
+				for (const item of entries) {
+					const target = homeTargetOf(item, entries);
+					if (!target) { continue; }
+					const previous = targets.get(target);
+					const fromList = item.kind === HOME_ITEM_KIND_GUIDE && item.origin.registry === HOME_ITEM_SOURCE_GUIDES;
+					const preferred = item.kind === HOME_ITEM_KIND_GUIDE && previous?.kind === HOME_ITEM_KIND_GUIDE;
+					if (!previous || preferred && fromList && previous.origin.registry !== HOME_ITEM_SOURCE_GUIDES) { targets.set(target, item); }
+				}
+				const keys = new Map();
+				for (const item of entries) {
+					const target = homeTargetOf(item, entries);
+					if (!target) { continue; }
+					const winner = targets.get(target);
+					const winnerKey = winner.key;
+					keys.set(item.key, winnerKey);
+					if (winner === item) {
+						keys.set(target, item.key);
+						for (const alias of [...(item.aliases || []), item.replacedBy].filter(Boolean)) { keys.set(alias, item.key); }
+					}
+				}
+				return { targets, keys };
+			};
 			const build = ({ pages, tabs, panels, guides, officialTabs }) => {
 				const byKey = new Map();
 				const catalogTabTypes = new Set();
 				const claimedLabels = new Set();
+				const record = item => { if (!byKey.has(item.key)) { byKey.set(item.key, item); } };
 				for (const page of pages) {
 					if (!page || typeof page.key !== 'string') { continue; }
 					const item = homeItemOfCatalogPage(page);
-					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					record(item);
 					catalogTabTypes.add(sidebarTabTypeOf(page));
 					claimedLabels.add(item.title + '\u0000' + item.description);
 				}
 				for (const descriptor of tabs) {
 					if (!descriptor || typeof descriptor.id !== 'string' || isHostOwnedTab(descriptor)) { continue; }
 					const item = homeItemOfTabDescriptor(descriptor);
-					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					record(item);
 					claimedLabels.add(item.title + '\u0000' + item.description);
 				}
 				const catalogPanels = new Set(['plugins', 'schedules', 'vssaros-workbench']);
@@ -1099,42 +1143,46 @@ window.__ModuleLoader__.load({
 				for (const panel of panels) {
 					if (catalogPanels.has(panel.id)) { continue; }
 					const item = homeItemOfPanelDescriptor(panel);
-					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					if (item.panelId === 'vssaros-workbench' || /^[^/]+\/task$/.test(item.panelId)) { item.visibility = homeItemVisibility(false, false, false); }
+					record(item);
 				}
-				// 官方右栏 guide 盒子：工作台自注册承载 tab / 同 kind 工具 / 同标题描述都只保留已有卡片。
 				for (const guide of guides) {
-					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, guide.kind))) { continue; }
-					if (catalogTabTypes.has(guide.kind)) { continue; }
+					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, guide.kind)) || catalogTabTypes.has(guide.kind)) { continue; }
 					const item = homeItemOfSidebarGuide(guide);
 					if (claimedLabels.has(item.title + '\u0000' + item.description)) { continue; }
-					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					record(item);
 				}
-				// 官方右栏页签注册表：任何插件用 sidebarRightTabs.register() 注册的 kind
-				// 都自动成为开始页条目，不再依赖手工目录行；同 kind 的 guide 卡片优先。
 				for (const tab of officialTabs) {
-					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, tab.kind))) { continue; }
-					if (catalogTabTypes.has(tab.kind)) { continue; }
-					if (byKey.has(homeItemKey(HOME_ITEM_KIND_GUIDE, tab.kind + ':' + tab.id))) { continue; }
+					if (byKey.has(homeItemKey(HOME_ITEM_KIND_TAB, tab.kind)) || catalogTabTypes.has(tab.kind)) { continue; }
 					const item = homeItemOfOfficialTab(tab);
-					if (claimedLabels.has(item.title + '\u0000' + item.description)) { continue; }
-					if (!byKey.has(item.key)) { byKey.set(item.key, item); }
+					if (byKey.has(homeItemKey(HOME_ITEM_KIND_GUIDE, tab.kind + ':' + tab.id)) || claimedLabels.has(item.title + '\u0000' + item.description)) { continue; }
+					record(item);
 				}
-				return { items: Object.freeze([...byKey.values()]), byKey };
+				const registered = [...byKey.values()];
+				const { targets, keys } = projectHomeItems(registered);
+				const items = Object.freeze(registered.filter(item => targets.get(homeTargetOf(item, registered)) === item));
+				const aliases = new Map();
+				for (const item of registered) {
+					const winner = items.find(entry => entry.key === keys.get(item.key));
+					if (winner && winner !== item && winner.title === item.title) { aliases.set(item.key, winner); }
+				}
+				return { items, byKey, aliases };
 			};
 			const ensure = () => {
 				const src = sources();
-				if (!cached || cached.snap !== src.snap || cached.tabsStamp !== src.tabsStamp
-					|| cached.panelsStamp !== src.panelsStamp || cached.guidesStamp !== src.guidesStamp
-					|| cached.officialTabsStamp !== src.officialTabsStamp) {
-					cached = Object.freeze({ ...build(src), snap: src.snap, tabsStamp: src.tabsStamp,
-						panelsStamp: src.panelsStamp, guidesStamp: src.guidesStamp,
-						officialTabsStamp: src.officialTabsStamp });
+				if (!cached || cached.snap !== src.snap || cached.tabsStamp !== src.tabsStamp || cached.panelsStamp !== src.panelsStamp || cached.guidesStamp !== src.guidesStamp || cached.officialTabsStamp !== src.officialTabsStamp) {
+					cached = Object.freeze({ ...build(src), snap: src.snap, tabsStamp: src.tabsStamp, panelsStamp: src.panelsStamp, guidesStamp: src.guidesStamp, officialTabsStamp: src.officialTabsStamp });
 				}
 				return cached;
 			};
 			return Object.freeze({
 				snapshot() { return ensure().items; },
-				get(key) { return ensure().byKey.get(key) || null; },
+				get(key) {
+					const byKey = ensure().byKey;
+					const original = byKey.get(key);
+					if (!original || selectHomeItems([original], 'start').length) { return original || null; }
+					return ensure().aliases.get(key) || original;
+				},
 				invalidate() { cached = null; return ensure().items; },
 				subscribe(listener) {
 					const notify = () => { cached = null; if (typeof listener === 'function') { listener(); } };

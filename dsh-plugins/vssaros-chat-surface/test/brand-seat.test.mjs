@@ -33,13 +33,13 @@ test('render wrapper forwards anchor ref and click behavior without replacing th
  const dom=new JSDOM('<main><section data-conversation-content></section></main>',{url:'http://localhost/',pretendToBeVisual:true});
  t.after(()=>dom.window.close()); Object.assign(globalThis,{window:dom.window,document:dom.window.document});
  let chunk; vm.runInNewContext(readFileSync(new URL('../lib/client.conversationHeader.js',import.meta.url),'utf8'),{window:{__ModuleLoader__:{load(r){chunk=r;}}}});
- const api=chunk.factory(()=>React),doc=dom.window.document;
+ const api=chunk.factory(n=>n==='react'?React:{}),doc=dom.window.document;
  let clicks=0, props, ref, wrapped;
  class Original extends React.Component{
   render(){props=this.props; return React.createElement('button',{onClick:this.props.onClick,'aria-label':'Choose workspace'},React.createElement('span',null,'C:\\work\\alpha'));}
  }
  const entry={component:Original,inject:()=>({nativeDependency:42}),options:{name:'conversation.hero.workspace'}};
- api.install({slots:{inject(n,f){return f();},entriesOfSlot:()=>[entry],subscribe:()=>()=>{},register(options,component){wrapped=component;return()=>{};}}},{state:{}});
+ api.install({slots:{inject(n,f){if(n==='conversation.session.header.utilities')return ()=>{};return f();},entriesOfSlot:()=>[entry],subscribe:()=>()=>{},register(options,component){if(options.name==='conversation.hero.workspace'){wrapped=component;}return()=>{};}}},{state:{}});
  const refValue={code:42}, onClick=()=>{clicks++;};
  const root=createRoot(doc.querySelector('section'));
  await act(async()=>{root.render(React.createElement(wrapped,{ref:r=>{ref=r;},anchorRef:refValue,useWorkspaces:sel=>sel({}),onClick}));});
@@ -47,4 +47,62 @@ test('render wrapper forwards anchor ref and click behavior without replacing th
  assert.equal(Original.prototype.constructor,Original); assert.ok(doc.querySelector('button'));
  doc.querySelector('button').click(); assert.equal(clicks,1);
  await act(async()=>{root.unmount();}); assert.equal(ref,null);
+});
+test('new window is a right-header utility action using the official button and icon', async t => {
+  const dom = new JSDOM('<section></section>', { url: 'http://localhost/', pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const bridge = { openDesktopWindow: async () => { calls.push('open'); } };
+  const calls = []; dom.window.vssarosDsh = bridge;
+  let chunk; dom.window.__ModuleLoader__ = { load(r) { chunk = r; } };
+  vm.runInNewContext(readFileSync(new URL('../lib/client.conversationHeader.js', import.meta.url), 'utf8'), { window: dom.window });
+  const Button = React.forwardRef((props, ref) => { const { icon: _icon, variant: _variant, size: _size, children, ...rest } = props; return React.createElement('button', { ref, type: 'button', ...rest }, _icon, children); });
+  const Icon = props => React.createElement('svg', { ...props, 'data-window-icon': '' });
+  const api = chunk.factory(name => {
+    if (name === 'react') { return React; }
+    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives/client');
+    return { Button, IconWindowOutlineMedium: Icon };
+  });
+  let contribution;
+  api.install({ slots: { inject(k, fn) { if (k === 'conversation.session.header.utilities') { fn(); } }, register(o, component) { if (o.id === 'vssaros-new-window') { contribution = { o, component }; } return () => {}; }, subscribe() { return () => {}; }, entriesOfSlot() { return []; } } }, { state: {} });
+  assert.equal(contribution.o.name, 'conversation.session.header.utilities');
+  assert.equal(contribution.o.id, 'vssaros-new-window');
+  assert.equal(contribution.o.order, 30);
+  const root = createRoot(dom.window.document.querySelector('section'));
+  await act(async () => { root.render(React.createElement(contribution.component, contribution.o.inject())); });
+  const button = dom.window.document.querySelector('[data-native-new-window]');
+  assert.equal(button.getAttribute('aria-label'), '新建独立窗口');
+  assert.equal(button.getAttribute('title'), '新建独立窗口');
+  assert.equal(button.getAttribute('data-vssaros-new-window'), null);
+  assert.equal(button.type, 'button');
+  assert.ok(button.querySelector('[data-window-icon]'));
+  await act(async () => { button.click(); });
+  assert.deepEqual(calls, ['open']);
+  await act(async () => { root.unmount(); });
+ });
+test('missing native API and asynchronous failures are reported without opening a fallback window', async t => {
+  const dom = new JSDOM('<section></section>', { url: 'http://localhost/' });
+  t.after(() => dom.window.close());
+  const notices=[]; const calls=[];
+  dom.window.vssarosDsh = { openDesktopWindow: async () => { calls.push('open'); } };
+  let chunk;
+  dom.window.__ModuleLoader__ = { load(r) { chunk = r; } };
+  vm.runInNewContext(readFileSync(new URL('../lib/client.conversationHeader.js', import.meta.url), 'utf8'), { window: dom.window });
+  const Button = React.forwardRef(({ children, ...props }, ref) => React.createElement('button', { ref, ...props }, children));
+  const IconWindowOutlineMedium = () => React.createElement('svg');
+  const api = chunk.factory(name => name === 'react' ? React : { Button, IconWindowOutlineMedium });
+  let contribution;
+  api.install({ slots: { inject(k, fn) { if(k === 'conversation.session.header.utilities') fn(); }, register(o, c) { if (o.id === 'vssaros-new-window') contribution = { o, c }; return () => {}; }, subscribe: () => () => {}, entriesOfSlot: () => [] } }, { state: {} });
+  const props = contribution.o.inject();
+  const action = contribution.c(props).props;
+  dom.window.vssarosDsh = { openDesktopWindow: async () => { calls.push('open'); }, notify: (kind, message) => notices.push([kind, message]) };
+  await action.onClick();
+  assert.deepEqual(calls, ['open']);
+  dom.window.vssarosDsh = { notify: (kind, message) => notices.push([kind, message]) };
+  await action.onClick();
+  assert.match(notices[0][1], /不支持新建独立窗口/);
+  dom.window.vssarosDsh = { openDesktopWindow: () => Promise.reject(new Error('blocked')), notify: (kind, message) => notices.push([kind, message]) };
+  await action.onClick();
+  assert.match(notices[1][1], /新建独立窗口失败.*blocked/);
 });

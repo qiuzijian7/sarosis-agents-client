@@ -693,6 +693,59 @@ await t('统一 HomeItemRegistry：官方 tab registry 让无手工目录行的�
 	assert.equal(listener, null, '注销必须释放订阅');
 	service.dispose();
 });
+await t('HomeItemRegistry：按右栏 kind 去重，工作台承载与内部页面不再重复出现', () => {
+	const c = loadClient();
+	const { service, ctx } = serviceOf(c);
+	const openedRight = [];
+	const guides = [
+		{ id: 'timeline', kind: 'timeline', title: () => '时间线', description: () => '任务树与定时报告' },
+		{ id: 'deep-ptc', kind: 'deep-ptc', title: () => '深度 PTC', description: () => '右栏页面' },
+		{ id: 'plan', kind: 'plan', title: () => '计划', description: () => '右栏页面' },
+		{ id: 'team-a', kind: 'agent-teams', title: () => '团队协作', description: () => '队长统筹分工' },
+	];
+	const entries = [...guides, { id: 'timeline', kind: 'timeline', title: () => '时间线', description: () => '任务树与定时报告' }, { id: 'deep-ptc', kind: 'deep-ptc', title: () => '深度 PTC', description: () => '右栏页面' }, { id: 'team-b', kind: 'agent-teams', title: () => '另一个团队', description: () => '成员协作' }];
+	ctx.sidebarRightTabs = { guide: () => guides, entries: () => entries, get: kind => guides.find(v => v.kind === kind), subscribe: () => () => { } };
+	ctx.sidebarRight = { openTab: kind => openedRight.push(kind) };
+	Object.defineProperty(ctx, 'slots', { configurable: true, value: { entriesOfSlot: () => [{ options: { id: 'ext/task', title: '任务详情', label: '任务详情' } }, { options: { id: 'vssaros-workbench', title: '工作台', label: '工作台' } }, { options: { id: 'acme/review', title: '代码评审', label: '代码评审', description: '查看评审' } }] } });
+	const page = { key: 'vssaros/automation/default', title: '自动化任务', description: '流程调度', icon: 'clock', pageId: 'default', workbenchId: 'vssaros/automation', canonicalId: 'vssaros/automation', kind: 'component', route: '', hidden: false, retired: false, enabled: true, availability: 'ready', renderHandle: 'component:vssaros/automation/default', sourceKind: 'registered', sourcePackage: '', state: 'active', replacements: [], aliases: [], replacedBy: '', visibility: { start: true, launcher: false, nativeTab: true, routeWhitelist: false, deepLink: false } };
+	service.registerPage(page, null);
+	entries.push({ id: 'automation', kind: 'automation', title: () => '自动化工具', description: () => '流程调度' });
+	const tabs = [{ id: 'automation', title: '自动化工具', description: '流程调度' }];
+	const reg = c.createHomeItemRegistry(service, { getTabs: () => tabs });
+	const items = reg.snapshot(); const visible = c.selectHomeItems(items, 'start').map(item => item.key);
+	assert.equal(new Set(items.map(i => i.key)).size, items.length, '同一身份不能重复投放');
+	assert.equal(visible.filter(key => reg.get(key)?.guideKind === 'timeline').length, 1, 'guide 与 entries 共用一个右栏目标');
+	const timeline = reg.get('rightbar:timeline:timeline');
+	assert.ok(timeline, '原 guide key 保留给已固定入口');
+	assert.equal(visible.filter(key => reg.get(key)?.guideKind === 'timeline').length, 1, 'entries 不再成为第二张开始页卡');
+	assert.equal(timeline.guideKind, 'timeline', '可直达后仍打开同一个右栏目标');
+	assert.equal(timeline.title, '时间线');
+	assert.ok(visible.includes('vssaros/automation/default'), '没有右栏承载时工作台必须保留');
+	assert.ok(visible.includes('tool:automation'), '普通工具不与工作台页混淆');
+	// Simulate the native adapter's synthesized carrier for the registered automation page.
+	entries.push({ id: 'automation-carrier', kind: 'vssaros-wb:default:cceeec1e', title: () => '自动化任务', description: () => '流程调度' });
+	const refreshed = c.createHomeItemRegistry(service, { getTabs: () => tabs });
+	const after = refreshed.snapshot(); const start = c.selectHomeItems(after, 'start').map(item => item.key);
+	assert.equal(start.filter(key => refreshed.get(key)?.title === '自动化任务').length, 1, '工作台与承载右栏只显示一次');
+	assert.ok(start.includes('vssaros/automation/default'), '保留真实可打开的目录页面');
+	assert.ok(start.includes('tool:automation'), '普通工具不能被隐藏');
+	assert.equal(refreshed.get('tool:automation')?.tabId, 'automation', '没有匹配 kind 时原生工具本身不被改名或隐藏');
+	assert.equal(refreshed.get('vssaros/automation/default')?.title, '自动化任务', '承载场景下目录页仍可按原 key 打开');
+	assert.equal(c.openSidebarGuideItem(service, timeline), true);
+	assert.deepEqual(openedRight, ['timeline']);
+	const order = c.normalizeHomeOrder(['vssaros/automation/default', 'rightbar:agent-teams:team-a', 'rightbar:timeline:timeline', 'tool:automation'], start);
+	assert.deepEqual(order.slice(0, 4), start.toSorted((a, b) => order.indexOf(a) - order.indexOf(b)), '原有工作台、团队、时间线和道具卡的顺序不会被补位打乱');
+	assert.equal(new Set(start.filter(key => refreshed.get(key)?.guideKind === 'timeline')).size, 1);
+	const oldTimelinePin = reg.get('rightbar:timeline:@deepseek-ai/dsh-timeline');
+	const pinnedKeys = ['rightbar:timeline:timeline', 'rightbar:timeline:@deepseek-ai/dsh-timeline', 'rightbar:agent-teams:team-a'].filter(key => reg.get(key)).map(key => reg.get(key));
+	assert.equal(pinnedKeys.filter(item => item.guideKind === 'timeline').length, 1, '旧固定项不因为升级增加或丢失');
+	assert.equal(pinnedKeys.filter(item => item.guideKind === 'agent-teams').length, 1, '已有固定项保留');
+	assert.equal(pinnedKeys.every(item => reg.snapshot().includes(item)), true, '固定项仍指向实际显示卡而不是隐藏副本');
+	assert.equal(c.selectHomeItems(after, 'start').some(item => item.panelId === 'vssaros-workbench' || /^[^/]+\/task$/.test(item.panelId)), false, '内部面板不自动进开始页');
+	assert.equal(refreshed.get('panel:vssaros-workbench'), null, '工作台列表不与统一开始页重复投影');
+	assert.ok([...c.selectHomeItems(after, 'nativeTab'), ...c.selectHomeItems(after, 'anchor')].every(item => !['plugins', 'schedules', 'vssaros-workbench'].includes(item.panelId)), '宿主内置面板不自动固定或注册为原生 tab');
+	service.dispose();
+});
 await t('统一 HomeItemRegistry：父 ctx 已卸载时四个来源读取都不得抛', () => {
 	const staleClient = loadClient();
 	const { service } = serviceOf(staleClient);

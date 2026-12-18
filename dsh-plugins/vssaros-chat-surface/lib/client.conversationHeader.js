@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
 		}
 		function VssarosHeroMark({ size = 34, className }) {
 			return react.createElement("span", { className, "data-vssaros-hero": "1", role: "img", "aria-label": "VsSaros", style: { display: "inline-flex", flex: "none", width: size, height: size } }, react.createElement("svg", { width: size, height: size, viewBox: "0 0 512 512", "aria-hidden": "true" },
-				react.createElement("rect", { width: 512, height: 512, rx: 96, fill: "#FFFFFF" }),
+
 				react.createElement("g", { fill: "none", stroke: "#FF5A2E" }, react.createElement("g", { strokeWidth: 16 }, react.createElement("path", { d: "M145.7 169.8 A140 140 0 0 1 366.3 169.8" }), react.createElement("path", { d: "M366.3 342.2 A140 140 0 0 1 145.7 342.2" })), react.createElement("circle", { cx: 256, cy: 256, r: 58, strokeWidth: 30 }))));
 		}
 		// Mount the bundled picker without copying it; only decorate the displayed project name.
@@ -76,7 +76,29 @@ window.__ModuleLoader__.load({
 					return () => { clearTimeout(timer); off?.(); stop?.(); if (stream) { stream.close(); stream = null; } };
 				});
 			} catch (error) { shell.state.projectLabelError = String(error?.message || error); }
+		try { installNewWindow(ctx, shell); } catch (error) { shell.state.newWindowError = String(error?.message || error); }
+		function NewWindowAction({ Button, WindowIcon }) {
+			const open = async () => {
+				const api = window.vssarosDsh;
+				try {
+					if (typeof api?.openDesktopWindow === "function") { await api.openDesktopWindow(); }
+					else { api?.notify?.("warn", "当前宿主不支持新建独立窗口"); }
+				} catch (error) { api?.notify?.("warn", "新建独立窗口失败：" + String(error?.message || error)); }
+			};
+			if ((typeof Button !== 'function' && typeof Button !== 'object') || typeof WindowIcon !== 'function') { return null; }
+			return react.createElement(Button, { variant: 'ghost', size: 'sm', 'aria-label': '新建独立窗口', title: '新建独立窗口', 'data-native-new-window': '1', style: { width: 28, height: 28, padding: 0 }, onClick: open }, react.createElement(WindowIcon, { size: 16 }));
 		}
+		function installNewWindow(ctx, shell) {
+			if (shell.chatOnly || window.vssarosDsh?.chatOnly === true) { return; }
+			ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
+				name: "conversation.session.header.utilities", id: "vssaros-new-window", order: 30,
+				inject: () => {
+					const ui = require("@deepseek-ai/dsh-client-ui-primitives/client");
+					return { Button: ui.Button, WindowIcon: ui.IconWindowOutlineMedium };
+				},
+			}, NewWindowAction));
+		}
+}
 		exports.install = install;
 		exports.__test = { projectTitle, VssarosHeroMark };
 		return module.exports;

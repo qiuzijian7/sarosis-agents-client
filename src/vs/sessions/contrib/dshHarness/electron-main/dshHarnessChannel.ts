@@ -2568,9 +2568,13 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				}
 				return;
 			}
-			case DshHarnessChannelCommand.DisposeView:
-				this._views.disposeView((arg as { viewId: string }).viewId);
-				return;
+			case DshHarnessChannelCommand.DisposeView: {
+				const viewId = (arg as { viewId: string }).viewId;
+				this._views.disposeView(viewId);
+				// This command is the only way the desktop shell retires a split pane. Do
+				// not leave a hidden close-grace view in the inventory after it finishes.
+				return !this._views.describe().some(view => view.viewId === viewId);
+			}
 			case DshHarnessChannelCommand.ListViews:
 				return this._views.describe();
 			case DshHarnessChannelCommand.ClaimDesktopAutoOpen: {

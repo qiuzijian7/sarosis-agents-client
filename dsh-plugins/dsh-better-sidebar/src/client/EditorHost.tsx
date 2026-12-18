@@ -449,6 +449,11 @@ export function EditorHost(props: {
   // without a toolbar — image, pdf, binary download).
   const [toolbar, setToolbar] = useState<EditorToolbarState | null>(null)
   const controlsRef = useRef<EditorToolbarControls | null>(null)
+  /** The header's last requested mode. Unlike `toolbar` it survives the
+   *  edit -> preview reload (`setToolbar(null)` + viewer remount), so the
+   *  fresh viewer opens in preview even if its controls have not been
+   *  registered yet when the click's second statement runs. */
+  const [requestedMode, setRequestedMode] = useState<EditorToolbarState['mode']>('preview')
   const onToolbarState = useCallback((next: EditorToolbarState) => {
     setToolbar(prev => prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
   }, [])
@@ -541,6 +546,9 @@ export function EditorHost(props: {
     // A (re)load or a path-less tab clears any hoisted toolbar state — the
     // fresh viewer re-registers its own.
     setToolbar(null)
+    // A fresh file starts in preview; a same-file reload keeps the header's
+    // last requested mode (the preview button survives the remount).
+    if (pathChanged) setRequestedMode('preview')
     // The seeded home tab (no path) never loads a viewer — the empty-state
     // hint renders until the user picks a file. A folder tab never loads a
     // viewer either — its tree is rooted at the folder.
@@ -835,6 +843,7 @@ export function EditorHost(props: {
                 if (toolbar.mode === 'edit' && toolbar.dirty !== true && toolbar.saveState !== 'failed') {
                   setReloadSeq(sequence => sequence + 1)
                 }
+                setRequestedMode('preview')
                 controlsRef.current?.setMode('preview')
               }}
             >
@@ -843,7 +852,10 @@ export function EditorHost(props: {
             <button
               type="button"
               className={clsx(css.editorModeButton, toolbar.mode === 'edit' && css.editorModeActive)}
-              onClick={() => { controlsRef.current?.setMode('edit') }}
+              onClick={() => {
+                setRequestedMode('edit')
+                controlsRef.current?.setMode('edit')
+              }}
             >
               {t('edit')}
             </button>
@@ -973,6 +985,7 @@ export function EditorHost(props: {
             customData: load.customData,
             // The viewer's toolbar always hoists into this host's header.
             toolbar: 'host',
+            toolbarMode: requestedMode,
             // Native tabs stay mounted while parked; an over-limit preview
             // reads pages only while somebody is looking (see FileViewerProps).
             visible,

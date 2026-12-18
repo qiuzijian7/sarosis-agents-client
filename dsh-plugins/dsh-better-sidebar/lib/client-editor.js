@@ -56642,7 +56642,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	}
 	function TextEditor(props) {
 		const { ctx, scope, path, viewerId, content, size, largeFile, line } = props;
-		const [mode, setMode] = (0, react.useState)("preview");
+		const [mode, setMode] = (0, react.useState)(props.toolbarMode ?? "preview");
 		/** The editor's current text (null while clean); preview renders this. */
 		const [draft, setDraft] = (0, react.useState)(null);
 		const [dirty, setDirty] = (0, react.useState)(false);
@@ -56830,6 +56830,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			savedTextRef.current = content ?? null;
 			selectionPopup.hide();
 		}, [content]);
+		(0, react.useEffect)(() => {
+			if (props.toolbarMode !== void 0) setMode(props.toolbarMode);
+		}, [props.toolbarMode]);
 		(0, react.useEffect)(() => {
 			mtimeRef.current = props.mtimeMs ?? null;
 		}, [props.mtimeMs]);

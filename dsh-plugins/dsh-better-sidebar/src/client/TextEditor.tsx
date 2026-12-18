@@ -152,7 +152,7 @@ function editScrollOf(scope: { sessionId: string }, path: string): number {
 
 export function TextEditor(props: FileViewerProps) {
   const { ctx, scope, path, viewerId, content, size, largeFile, line } = props
-  const [mode, setMode] = useState<ViewMode>('preview')
+  const [mode, setMode] = useState<ViewMode>(props.toolbarMode ?? 'preview')
   /** The editor's current text (null while clean); preview renders this. */
   const [draft, setDraft] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -348,6 +348,12 @@ export function TextEditor(props: FileViewerProps) {
     // swap, and the hook object's identity churns on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content])
+  // The host owns the last header choice: an edit -> preview click reloads
+  // and remounts this viewer, so a fresh instance must open in the requested
+  // mode rather than the default edit state left by the old instance.
+  useEffect(() => {
+    if (props.toolbarMode !== undefined) setMode(props.toolbarMode)
+  }, [props.toolbarMode])
 
   // The save baseline follows every fresh load, not only a content swap: a
   // reload can return the SAME bytes with a new mtime (`touch`, `git checkout`,

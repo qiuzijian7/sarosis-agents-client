@@ -70141,6 +70141,7 @@ window.__ModuleLoader__.load({
 			};
 			const [toolbar, setToolbar] = (0, react.useState)(null);
 			const controlsRef = (0, react.useRef)(null);
+			const [requestedMode, setRequestedMode] = (0, react.useState)("preview");
 			const onToolbarState = (0, react.useCallback)((next) => {
 				setToolbar((prev) => prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
 			}, []);
@@ -70205,6 +70206,7 @@ window.__ModuleLoader__.load({
 				if (pathChanged && consumeRetargetedPath(retargetKey, previousPath, path)) return;
 				if (!pathChanged) clearRetargetedPath(retargetKey);
 				setToolbar(null);
+				if (pathChanged) setRequestedMode("preview");
 				if (showEmpty || isDir) return;
 				let cancelled = false;
 				const controller = new AbortController();
@@ -70484,15 +70486,17 @@ window.__ModuleLoader__.load({
 								type: "button",
 								className: clsx(sidebar_module_css_default.editorModeButton, toolbar.mode === "preview" && sidebar_module_css_default.editorModeActive),
 								onClick: () => {
-									if (toolbar.mode === "edit" && toolbar.dirty !== true && toolbar.saveState !== "failed") setReloadSeq((sequence) => sequence + 1);
-									controlsRef.current?.setMode("preview");
+								if (toolbar.mode === "edit" && toolbar.dirty !== true && toolbar.saveState !== "failed") setReloadSeq((sequence) => sequence + 1);
+								setRequestedMode("preview");
+								controlsRef.current?.setMode("preview");
 								},
 								children: t("preview")
 							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 								type: "button",
 								className: clsx(sidebar_module_css_default.editorModeButton, toolbar.mode === "edit" && sidebar_module_css_default.editorModeActive),
-								onClick: () => {
-									controlsRef.current?.setMode("edit");
+							onClick: () => {
+								setRequestedMode("edit");
+								controlsRef.current?.setMode("edit");
 								},
 								children: t("edit")
 							})]
@@ -70653,8 +70657,9 @@ window.__ModuleLoader__.load({
 								mtimeMs: load.mtimeMs,
 								mediaUrl: load.mediaUrl,
 								customData: load.customData,
-								toolbar: "host",
-								visible,
+							toolbar: "host",
+							toolbarMode: requestedMode,
+							visible,
 								onToolbarState,
 								onToolbarControls,
 								onReload: refreshFile

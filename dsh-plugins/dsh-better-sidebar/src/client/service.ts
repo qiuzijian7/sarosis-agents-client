@@ -373,6 +373,11 @@ export interface FileViewerProps {
    *  tabs stay mounted while parked, so an over-limit preview must know to
    *  stop reading pages for a tab nobody is looking at. Absent = visible. */
   visible?: boolean
+  /** Internal: the mode the host's merged-mode header last requested.
+   *  edit -> preview triggers a reload, which remounts the viewer; this keeps
+   *  the remounted viewer in the requested mode instead of depending on a
+   *  controls callback that the unmount already cleared. */
+  toolbarMode?: EditorToolbarState['mode']
   /** Internal: the viewer reports its toolbar state (mode/dirty/save). */
   onToolbarState?: (state: EditorToolbarState) => void
   /** Internal: the viewer registers its toolbar commands on mount (null on
