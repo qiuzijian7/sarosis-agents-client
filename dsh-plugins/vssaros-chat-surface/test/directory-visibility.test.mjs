@@ -18,12 +18,24 @@ test('standalone launch tools remain in the directory', () => {
 	]) { assert.equal(visible(provider, id), true, provider + '::' + id); }
 });
 
-test('verified standalone workbench entries stay on the start page', () => {
+test('only explicitly contributed built-in workbench cards opt into the directory', () => {
+	const card = (id, extra = {}) => ({ key: 'dsh-better-sidebar:' + id + '::' + id, providerId: 'dsh-better-sidebar:' + id, entryId: id, kind: id, ...extra });
 	for (const id of [
 		'vssaros-wb-kb', 'vssaros-wb-memory-tab', 'vssaros-wb-marketplace',
 		'vssaros-wb-dashboard', 'vssaros-wb-sessions', 'vssaros-wb-session-tiles',
 		'vssaros-wb-codebase', 'vssaros-wb-media',
-	]) { assert.equal(workbenchVisible(id), true, id); }
+	]) {
+		const entry = card(id, { isContributedDirectoryCard: true });
+		assert.equal(workbenchVisible(id), false, id + ' requires explicit contribution');
+		assert.equal(isDirectoryCardVisible(entry), true);
+		assert.equal(isDirectoryCardVisible({ ...entry, kind: 'vssaros-wb-guide' }), false);
+		assert.equal(isDirectoryCardVisible({ ...entry, entryId: 'other' }), false);
+		assert.equal(isDirectoryCardVisible({ ...entry, providerId: 'future-provider' }), false);
+	}
+	const contributed = { ...card('vssaros-wb-custom'), isContributedDirectoryCard: true };
+	assert.equal(isDirectoryCardVisible(contributed), false, 'unregistered workbench stays out');
+	assert.equal(isDirectoryCardVisible({ ...contributed, providerId: 'dsh-better-sidebar:files' }), false);
+	assert.equal(isDirectoryCardVisible({ ...contributed, entryId: 'vssaros-wb-kb', kind: 'vssaros-wb-kb' }), false);
 });
 
 test('hidden, duplicate and unregistered workbench identities remain out', () => {

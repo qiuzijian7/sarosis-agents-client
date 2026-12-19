@@ -94295,6 +94295,7 @@ Mode: this is a continuable side conversation. Your answers stay in this side th
 					providerId: entry.providerId,
 					entryId: entry.id,
 					kind: entry.kind,
+					...(entry.isContributedDirectoryCard === true ? { isContributedDirectoryCard: true } : {}),
 					title: entry.title,
 					...entry.description === void 0 ? {} : { description: entry.description },
 					...entry.icon === void 0 ? {} : { icon: entry.icon },

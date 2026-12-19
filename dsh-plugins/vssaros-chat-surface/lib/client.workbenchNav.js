@@ -921,6 +921,7 @@ const DEFAULT_ITEMS = [
 					};
 					if (DIRECTORY_WORKBENCH_IDS.has(it.id) && !it.hidden && !it.offline) {
 						registration.guide = [{ id: it.id, order: 100, title: () => it.name }];
+						registration.isContributedDirectoryCard = true;
 					}
 					ctx.effect(() => ctx.sidebarRightTabs.register(registration), "vssaros-wb:" + it.id);
 				} catch (e) { noteFail("tabType:" + it.id, e); }

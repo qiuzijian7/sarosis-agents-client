@@ -22,6 +22,8 @@ export interface NativeGuideEntry {
   readonly entryId: string
   /** The kind openTab accepts. */
   readonly kind: string
+  /** Set only by a verified bundled workbench that opts into the start directory. */
+  readonly isContributedDirectoryCard?: boolean
   /** Card title in the active language. */
   readonly title: () => string
   /** Optional one-line description in the active language. */
@@ -122,6 +124,7 @@ function entriesOf(registry: GuideRegistry | undefined): readonly NativeGuideEnt
       entryId: entry.id,
       kind: entry.kind,
       title: entry.title,
+      ...(entry.isContributedDirectoryCard === true ? { isContributedDirectoryCard: true } : {}),
       ...(entry.description === undefined ? {} : { description: entry.description }),
       ...(entry.icon === undefined ? {} : { icon: entry.icon }),
       ...(descriptorId === undefined ? {} : { descriptorId }),

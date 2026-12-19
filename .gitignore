@@ -426,3 +426,6 @@ docs/plans/aidemo-master-handover-guide.html
 # 本地编译输出副本（插件产物在各自插件目录的 lib/ 下）
 /lib/
 ptc-dev-live-view.png
+
+# PTC 一次性插桩诊断脚本（临时改写检查文件，不入库）
+.ptc-diagnostic-only.mjs

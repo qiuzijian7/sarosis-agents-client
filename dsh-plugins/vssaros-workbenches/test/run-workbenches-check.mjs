@@ -785,6 +785,40 @@ await t('开始页注册：不等可选右栏，适配器到达不重复声明/�
 	try {
 		assert.equal(c.__sidebarLayoutV1Enabled(), true, '独立环境定义自己的布局状态，不沿用别个模块的全局读写');
 		assert.equal(registrations.length, 1, '右栏未就绪时已按槽位声明注册一次');
+
+await t('开始页旧偏好不回退自定义页，也不改写侧栏设置', () => {
+	const c = loadClient();
+	const ctx = fakeCtx();
+	const config = { sidebarLayoutV1: true };
+	let registrations = [];
+	let prefs = { guideTakeover: true };
+	let listener;
+	const keep = ctx.slots.register;
+	ctx.slots.register = (opts, component) => {
+		if (opts.priority !== -10) { return keep(opts, component); }
+		const reg = { name: 'sidebar.right.tab.guide', priority: -10 };
+		registrations.push(reg);
+		return { dispose() { registrations = registrations.filter(item => item !== reg); } };
+	};
+	ctx.fiber = { entry: { options: { config } } };
+	ctx.reflect = { provide: () => () => { } };
+	ctx.effect = fn => fn() || (() => { });
+	ctx.inject = (deps, fn) => { if (deps.includes('betterSidebar')) { fn({ betterSidebar: {
+		getTabs: () => [{ id: 'terminal' }],
+		getSnapshot: () => ({ sessionId: 's1', prefs }),
+		registerTab: () => () => { },
+		subscribeState: fn => { listener = fn; return () => { listener = undefined; }; },
+	} }); } return () => { }; };
+	c.apply(ctx);
+	c.__setSidebarLayoutV1(true);
+	assert.equal(registrations.length, 1, '注册一份开始页');
+	prefs = { guideTakeover: false };
+	listener();
+	assert.equal(registrations.length, 1, '旧侧栏偏好回填不得注销自定义开始页');
+	assert.deepEqual(prefs, { guideTakeover: false }, '不改写用户设置');
+	assert.equal(c.__sidebarLayoutV1Enabled(), true, '配置开启时保持新布局');
+	delete globalThis.__vssarosOpenHomeAnchor;
+});
 		assert.equal(typeof sidebarCallback, 'function', '可选右栏稍后接入');
 		const detachSidebar = sidebarCallback({ betterSidebar: sidebar });
 		const notify = notifyPreference;

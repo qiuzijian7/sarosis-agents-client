@@ -54,7 +54,7 @@ function isDirectoryCardVisible(entry) {
   if (DIRECTORY_CARDS.has(providerId + "::" + entryId)) {
     return true;
   }
-  return providerId === WORKBENCH_PROVIDER_PREFIX + entryId && String(entry.kind ?? "") === entryId && WORKBENCH_TAB_IDS.has(entryId);
+  return WORKBENCH_TAB_IDS.has(entryId) && providerId === entry.providerId && providerId === WORKBENCH_PROVIDER_PREFIX + entry.kind && entryId === entry.kind && entry.kind !== "vssaros-wb-guide" && entry.isContributedDirectoryCard === true;
 }
 function installDirectoryPolicy(ctx) {
   const applyPolicy = ctx.slots.inject("settings.section", () => ctx.slots.register({

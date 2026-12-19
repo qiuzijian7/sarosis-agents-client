@@ -5229,7 +5229,11 @@ if (item.origin.registry === HOME_ITEM_SOURCE_TABS && liveSidebar && typeof live
 			};
 			const stopLayout = () => { if (disposeLayout) { disposeLayout(); disposeLayout = null; } };
 			let disposeGuide = null;
-			const guideWanted = () => !sidebarAttached || !liveSidebar || !sidebarGuideReleased(liveSidebar);
+			// P3 开始页由工作台配置决定，不让历史 guideTakeover:false 短路；不改写用户设置。
+			const guideWanted = () => {
+				const expected = readSidebarLayoutV1Config(ctx);
+				return expected;
+			};
 			const detachGuide = () => { if (disposeGuide) { disposeGuide(); disposeGuide = null; } };
 			const attachGuide = () => { if (!disposeGuide && guideWanted()) { disposeGuide = installVsSarosHomeGuide(ctx, service, liveSidebar, guideWanted); } };
 			attachGuide();
