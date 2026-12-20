@@ -46,6 +46,7 @@ suite('安装前严格任务及 Host 检查', () => {
 		assert.doesNotThrow(() => assertIdleForUpdate({ live: 100, sessions: [] }));
 		assert.throws(() => assertIdleForUpdate(undefined), /tasks-unavailable/);
 		assert.throws(() => assertIdleForUpdate({ live: Number.NaN, sessions: [] }), /tasks-unavailable/);
+		assert.throws(() => assertIdleForUpdate(busy), /tasks-changed: 仍有 1 个任务正在运行/);
 		for (const activity of [undefined, busy]) {
 			const f = fixture({ getActivity: async () => activity });
 			await assert.rejects(prepareDshHostForUpdate(f.host, CancellationToken.None), /tasks-(unavailable|changed)/);

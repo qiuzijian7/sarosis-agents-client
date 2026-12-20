@@ -12,8 +12,9 @@ export function assertIdleForUpdate(activity: IHostActivity | undefined): void {
 		|| activity.sessions.some(session => typeof session?.sessionId !== 'string' || !Array.isArray(session.kinds) || session.kinds.some((kind: string) => typeof kind !== 'string'))) {
 		throw new Error(localize('updateTasksUnavailable', "tasks-unavailable: 无法确认运行任务状态，请稍后重试"));
 	}
-	if (blockingSessions(activity).length) {
-		throw new Error(localize('updateTasksChanged', "tasks-changed: 仍有任务正在运行，请等待任务完成后再安装更新"));
+	const blocking = blockingSessions(activity);
+	if (blocking.length) {
+		throw new Error(localize('updateTasksChanged', "tasks-changed: 仍有 {0} 个任务正在运行，请等待任务完成后再安装更新", blocking.length));
 	}
 }
 

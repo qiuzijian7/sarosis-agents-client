@@ -35,7 +35,7 @@ import { DshAuthWarmup, sameAuthConnection } from '../common/dshAuthWarmup.js';
 import { hostRestartingPageUrl, shouldReloadHostUnavailableView, unavailablePageUrl } from '../common/dshViewHostUnavailable.js';
 import { waitForViewSelector } from '../common/dshViewSelector.js';
 import { isUpdateStandbyAction } from '../common/dshUpdateStandby.js';
-import { IViewLoadRetryState, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
+import { IViewLoadRetryState, isConnChurnActive, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
 import { DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
 import { DSH_DESKTOP_UPDATE_IPC, IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../common/dshDesktopUpdate.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -463,9 +463,11 @@ interface IViewSlot {
 	 *
 	 * ⚠ 只记账，**不动** dsh 的重试策略（那是官方 `dsh-client-connection` 的退避行为，改它=改别人的策略 ✗）。
 	 */
-	 connChurn?: { count: number; firstAt: number; lastAt: number; lastRetry: number; timer?: ReturnType<typeof setTimeout> };
-	 /** 抖动小结只打一次（否则每 15 秒一轮的快照都会重复打同一句 ✗）。 */
-	 connChurnReported?: boolean;
+ connChurn?: { count: number; firstAt: number; lastAt: number; lastRetry: number; timer?: ReturnType<typeof setTimeout> };
+ /** 抖动小结只打一次（否则每 15 秒一轮的快照都会重复打同一句 ✗）。 */
+ connChurnReported?: boolean;
+ /** 抖动活跃期推迟强杀的提示只打一次（每 15 秒一轮的自证会重复进来 ✗）。 */
+ churnCrashDeferred?: boolean;
 	/** 计费样本已回放到本次页面加载（页面池是活推送、重载即清零 ✗ ⇒ 每次导航补一遍；did-navigate 复位 ✓）。 */
 	creditsReplayedAt?: number;
 	/** 连续判定"页面空白"的次数（满 `PAGE_BLANK_STRIKES` 才重载）。 */
@@ -2243,7 +2245,8 @@ export class DshViewHost extends Disposable {
 					slot.unresponsiveReloaded = true;
 					this._logService.warn(`[dshHarness] view ${slot.id} 页面连续 ${slot.unresponsiveCount} 次无响应 ⇒ 自动重载一次（渲染线程被阻塞）`);
 					this.reload(slot.id);
-				} else if (slot.unresponsiveCount >= 4 && !slot.unresponsiveCrashed) {
+				} else if (slot.unresponsiveCount >= 4 && !slot.unresponsiveCrashed
+					&& !isConnChurnActive(slot.connChurn, Date.now())) {
 					// ★ 第二级：普通 reload 对"同步阻塞"无效（实测：force-crash+reload 后仍 66s 无响应），
 					//   这时只能**换掉渲染进程**：forcefullyCrashRenderer 再重载（Electron 会起新进程）。
 					//   只做一次（`unresponsiveCrashed`），避免崩溃循环 ✗。
@@ -2254,6 +2257,14 @@ export class DshViewHost extends Disposable {
 						setTimeout(() => { if (this._views.get(slot.id) === slot) { this.reload(slot.id); } }, 1500);
 					} catch (e) {
 						this._logService.warn(`[dshHarness] view ${slot.id} 强杀渲染进程失败: ${String((e as Error)?.message ?? e)}`);
+					}
+				} else if (slot.unresponsiveCount >= 4 && !slot.unresponsiveCrashed && isConnChurnActive(slot.connChurn, Date.now())) {
+					// ★ 2026-12-20：抖动活跃期强杀渲染进程会 RST 掉 /api/remote.mux ⇒ Host 侧按设计
+					//   「撤销凭据先于清理 peer」⇒ 页面 cookie 立刻作废 ⇒ 新一轮 401 ⇒ 抖动更久。
+					//   让位给 console-message 里的换凭据重载；窗口过去后上面的强杀仍是兜底 ✓。
+					if (!slot.churnCrashDeferred) {
+						slot.churnCrashDeferred = true;
+						this._logService.warn(`[dshHarness] view ${slot.id} 连接抖动活跃 ⇒ 暂不强杀渲染进程（会打断 mux 长连接）；交给换凭据重载 ✓`);
 					}
 				}
 			}
@@ -2410,6 +2421,8 @@ export class DshViewHost extends Disposable {
 				c.lastRetry = Number(churn[1]) || c.lastRetry;
 				const secs = Math.round((now - c.firstAt) / 100) / 10;
 				this._logService.warn(`[dshHarness] view ${slot.id} 客户端连接抖动：第 ${c.count} 次重试（dsh 原报 retry #${c.lastRetry}），距首次已 ${secs}s —— 页面本身早已就绪，卡的是这条链路 ✓`);
+				// ★ 2026-12-20：只记账，不接管官方重试策略（退避与物理载体重建归 dsh-client-connection ✓）。
+				//   凭据若真被撤销，按官方方式重新打开带 token 的启动地址：既有 401 / 白屏链路负责。
 				// ★ 2026-10-15（判据修正）：第一版把"自证快照能刷新"当成链路稳定 ⇒ 实测在抖动未停时就
 				//   早报（+34.9s 报"已稳定 3 次/2.7s"，实际又抖到 +50s ✗）—— 快照走的是主进程→渲染
 				//   进程的 executeJavaScript，与页面↔Host 的客户端连接是**两条通道** ✗。
@@ -2419,6 +2432,7 @@ export class DshViewHost extends Disposable {
 				c.timer = setTimeout(() => {
 					// 视图没了/已报过就静默放弃（disposeView 也会 clearTimeout 兜底 ✓；unref ⇒ 不拖住进程 ✓）
 					if (this._views.get(slot.id) !== slot || slot.connChurnReported) { return; }
+					slot.churnCrashDeferred = false;
 					slot.connChurnReported = true;
 					const totalSecs = Math.round((c.lastAt - c.firstAt) / 100) / 10;
 					this._logService.info(`[dshHarness] view ${slot.id} 客户端连接已稳定：共抖动 ${c.count} 次 / 历时 ${totalSecs}s（末次抖动后静默 ${CONN_CHURN_QUIET_MS / 1000}s 判稳 ✓）—— 这段就是首启"卡了一段时间才出 session"的全部来源 ✓`);

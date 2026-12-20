@@ -215,7 +215,7 @@
 		//   同样是单向命令，结果仍由 `vssaros:dsh:upgrade` 推回来 ✓。
 		appUpdateCheck: () => invoke({ method: 'appUpdateCheck' }),
 		appUpdateSkip: (version: string) => invoke({ method: 'appUpdateSkip', version }),
-		appUpdateInstall: () => invoke({ method: 'appUpdateInstall' }),
+		appUpdateInstall: (options?: { stopActivity?: boolean }) => invoke({ method: 'appUpdateInstall', ...(options?.stopActivity === true ? { stopActivity: true } : {}) }),
 		// ★ 2026-11-05（桥 `25 → 26`）：右侧栏内嵌浏览器 —— 页面只交占位矩形 / http(s) URL / 动作，
 		//   浏览器本体（WebContentsView）由宿主持有并贴到矩形上，不读写页面内容。
 		rightbarBrowser: (action: string, options?: { rect?: { x: number; y: number; width: number; height: number }; url?: string }) =>

@@ -204,8 +204,8 @@ export interface IDshHarnessService {
 	checkAppUpdate(): Promise<void>;
 	/** 忽略某个版本（持久化到 APPLICATION storage）；手动检查可覆盖。 */
 	skipAppUpdate(version: string): Promise<void>;
-	/** 仅在 `downloaded` 阶段允许：释放 dsh Host 文件锁后退出安装。 */
-	installAppUpdate(): Promise<void>;
+	/** 仅在 `downloaded` 阶段允许：释放 dsh Host 文件锁后退出安装。`stopActivity` = 用户已确认中断运行中的会话。 */
+	installAppUpdate(stopActivity?: boolean): Promise<void>;
 	/**
 	 * 升级一件**商城资产**（技能 / MCP / 智能体 / 工作流 / 工作台；2026-10-23）。
 	 *
@@ -2273,9 +2273,10 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 		await this._channel.call<void>(DshHarnessChannelCommand.DesktopUpdateSkip, { version });
 	}
 
-	public async installAppUpdate(): Promise<void> {
+	public async installAppUpdate(stopActivity = false): Promise<void> {
 		// 卡片「重新启动并安装」的回退路径：明确授权重启，不与「更新」共用确认标志。
-		await this._channel.call<void>(DshHarnessChannelCommand.DesktopUpdateOpen, { restart: true });
+		// 「停止会话并安装」另带一次用户确认：由主进程先结束 Host（中断 job/turn），再自动继续。
+		await this._channel.call<void>(DshHarnessChannelCommand.DesktopUpdateOpen, { restart: true, ...(stopActivity ? { stopActivity: true } : {}) });
 	}
 
 	/** 算一份全量升级状态（不联网；`app` 用最近一次的结论）。 */

@@ -153,6 +153,18 @@ export class DshDesktopUpdateController extends Disposable {
 		}
 	}
 
+	/**
+	 * 「停止会话并安装」按钮的后续动作：用户已确认中断运行中的会话，
+	 * 按当前状态自动继续安装或重启，不再要求再点一次「重启生效」。
+	 */
+	async restartAfterStoppingSessions(): Promise<void> {
+		const state = this.updateService.state;
+		if (state.type !== StateType.Ready && state.type !== StateType.Downloaded) { return; }
+		await this.runConfirmedAction(() => state.type === StateType.Ready
+			? this.updateService.quitAndInstall()
+			: this.updateService.applyUpdate());
+	}
+
 	private async runConfirmedAction(action: () => Promise<void>): Promise<void> {
 		if (this.opening || this.advancing) { return; }
 		this.advancing = true;

@@ -127,6 +127,35 @@ suite('统一 Desktop 更新桥', () => {
 		} finally { controller.dispose(); emitter.dispose(); }
 	});
 
+	test('停止会话并安装：Ready 直接重启、Downloaded 继续安装，其它状态不动作', async () => {
+		const emitter = new Emitter<State>();
+		const calls: string[] = [];
+		const service = {
+			state: State.Ready(update, true, false) as State, onStateChange: emitter.event,
+			async checkForUpdates() { calls.push('check'); }, async downloadUpdate() { calls.push('download'); },
+			async applyUpdate() { calls.push('install'); }, async quitAndInstall() { calls.push('restart'); },
+		};
+		const controller = new DshDesktopUpdateController(service, () => { });
+		try {
+			for (const state of [State.Ready(update, true, false), State.Downloaded(update, true, false),
+				State.Idle(UpdateType.Setup), State.Restarting(update)]) {
+				service.state = state;
+				emitter.fire(state);
+				await controller.restartAfterStoppingSessions();
+			}
+			assert.deepStrictEqual(calls, ['restart', 'install']);
+		} finally { controller.dispose(); emitter.dispose(); }
+	});
+
+	test('停止会话标记只认显式 true，普通重启命令不接受额外字段', () => {
+		assert.deepStrictEqual(validatePageCommand({ method: 'appUpdateInstall' }), { method: 'appUpdateInstall' });
+		assert.deepStrictEqual(validatePageCommand({ method: 'appUpdateInstall', stopActivity: true }), { method: 'appUpdateInstall', stopActivity: true });
+		for (const stopActivity of [false, 'true', 1, null]) {
+			assert.strictEqual(validatePageCommand({ method: 'appUpdateInstall', stopActivity }), undefined);
+		}
+		assert.strictEqual(validatePageCommand({ method: 'appUpdateInstall', force: true }), undefined);
+	});
+
 	test('官方桥无参命令不能接受 URL、文件、窗口或 force', () => {
 		for (const method of ['desktopUpdateStatus', 'desktopUpdateOpen']) {
 			assert.deepStrictEqual(validatePageCommand({ method }), { method });
@@ -245,7 +274,12 @@ suite('统一 Desktop 更新桥', () => {
 		assert.ok(openAt > 0 && checkAt > openAt, '页面桥必须区分「更新」动作和「重试」');
 		assert.match(channel.slice(openAt, checkAt), /case 'desktopUpdateOpen':[^\n]*checkForUpdates\(\)/, '旧入口只检查或重现状态');
 		assert.match(channel.slice(openAt, checkAt), /case 'upgradeApp':[^\n]*confirmUpdate\(\)/, '「更新」只推进下载或安装');
-		assert.match(channel.slice(openAt, checkAt), /case 'appUpdateInstall':[^\n]*restartUpdate\(\)/, '只有明确重启入口可重启');
+		const installBlock = channel.slice(channel.indexOf("case 'appUpdateInstall':", openAt), checkAt);
+		assert.match(installBlock, /stopActivity === true/, '停止会话必须是页面桥带上的显式确认 ✗');
+		assert.match(installBlock, /await this\._stopSessionsForAppUpdate\(\)/, '确认后必须先停掉运行中的会话 ✗');
+		assert.match(installBlock, /restartAfterStoppingSessions\(\)/, '确认后必须自动继续安装/重启 ✗');
+		assert.match(installBlock, /else \{\s*await this\._desktopUpdates\.restartUpdate\(\);/, '普通入口仍只做明确重启 ✗');
+		assert.match(channel, /private async _stopSessionsForAppUpdate\(\)[\s\S]{0,400}await this\._supervisor\.releaseHost\(\);/, '停止会话必须复用释放 Host 的既有通道 ✗');
 		assert.match(channel.slice(checkAt, checkAt + 500), /retry\(\)/, '「重试」必须走重试动作 ✗');
 		const controller = readFileSync('src/vs/sessions/contrib/dshHarness/electron-main/dshDesktopUpdateController.ts', 'utf8');
 		const code = controller.replace(/\/\*[\s\S]*?\*\//g, '').split(/\r?\n/).filter(line => !/^\s*\/\//.test(line)).join('\n');

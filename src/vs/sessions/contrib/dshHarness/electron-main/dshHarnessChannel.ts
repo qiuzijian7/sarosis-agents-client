@@ -123,7 +123,7 @@ export interface IDshHarnessChannelOptions {
 	 * 由 `app.ts` 注入原生更新控制器；反馈统一走 dsh 通知卡片，不弹 messagebox。
 	 */
 	readonly checkForUpdates?: () => Promise<void>;
-	readonly desktopUpdates?: Pick<DshDesktopUpdateController, 'snapshot' | 'onDidChange' | 'checkForUpdates' | 'confirmUpdate' | 'restartUpdate' | 'retry' | 'skip'>;
+	readonly desktopUpdates?: Pick<DshDesktopUpdateController, 'snapshot' | 'onDidChange' | 'checkForUpdates' | 'confirmUpdate' | 'restartUpdate' | 'restartAfterStoppingSessions' | 'retry' | 'skip'>;
 	/** Native update service feed; preserves the installed user/system/archive target. */
 	readonly getAppUpdateFeedUrl?: () => string | undefined;
 	/**
@@ -504,7 +504,14 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				switch (command.method) {
 					case 'desktopUpdateOpen': await this._desktopUpdates.checkForUpdates(); break;
 					case 'upgradeApp': await this._desktopUpdates.confirmUpdate(); break;
-					case 'appUpdateInstall': await this._desktopUpdates.restartUpdate(); break;
+					case 'appUpdateInstall':
+						if (command.stopActivity === true) {
+							await this._stopSessionsForAppUpdate();
+							await this._desktopUpdates.restartAfterStoppingSessions();
+						} else {
+							await this._desktopUpdates.restartUpdate();
+						}
+						break;
 				}
 				return { handled: true };
 			}
@@ -622,6 +629,16 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		));
 		// 抢先启动：与窗口/工作台启动并行（渲染进程那份预热抢不过"聊天框随布局挂载即启动"）。
 		void this._eagerPrewarm();
+	}
+
+	/**
+	 * 「停止会话并安装」：按钮本身就是用户对中断运行中会话的明确确认。
+	 * 结束 Host 会中断其内存中的 job / turn（会话内容已落盘，重启后恢复），
+	 * 随后的安装前钩子看到没有 Host 便放行，安装/重启不再需要二次点击。
+	 */
+	private async _stopSessionsForAppUpdate(): Promise<void> {
+		this._logService.info('[dshHarness] app update: stopping running sessions before install');
+		await this._supervisor.releaseHost();
 	}
 
 	private _prepareForAppUpdate(token: CancellationToken): Promise<void> {
@@ -1646,7 +1663,12 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			case DshHarnessChannelCommand.DesktopUpdateOpen:
 				// The renderer fallback carries restart intent separately from opening or advancing an update.
 				if (arg?.restart === true) {
-					await this._desktopUpdates?.restartUpdate();
+					if (arg?.stopActivity === true) {
+						await this._stopSessionsForAppUpdate();
+						await this._desktopUpdates?.restartAfterStoppingSessions();
+					} else {
+						await this._desktopUpdates?.restartUpdate();
+					}
 				} else if (arg?.confirm === true) {
 					await this._desktopUpdates?.confirmUpdate();
 				} else {

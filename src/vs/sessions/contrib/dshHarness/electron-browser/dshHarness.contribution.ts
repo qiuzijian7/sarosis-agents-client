@@ -1705,7 +1705,7 @@ class DshPageCommandContribution extends Disposable implements IWorkbenchContrib
 				await this._dsh.skipAppUpdate(command.version);
 				return;
 			case 'appUpdateInstall':
-				await this._dsh.installAppUpdate();
+				await this._dsh.installAppUpdate(command.stopActivity === true);
 				return;
 			case 'openMediaGallery':
 				// 媒体库（`agentStudio.openMediaGallery`，2026-10-19；触发点 = dsh 媒体库页

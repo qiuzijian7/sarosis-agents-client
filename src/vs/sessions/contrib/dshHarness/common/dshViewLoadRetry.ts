@@ -97,6 +97,23 @@ export function withAuthRetry(state: IViewLoadRetryState): IViewLoadRetryState {
 	return { ...state, retriedAuth: true };
 }
 
+/**
+ * 连接抖动活跃窗口（2026-12-20 与官方契约对齐）。
+ *
+ * 官方 `dsh-client-connection` 自己管退避与载体重建（每次 retry 前 `onReconnectRequested` ⇒
+ * `dsh-api-gateway` 的 `streams.reconnect()`），宿主不得另造恢复判据；而
+ * `dsh-host-authentication-token` 规定 mux Socket（`/api/remote.mux`）关闭即**同步撤销凭据**，
+ * 所以宿主唯一该做的是别主动关掉这条 socket：抖动活跃期不走「强杀渲染进程」的第二级自愈。
+ * 凭据真失效时按官方方式重新打开带 token 的启动地址（401 重试 / 白屏重载 / 根路径续期链路）。
+ */
+/** 末次抖动后多久内算「抖动活跃」（官方最大退避间隔 ≈9.6s，留几轮余量）。 */
+export const CONN_CHURN_ACTIVE_MS = 60_000;
+
+/** 抖动是否仍在活跃窗口内（供「页面无响应」自愈判断要不要让位）。 */
+export function isConnChurnActive(churn: { readonly lastAt: number } | undefined, now: number): boolean {
+	return !!churn && now - churn.lastAt >= 0 && now - churn.lastAt < CONN_CHURN_ACTIVE_MS;
+}
+
 export interface ILoadRetryPlanOptions {
 	/** 重试上限（默认 {@link VIEW_LOAD_MAX_RETRIES}）；测试可调小。 */
 	readonly maxRetries?: number;

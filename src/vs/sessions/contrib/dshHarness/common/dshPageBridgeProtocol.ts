@@ -1125,8 +1125,12 @@ export type DshPageCommand =
 	| { readonly method: 'desktopUpdateOpen' }
 	/** 忽略某个版本（宿主持久化）；`version` 只放版本号形状，由宿主核对是不是真有这一版。 */
 	| { readonly method: 'appUpdateSkip'; readonly version: string }
-	/** 「重新启动并安装」：宿主先释放 dsh Host 文件锁，再 `quitAndInstall()`。 */
-	| { readonly method: 'appUpdateInstall' }
+	/**
+	 * 「重新启动并安装」：宿主先释放 dsh Host 文件锁，再 `quitAndInstall()`。
+	 * ⚠ `stopActivity` 只能由「停止会话并安装」按钮给出：它就是用户对「中断运行中的会话」的确认，
+	 *   宿主据此先结束 Host 再自动继续安装/重启；普通入口永远不带这个字段。
+	 */
+	| { readonly method: 'appUpdateInstall'; readonly stopActivity?: true }
 	/**
 	 * 升级一件**商城资产**（技能 / MCP / 智能体 / 工作流 / 工作台；2026-10-23 用户要求"增加五类的升级检查"）。
 	 *
@@ -1655,7 +1659,9 @@ export function validatePageCommand(raw: unknown): DshPageCommand | undefined {
 		case 'appUpdateCheck':
 			return { method: 'appUpdateCheck' };
 		case 'appUpdateInstall':
-			return { method: 'appUpdateInstall' };
+			if ('stopActivity' in r && r.stopActivity !== true) { return undefined; }
+			if (Object.keys(r).some(key => key !== 'method' && key !== 'stopActivity')) { return undefined; }
+			return r.stopActivity === true ? { method: 'appUpdateInstall', stopActivity: true } : { method: 'appUpdateInstall' };
 		case 'appUpdateSkip': {
 			if (typeof r.version !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(r.version)) {
 				return undefined;

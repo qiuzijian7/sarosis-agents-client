@@ -342,6 +342,8 @@ window.__ModuleLoader__.load({
 				return;
 			}
 			const centered = detailOpen && !isWorking(s);
+			/** 更新前闸门发现 job / turn 仍在跑 ⇒ 给出「停止会话并安装」这条已确认的中断路径。 */
+			const tasksChanged = s.phase === "error" && /tasks-changed/.test(s.message || "");
 			host.style.display = "block";
 			host.style.left = centered ? "50%" : "auto";
 			host.style.top = centered ? "50%" : "auto";
@@ -379,8 +381,14 @@ window.__ModuleLoader__.load({
 			body.appendChild(title);
 			const desc = document.createElement("p");
 			desc.className = "au-desc";
-			desc.textContent = s.phase === "error" && s.message ? s.message : h.desc;
+			desc.textContent = s.phase === "error" && s.message ? s.message.replace(/^tasks-changed:\s*/, "") : h.desc;
 			body.appendChild(desc);
+			if (tasksChanged) {
+				const hint = document.createElement("p");
+				hint.className = "au-desc";
+				hint.textContent = "「停止会话并安装」会中断当前运行中的会话，然后自动完成安装并重启。";
+				body.appendChild(hint);
+			}
 			if (actionError) {
 				const error = document.createElement("p");
 				error.className = "au-desc";
@@ -455,7 +463,17 @@ window.__ModuleLoader__.load({
 					call(() => requestUpdate("appUpdateInstall", s.restartReady === undefined)).finally(() => { installing = false; render(); });
 				}, installing));
 			} else if (centered && ["up-to-date", "error", "unsupported"].indexOf(s.phase) >= 0) {
-				if (s.phase === "error") {
+				if (tasksChanged) {
+					actions.appendChild(button(installing ? "正在停止会话…" : "停止会话并安装", "au-btn au-btn-primary confirm", () => {
+						if (installing) { return; }
+						installing = true;
+						call(() => {
+							const api = bridge();
+							if (typeof api?.appUpdateInstall === "function") { return api.appUpdateInstall({ stopActivity: true }); }
+							throw new Error("更新服务不可用，请退出应用后重新打开。");
+						}).finally(() => { installing = false; render(); });
+					}, installing));
+				} else if (s.phase === "error") {
 					actions.appendChild(button("重试", "au-btn au-btn-primary confirm", () => {
 						call(() => requestUpdate("appUpdateCheck"));
 					}));

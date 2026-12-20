@@ -1,3 +1,4 @@
+// CHUNK_BUILD_STAMP 2026-12-20: 更新失败（tasks-changed）给出「停止会话并安装」按钮，用户确认后自动中断会话、安装并重启（client.appUpdate.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-19: 目录策略只放行已验证且显式贡献的内置工作台卡；普通注册与内部入口保持隐藏。
 // CHUNK_BUILD_STAMP 2026-12-17: 目录默认入口过滤（client.teamHeader.js / client.teamNative.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-11: 品牌 chunk 提到 ALWAYS_CHUNKS 无条件装载，无桥的远程 web 也换 VsSaros logo/title（client.brand.js）；入口 rev 随改动刷新。

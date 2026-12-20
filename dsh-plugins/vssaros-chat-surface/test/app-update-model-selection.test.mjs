@@ -220,6 +220,30 @@ test('new snapshots send explicit intents: downloaded only continues installatio
 	f.dom.window.close();
 });
 
+test('tasks-changed failure explains the interruption and offers one-click stop + install + restart', async () => {
+	const f = fixture();
+	const calls = [];
+	f.window.vssarosDsh.appUpdateInstall = options => { calls.push(options); return Promise.resolve(); };
+	const card = mountCard(f);
+	card.push({ phase: 'error', manual: true, presentationId: 3, restartReady: false,
+		error: 'tasks-changed: 仍有 1 个任务正在运行，请等待任务完成后再安装更新' });
+	assert.match(card.shadow.textContent, /仍有 1 个任务正在运行/);
+	assert.doesNotMatch(card.shadow.textContent, /^tasks-changed:/);
+	assert.match(card.shadow.textContent, /会中断当前运行中的会话，然后自动完成安装并重启/);
+	assert.equal(card.button('重试'), undefined, '任务还在跑时重试必然再失败，不该给这个按钮');
+	const stop = card.button('停止会话并安装');
+	assert.ok(stop);
+	stop.click();
+	stop.click();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(calls, [{ stopActivity: true }]);
+	card.push({ phase: 'error', manual: true, presentationId: 4, restartReady: false, error: 'check-network: 网络不可达' });
+	assert.ok(card.button('重试'));
+	assert.equal(card.button('停止会话并安装'), undefined);
+	assert.doesNotMatch(card.shadow.textContent, /会中断当前运行中的会话/);
+	f.dom.window.close();
+});
+
 test('a malformed readiness flag does not advertise a restart', () => {
 	const f = fixture();
 	const card = mountCard(f);

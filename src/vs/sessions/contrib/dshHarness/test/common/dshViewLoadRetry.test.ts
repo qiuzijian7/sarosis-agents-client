@@ -21,7 +21,7 @@
 import assert from 'assert';
 import { existsSync, readFileSync } from 'fs';
 import { join } from '../../../../../base/common/path.js';
-import { newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../../common/dshViewLoadRetry.js';
+import { CONN_CHURN_ACTIVE_MS, isConnChurnActive, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../../common/dshViewLoadRetry.js';
 
 suite('dshHarness / view load retry（有界重试）', () => {
 
@@ -327,4 +327,78 @@ suite('dshHarness / view load retry（有界重试）', () => {
 				'hero 壳标记必须独立可判（与 contextChip 同值就说明它没读自己的标记 ⇒ 假守卫 ✗）');
 		});
 	});
+});
+
+/**
+ * 「连接抖动按官方契约处理」的守卫（2026-12-20 与官方 dsh 处理对齐）。
+ *
+ * 官方契约（安装版 runtime 0.3.0-rc.1）：
+ *   · 重试策略归 `dsh-client-connection`：指数退避 + `generationReadyTimeoutMs=15s`，
+ *     每次逻辑重试前 `onReconnectRequested` ⇒ `dsh-api-gateway` 的 `streams.reconnect()` 重建物理载体；
+ *   · `ConnectionIndicator` 的按钮 = 用户手动 `connection.reconnect()`；
+ *   · 凭据失效由「重新打开带 token 的启动地址」解决（根路径交换续期登录 / `/connect` 签 API 凭据）；
+ *   · `dsh-host-authentication-token`：mux Socket（`/api/remote.mux`）关闭即同步撤销凭据 ⇒ 宿主唯一该做的是
+ *     别主动关掉这条 socket，而不是另造一套宿主侧重试/重载判据。
+ *
+ * 真机（~/.vssaros/logs/20261220T091939/main.log）：09:25:30 retry #1 → 09:26:20
+ * `[connection] connection generation was not ready within 15000ms; cancelling generation`
+ * → 09:34:50 第 8 次抖动、跨度 560.5s；同期反复 reload / 强杀渲染进程导致 `read ECONNRESET`。
+ *
+ * 运行：node src/vs/sessions/contrib/dshHarness/test/common/run-all-common-tests.mjs dshViewLoadRetry
+ */
+
+/** 去注释（防「注释里写了就算」造成假绿，同 dshMuxReady 守卫的口径）。 */
+function stripComments(s: string): string {
+	return s.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+}
+
+suite('dshHarness / 连接抖动：官方契约对齐', () => {
+	const REL = 'src/vs/sessions/contrib/dshHarness/electron-main/dshViewHost.ts';
+	const source = stripComments(readFileSync(join(process.env.DSH_TEST_REPO_ROOT ?? process.cwd(), REL), 'utf8'));
+	const pageSource = readFileSync(join(process.env.DSH_TEST_REPO_ROOT ?? process.cwd(), 'dsh-plugins/vssaros-chat-surface/lib/client.js'), 'utf8');
+
+	test('① 活跃窗口判据：官方退避阶梯内算活跃，过期即放行强杀兜底', () => {
+		// 官方最大退避间隔 ≈9.6s；60s 覆盖几轮重试，又不至于永久吃掉第二级自愈
+		assert.ok(CONN_CHURN_ACTIVE_MS > 10_000 && CONN_CHURN_ACTIVE_MS < 180_000);
+		assert.strictEqual(isConnChurnActive({ lastAt: 1_000 }, 1_000 + CONN_CHURN_ACTIVE_MS - 1), true);
+		assert.strictEqual(isConnChurnActive({ lastAt: 1_000 }, 1_000 + CONN_CHURN_ACTIVE_MS), false);
+		assert.strictEqual(isConnChurnActive(undefined, 1_000), false);
+		assert.strictEqual(isConnChurnActive({ lastAt: 5_000 }, 1_000), false);
+	});
+
+	test('② 接线：churn 分支只记账，宿主不得接管官方重试策略', () => {
+		const at = source.indexOf('const churn = /');
+		assert.ok(at > 0, '找不到 console-message 里的连接抖动识别 ✗');
+		const block = source.slice(at, source.indexOf('const isError = ', at));
+		assert.match(block, /客户端连接抖动：第/, '抖动仍要记一行账（否则排查时只能从间接证据反推 ✗）');
+		assert.match(block, /CONN_CHURN_QUIET_MS/, '静默判稳窗口仍要保留（纯观测，不影响官方退避）');
+		assert.doesNotMatch(block, /decideConnChurnRecovery|withAuthRetry|this\._load\(|recoveries|lastRecoveryAt|recoveryStopped/,
+			'宿主侧不许自造恢复判据/换票重载：官方 `dsh-client-connection` 自己管退避与载体重建，'
+			+ '官方对凭据失效的答案是重新打开启动地址（已有 401/白屏链路）✗');
+	});
+
+	test('③ 接线：凭据失效走官方既有链路（启动地址重试 / 白屏换票重载 / 官方立即重连 / 根路径续期）', () => {
+		// ① 官方：did-navigate 401 ⇒ `_retryLoad` 的 planLoadRetry(useAuthUrl) ⇒ 带 token 的启动地址重试
+		assert.match(source, /useAuthUrl/, '401 重试链必须能切到带 token 的 authUrl（官方换票方式）✗');
+		// ② 官方：白屏看门狗 ⇒ withAuthRetry + _load（重新打开启动地址）
+		assert.match(source, /withAuthRetry\(slot\.retry\);[\s\S]{0,200}void this\._load\(slot\)/,
+			'白屏/认证失败重载必须复用带 token 的启动地址 ✗');
+		// ③ 官方：页面侧 `connection.reconnect()` 跳过剩余退避；宿主只派 DOM 事件
+		assert.match(source, /vssaros-dsh-mux-ready/, '宿主必须保留 mux-ready 事件（页面侧调官方 connection.reconnect()）✗');
+		assert.match(pageSource, /conn\.reconnect\(\)/, '页面侧必须调官方 connection.reconnect()（宿主不代跑重试）✗');
+		// ④ 官方：根路径 token 交换给已有登录续期（cookieMaxAgeDays=30）
+		assert.match(source, /AUTH_REFRESH_INTERVAL_MS/, '根路径启动地址续期必须保留 ✗');
+	});
+
+	test('④ 接线：抖动活跃期不得强杀渲染进程（RST mux ⇒ Host 撤销凭据 ⇒ 新一轮 401）', () => {
+		const at = source.indexOf('unresponsiveCount >= 4');
+		assert.ok(at > 0, '找不到第二级自愈（强杀渲染进程）分支 ✗');
+		const block = source.slice(at, at + 700);
+		// ⚠ 锚到**条件行**本身：后面的「推迟强杀」分支里也有 isConnChurnActive，
+		//   只在大窗口里 match 会在强杀条件被删掉时假绿（守卫反向突变实测踩过 ✗）。
+		const condition = source.slice(at, source.indexOf('{', at));
+		assert.match(condition, /!isConnChurnActive\(slot\.connChurn/, '强杀条件必须判「连接抖动是否活跃」（不判就会把 /api/remote.mux 打断 ✗）');
+		assert.match(block, /forcefullyCrashRenderer\(\)/, '抖动窗口过去后仍要保留强杀兜底（不能整条删掉 ✗）');
+	});
+
 });
