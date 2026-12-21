@@ -492,12 +492,17 @@ test('product apply authenticates archive settings, enforces CAS, and publishes 
 		const readyBy = Date.now() + 2_000;
 		let initial = await request('GET');
 		while (Date.now() < readyBy) {
-			if (initial.status === 200 && initial.body?.settings?.enabled === true) { break; }
+			if (initial.status === 200) { break; }
 			await delay(10);
 			initial = await request('GET');
 		}
 		assert.equal(initial.status, 200, JSON.stringify(initial));
-		assert.equal(initial.body.settings.enabled, true, 'default provisioning must enable the dedicated category');
+		// ★ 默认关闭：宿主不再自动建专用分类/启用，用户必须显式开启。
+		assert.equal(initial.body.settings.enabled, false, 'session archive must stay disabled until the user enables it');
+		assert.deepEqual(initial.body.settings, { enabled: false, vaultId: null, category: null, revision: 0, changedAt: 0 });
+		const enabled = await request('POST', { body: { enabled: true, vaultId, category, expectedRevision: 0 }, headers: { 'content-type': 'application/json' } });
+		assert.equal(enabled.status, 200, JSON.stringify(enabled));
+		initial = await request('GET');
 		assert.equal(initial.responseHeaders['cache-control'], 'no-store');
 		assert.deepEqual(initial.body, {
 			ok: true,

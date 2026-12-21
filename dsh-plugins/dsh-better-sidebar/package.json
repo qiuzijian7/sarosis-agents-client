@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-sidebar",
-  "version": "0.32.8",
+  "version": "0.32.9",
   "description": "Better Sidebar for DSH — file tree, editor, changes, tasks and side chat in one column, separate for every conversation. Configure it in Settings → Side card (bottom-left). Also exposes a service other plugins use to register sidebar tabs and file viewers.",
   "type": "module",
   "repository": {
@@ -11,6 +11,9 @@
     "access": "public"
   },
   "main": "lib/index.js",
+  "scripts": {
+    "bundle:client": "tsdown --config tsdown.config.ts"
+  },
   "types": "lib/types/index.d.ts",
   "exports": {
     ".": {
@@ -137,6 +140,11 @@
     "rxjs": "^7.8.2",
     "ws": "^8.18.0",
     "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "lightningcss": "1.33.0",
+    "tsdown": "0.22.14",
+    "unrun": "0.2.39"
   },
   "icon": "./icon.svg"
 }

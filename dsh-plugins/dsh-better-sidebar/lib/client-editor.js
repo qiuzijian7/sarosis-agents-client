@@ -22803,16 +22803,22 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		pluginTurnOutlineDesc: "Fold the session into user turns (input + tool steps + output) and click any step to jump back to its exact spot in the conversation — no LLM calls, read-only",
 		pluginDshMemoryDeltaName: "dsh-memory-delta Memory"
 	};
+	const LOCALE_BRIDGE_GLOBAL = "__dshSidebarLocaleBridge__";
+	function bridge() {
+		const g = globalThis;
+		return g[LOCALE_BRIDGE_GLOBAL] ??= {};
+	}
 	/**
 	* The active locale id ('zh' | 'en'): the DSH locale service's snapshot when
 	* attached, else the browser language.
 	*/
 	function activeLocale() {
-		return (typeof navigator !== "undefined" ? navigator.language : "") ?? "en";
+		return bridge().localeService?.getSnapshot().active ?? (typeof navigator !== "undefined" ? navigator.language : "") ?? "en";
 	}
 	/** Translate a copy key; `{name}` placeholders interpolate from `params`. */
 	function t(key, params) {
-		let text = void 0;
+		const dshActive = bridge().localeService?.getSnapshot().active ?? "";
+		let text = bridge().betterLocaleStore?.getOverride(dshActive, "betterSidebar", key);
 		if (text === void 0) text = (activeLocale().toLowerCase().startsWith("zh") ? zh : en)[key];
 		if (text === void 0) text = key;
 		if (params !== void 0) for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value));
@@ -22828,7 +22834,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	* as an effect dependency to know when to re-resolve it.
 	*/
 	function localeSignature() {
-		return `:`;
+		const dshActive = bridge().localeService?.getSnapshot().active ?? "";
+		const store = bridge().betterLocaleStore;
+		return `${dshActive}:${store?.isOverrideActive(dshActive) === true ? store.active ?? "" : ""}`;
 	}
 	/** Format an ISO 8601 author date relative to now (刚刚 / N 分钟前 / N 小时前 / 昨天 / date). */
 	function relativeTime(iso) {
@@ -23268,8 +23276,8 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			dirHasChanges
 		};
 	}
-	// \0dsh-css:C:\Users\QIUZIJ~1\AppData\Local\Temp\folio-sidebar-build\src\client\sidebar.module.css.mjs
-	const css$2 = "[data-dsh-panel-host]{z-index:25;pointer-events:none;height:100dvh;position:fixed;inset:0;overflow:clip}html[data-platform] body>[data-dsh-better-sidebar],[data-dsh-panel-host]{-webkit-app-region:initial!important}[data-dsh-panel-host]>*{-webkit-app-region:no-drag}[data-dockkit-float-resize]{z-index:2}[data-dsh-panel-host][data-dsh-panel-host-degraded]{position:absolute;top:0;left:0}._3LeAVa_dockFallback{z-index:40;align-items:center;gap:2px;display:inline-flex;position:fixed}._3LeAVa_toggleButton{width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out), color var(--ds-transition-duration-slow) var(--ds-ease-in-out);background:0 0;border:none;border-radius:50%;justify-content:center;align-items:center;display:flex}._3LeAVa_toggleButton:hover:not(:disabled):not([aria-disabled=true]){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_toggleButton:disabled,._3LeAVa_toggleButton[aria-disabled=true]{opacity:.4;cursor:default}._3LeAVa_panelBody{flex:1;min-width:0;min-height:0;display:flex}._3LeAVa_bottomPanel{z-index:40;background:var(--dsw-alias-bg-layer-1);border-top:1px solid var(--dsw-alias-border-l2);pointer-events:auto;padding-bottom:env(safe-area-inset-bottom);transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out), height var(--ds-transition-duration-slow) var(--ds-ease-in-out);flex-direction:column;display:flex;position:absolute;bottom:0}._3LeAVa_bottomPanelHidden{pointer-events:none;visibility:hidden;transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out), height var(--ds-transition-duration-slow) var(--ds-ease-in-out), visibility 0s linear var(--ds-transition-duration-slow);transform:translateY(102%)}._3LeAVa_bottomPanel[data-dragging]{transition:none}._3LeAVa_bottomPanel{contain:layout style}body[data-dsh-sidebar-dragging] ._3LeAVa_panel,body[data-dsh-sidebar-dragging] ._3LeAVa_bottomPanel{will-change:transform}._3LeAVa_bottomResize{cursor:row-resize;z-index:2;touch-action:none;height:8px;position:absolute;top:-4px;left:0;right:0}._3LeAVa_bottomResizeActive{background:var(--dsw-alias-interactive-bg-hover-accent)}._3LeAVa_bottomClose{z-index:4;width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:50%;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex;position:absolute;top:3px;right:6px}._3LeAVa_bottomClose:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_bottomPanel ._3LeAVa_tabBar{padding-right:40px}._3LeAVa_toggleButton,._3LeAVa_tabBar{-webkit-app-region:no-drag}._3LeAVa_iconButton{width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:50%;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}._3LeAVa_iconButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_iconButton:disabled{opacity:.4;cursor:default}._3LeAVa_workbench,._3LeAVa_split{flex:1;min-width:0;min-height:0;display:flex}._3LeAVa_splitRow{flex-direction:row}._3LeAVa_splitCol{flex-direction:column}._3LeAVa_splitChild{display:flex;position:relative;overflow:hidden}._3LeAVa_divider{z-index:3;touch-action:none;flex:none;position:relative}._3LeAVa_dividerRow:after,._3LeAVa_dividerCol:after{content:\"\";background:var(--dsw-alias-border-l2);transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out);position:absolute}._3LeAVa_dividerRow{cursor:col-resize;width:7px;margin:0 -2px}._3LeAVa_dividerRow:after{width:1px;top:0;bottom:0;left:50%;transform:translate(-50%)}._3LeAVa_dividerCol{cursor:row-resize;height:7px;margin:-2px 0}._3LeAVa_dividerCol:after{height:1px;top:50%;left:0;right:0;transform:translateY(-50%)}._3LeAVa_divider:hover:after,._3LeAVa_dividerActive:after{background:var(--dsw-alias-interactive-bg-hover-accent)}._3LeAVa_pane{background:var(--dsw-alias-bg-base);flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;position:relative}._3LeAVa_paneDrop{outline:1px solid var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}._3LeAVa_dropOverlay{z-index:6;pointer-events:none;background:var(--dsw-alias-interactive-bg-hover-accent);opacity:.5;position:absolute}._3LeAVa_dropLeft{width:25%;top:0;bottom:0;left:0}._3LeAVa_dropRight{width:25%;top:0;bottom:0;right:0}._3LeAVa_dropUp{height:25%;top:0;left:0;right:0}._3LeAVa_dropDown{height:25%;bottom:0;left:0;right:0}._3LeAVa_dropCenter{outline:2px dashed var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-2px;background:0 0;inset:25%}._3LeAVa_paneContent{flex-direction:column;flex:1;min-height:0;display:flex;overflow:hidden}._3LeAVa_chipIcon{flex:none;align-items:center;margin-right:6px;display:inline-flex}._3LeAVa_chipUnread{background:var(--dsw-alias-state-error-primary);vertical-align:middle;border-radius:50%;width:6px;height:6px;margin-left:6px;display:inline-block}._3LeAVa_tabUnreadDot{background:var(--dsw-alias-state-error-primary);border-radius:50%;flex:none;width:7px;height:7px}._3LeAVa_paneTab{flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_paneTabHidden{display:none}._3LeAVa_paneEmptyCards{flex:1;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));align-content:start;gap:12px;min-height:0;padding:12px;display:grid;overflow:hidden}._3LeAVa_paneCard{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-1);min-width:0;min-height:56px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-strong-14);cursor:pointer;text-align:left;border-radius:24px;flex-direction:row;justify-content:flex-start;align-items:center;gap:14px;padding:14px 20px;display:flex}._3LeAVa_paneCard>svg{color:var(--dsw-alias-label-secondary);flex:none}._3LeAVa_paneCard:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l4)}._3LeAVa_paneCard:disabled{opacity:.45;cursor:default}._3LeAVa_tabBar{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);flex:none;align-items:stretch;height:34px;display:flex}._3LeAVa_tabBarDrop{outline:1px dashed var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}._3LeAVa_tabList{scrollbar-width:none;flex:1;min-width:0;display:flex;overflow-x:auto}._3LeAVa_tabList::-webkit-scrollbar{display:none}._3LeAVa_tab{min-width:64px;max-width:160px;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary);border-right:1px solid var(--dsw-alias-border-l1);cursor:pointer;user-select:none;background:0 0;flex:none;align-items:center;gap:4px;padding:0 4px 0 10px;display:flex}._3LeAVa_tab:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_tabActive{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-active)}._3LeAVa_tabTitle{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;overflow:hidden}._3LeAVa_tabBadge{min-width:16px;height:15px;font:var(--dsw-font-xxxs-strong-11);background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary);border-radius:8px;flex:none;justify-content:center;align-items:center;padding:0 4px;display:inline-flex}._3LeAVa_tabClose{width:18px;height:18px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}._3LeAVa_tabClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_tabBarPlus{background:var(--dsw-alias-bg-layer-1);width:22px;height:22px;color:var(--dsw-alias-label-tertiary);cursor:pointer;border:none;border-radius:5px;flex:none;justify-content:center;align-self:center;align-items:center;margin:0 6px;padding:0;display:inline-flex;position:sticky;right:0}._3LeAVa_tabBarPlus:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_tabBarRightActions{flex:0 auto;justify-content:flex-end;align-items:center;gap:2px;min-width:0;padding-right:4px;display:flex;overflow:hidden}._3LeAVa_explorer{flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_explorerHeader{flex:none;justify-content:space-between;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;display:flex}._3LeAVa_explorerRoot{font:var(--dsw-font-s-14);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}._3LeAVa_explorerBody{flex:1;min-height:0;padding:4px 8px 8px;overflow:hidden auto}._3LeAVa_explorerRow{box-sizing:border-box;width:100%;max-width:100%;height:28px;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;white-space:nowrap;animation:_3LeAVa_dsh-row-in .15s var(--ds-ease-in-out);background:0 0;border:none;border-radius:4px;align-items:center;gap:6px;padding:0 8px;display:flex;position:relative}._3LeAVa_explorerRow:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_explorerRowSelected{background:var(--dsw-alias-interactive-bg-active)}._3LeAVa_explorerRowSelected:before{content:\"\";background:var(--dsw-alias-state-business-primary);border-radius:1px;width:2px;position:absolute;top:4px;bottom:4px;left:0}._3LeAVa_explorerGitName[data-git-tone=modified]{color:var(--dsw-alias-state-warn-primary)}._3LeAVa_explorerGitName[data-git-tone=added],._3LeAVa_explorerGitName[data-git-tone=untracked]{color:var(--dsw-alias-state-success-primary)}._3LeAVa_explorerGitName[data-git-tone=deleted]{color:var(--dsw-alias-state-error-primary)}._3LeAVa_explorerGitName[data-git-tone=renamed]{color:var(--dsw-alias-state-business-primary)}._3LeAVa_explorerGitName[data-git-tone=copied]{color:var(--dsw-alias-state-success-primary)}._3LeAVa_explorerGitName[data-git-tone=conflict]{color:var(--dsw-alias-state-error-primary)}._3LeAVa_explorerDirChanged{color:var(--dsw-alias-state-business-primary)}._3LeAVa_explorerRowRevealed{background:var(--dsw-alias-state-business-tertiary)}._3LeAVa_explorerRowRevealed+._3LeAVa_explorerRowRevealed{border-top-left-radius:0;border-top-right-radius:0}._3LeAVa_explorerRowRevealed:has(+._3LeAVa_explorerRowRevealed){border-bottom-right-radius:0;border-bottom-left-radius:0}._3LeAVa_explorerDir{font:var(--dsw-font-xxs-strong-12)}._3LeAVa_explorerHidden{opacity:.45}._3LeAVa_explorerSymlink{color:var(--dsw-alias-label-tertiary);flex:none}._3LeAVa_explorerBroken ._3LeAVa_explorerName{color:var(--dsw-alias-state-error-primary)}._3LeAVa_explorerName{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}._3LeAVa_explorerRenaming{cursor:text}._3LeAVa_explorerRenameInput{box-sizing:border-box;border:1px solid var(--dsw-alias-state-business-primary);background:var(--dsw-alias-bg-layer-1);min-width:0;height:22px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:3px;flex:auto;padding:0 6px}._3LeAVa_explorerRenameInput:focus{border-color:var(--dsw-alias-state-business-primary);outline:none}._3LeAVa_explorerActionError{box-sizing:border-box;border:1px solid var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-layer-1);border-radius:8px;align-items:flex-start;gap:6px;width:100%;margin-bottom:4px;padding:6px 8px;display:flex}._3LeAVa_explorerActionErrorText{overflow-wrap:anywhere;min-width:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex:auto}._3LeAVa_explorerSelectionBar{z-index:1;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2);border-radius:4px;align-items:center;gap:6px;width:100%;min-height:28px;margin-top:4px;padding:2px 8px;display:flex;position:sticky;bottom:0}._3LeAVa_explorerSelectionText{text-overflow:ellipsis;white-space:nowrap;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-secondary);flex:auto;overflow:hidden}._3LeAVa_explorerSelectionActions{flex-wrap:wrap;flex:none;justify-content:flex-end;gap:4px;max-width:72%;display:flex}._3LeAVa_explorerAppIcon{object-fit:contain;width:14px;height:14px;display:block}._3LeAVa_explorerHiddenPane{display:none}._3LeAVa_explorerRef,._3LeAVa_explorerCopied{margin-left:auto}._3LeAVa_explorerRef{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);height:20px;color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-strong-11);cursor:pointer;border-radius:999px;flex:none;align-items:center;padding:0 8px;display:none}._3LeAVa_explorerRef:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_explorerRow:hover ._3LeAVa_explorerRef,._3LeAVa_explorerRow:focus-within ._3LeAVa_explorerRef{display:inline-flex}._3LeAVa_explorerCopied{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);flex:none}._3LeAVa_explorerAction{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;padding:0;display:none}._3LeAVa_explorerAction:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_explorerAction:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}._3LeAVa_explorerRow:hover ._3LeAVa_explorerAction,._3LeAVa_explorerRow:focus-within ._3LeAVa_explorerAction{display:inline-flex}._3LeAVa_explorerError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);cursor:default}@keyframes _3LeAVa_dsh-row-in{0%{opacity:0}}._3LeAVa_explorerEmpty{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;padding:16px}._3LeAVa_explorerRowDropTarget{background:var(--dsw-alias-interactive-bg-hover-accent);outline:1px dashed var(--dsw-alias-state-business-primary);outline-offset:-1px}._3LeAVa_uploadDropMask{z-index:1001;pointer-events:none;background:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent);animation:_3LeAVa_dsh-row-in .15s var(--ds-ease-in-out);position:fixed;inset:0}._3LeAVa_uploadDropZone{z-index:1002;pointer-events:none;border:2px dashed var(--dsw-alias-border-l2);background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 4%, transparent);animation:_3LeAVa_dsh-row-in .15s var(--ds-ease-in-out);border-radius:8px;justify-content:center;align-items:flex-start;padding:12px;display:flex;position:fixed}._3LeAVa_uploadDropHero{flex-direction:column;align-items:center;gap:8px;max-width:100%;padding-top:8px;display:flex}._3LeAVa_uploadDropArtPrimary{color:var(--dsw-alias-state-business-primary)}._3LeAVa_uploadDropArtAccent{color:var(--dsw-alias-state-business-tertiary)}._3LeAVa_uploadDropArtCut{color:var(--dsw-alias-bg-layer-1)}._3LeAVa_uploadDropZonePill{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);max-width:100%;height:28px;box-shadow:var(--dsw-shadow-lv2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-11);border-radius:999px;align-items:center;gap:6px;padding:0 12px;display:flex}._3LeAVa_uploadDropZoneText{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}._3LeAVa_uploadDropChatHint{z-index:1003;pointer-events:none;animation:_3LeAVa_dsh-row-in .15s var(--ds-ease-in-out);justify-content:center;align-items:center;padding:24px;display:flex;position:fixed;top:0;bottom:0;left:0}._3LeAVa_uploadDropChatCard{text-align:center;max-width:100%;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);flex-direction:column;align-items:center;gap:10px;display:flex}._3LeAVa_uploadOverlay{z-index:30;background:var(--dsw-alias-bg-mask-1);backdrop-filter:var(--dsw-mask-blur);animation:_3LeAVa_dsh-row-in .15s var(--ds-ease-in-out);justify-content:center;align-items:center;display:flex;position:absolute;inset:0}._3LeAVa_uploadOverlayCard{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);min-width:240px;max-width:min(420px,100% - 48px);box-shadow:var(--dsw-shadow-lv3);border-radius:8px;flex-direction:column;gap:10px;padding:16px;display:flex}._3LeAVa_uploadOverlayTitle{font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary);align-items:center;gap:6px;display:flex}._3LeAVa_uploadOverlayTitle>svg{flex:none}._3LeAVa_uploadOverlayTitle>span{white-space:nowrap;text-overflow:ellipsis;min-width:0;overflow:hidden}._3LeAVa_uploadOverlayProgress{background:var(--dsw-alias-border-l2);border-radius:3px;height:6px;overflow:hidden}._3LeAVa_uploadOverlayProgressFill{background:var(--dsw-alias-interactive-bg-hover-accent);height:100%;transition:width .15s var(--ds-ease-in-out);border-radius:3px}._3LeAVa_uploadOverlayStatus{min-height:1em;font:var(--dsw-font-xxxs-11);font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}._3LeAVa_uploadOverlayCancel{border:1px solid var(--dsw-alias-border-l2);height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;background:0 0;border-radius:4px;align-self:flex-end;padding:0 12px}._3LeAVa_uploadOverlayCancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}._3LeAVa_uploadOverlayCancel:disabled{opacity:.4;cursor:default}._3LeAVa_editor{flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_editorHeader{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:6px;padding:6px 8px;display:flex}._3LeAVa_editorTitle{min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;flex:1;overflow:hidden}._3LeAVa_editorPathInput{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}._3LeAVa_editorPathInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}._3LeAVa_editorTreeToggleActive{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-active)}._3LeAVa_editorBody{flex:1;min-height:0;display:flex}._3LeAVa_editorMain{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex}._3LeAVa_editorTreeDock{border-left:1px solid var(--dsw-alias-border-l1);flex:none;min-height:0;display:flex;position:relative}._3LeAVa_editorTreeResize{cursor:col-resize;touch-action:none;z-index:3;width:6px;position:absolute;top:0;bottom:0;left:0}._3LeAVa_editorTreeResize:hover{background:var(--dsw-alias-border-l2)}._3LeAVa_editorTreePanel{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;position:relative}._3LeAVa_editorTreePanelFull{flex:1}._3LeAVa_editorTreeSearch{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:6px;padding:6px 8px;display:flex}._3LeAVa_editorSearchInput{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:26px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}._3LeAVa_editorSearchInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}._3LeAVa_editorSearchHint{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:8px 12px}._3LeAVa_editorSearchResult{box-sizing:border-box;width:100%;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);text-align:left;cursor:pointer;background:0 0;border:none;border-radius:4px;align-items:center;gap:6px;padding:0 8px;line-height:28px;display:flex;overflow:hidden}._3LeAVa_editorSearchResultDir{color:var(--dsw-alias-label-secondary)}._3LeAVa_editorSearchResultLabel{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}._3LeAVa_editorSearchResult:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_editorStatus{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary)}._3LeAVa_editorStatusError{color:var(--dsw-alias-state-error-primary)}._3LeAVa_dirtyDot{background:var(--dsw-alias-state-warn-primary);border-radius:50%;flex:none;width:7px;height:7px}._3LeAVa_editorPlaceholder{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;flex:1;justify-content:center;align-items:center;padding:16px;display:flex}._3LeAVa_orphanedType{opacity:.7;overflow-wrap:anywhere;margin-top:8px;font-size:12px;display:block}._3LeAVa_mediaPreview{flex-direction:column;flex:1;justify-content:center;align-items:center;gap:10px;min-height:0;padding:12px;display:flex}._3LeAVa_mediaPreviewVideo{object-fit:contain;background:var(--dsw-alias-bg-base);border-radius:6px;flex:1;width:100%;min-height:0}._3LeAVa_mediaPreviewAudio{width:100%;margin:auto 0}._3LeAVa_mediaPreviewNotice{text-align:center;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:16px}._3LeAVa_editorBinary{text-align:center;flex-direction:column;flex:1;justify-content:center;align-items:center;gap:12px;padding:24px 16px;display:flex}._3LeAVa_editorBinaryNotice{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary)}._3LeAVa_editorDownloadLink{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out), border-color var(--ds-transition-duration-slow) var(--ds-ease-in-out);border-radius:6px;align-items:center;gap:6px;padding:6px 14px;text-decoration:none;display:inline-flex}._3LeAVa_editorDownloadLink:hover{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}._3LeAVa_editorError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);padding:12px 16px}._3LeAVa_editorErrorHint{color:var(--dsw-alias-label-secondary);margin-top:8px}._3LeAVa_editorErrorCandidates,._3LeAVa_editorErrorActions{flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;display:flex}._3LeAVa_editorErrorCandidates{flex-direction:column;align-items:flex-start}._3LeAVa_editorBanner{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:4px 8px}._3LeAVa_editorBannerAction{font:inherit;color:inherit;cursor:pointer;background:0 0;border:0;margin-left:8px;padding:0;text-decoration:underline}._3LeAVa_editorGitAdd{color:var(--dsw-alias-state-success-primary)}._3LeAVa_editorGitMod{color:var(--dsw-alias-state-warn-primary)}._3LeAVa_editorGitDel{color:var(--dsw-alias-state-error-primary)}._3LeAVa_editorGitBarGutter{width:2px;min-width:2px}._3LeAVa_editorGitBar,._3LeAVa_editorGitBarSpacer{width:2px;height:100%}._3LeAVa_editorGitBarAdd{background:var(--dsw-alias-state-success-primary)}._3LeAVa_editorGitBarMod{background:var(--dsw-alias-state-warn-primary)}._3LeAVa_editorGitBarDel{background:var(--dsw-alias-state-error-primary)}._3LeAVa_editorBlame{max-width:420px;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-primary);padding:4px 8px}._3LeAVa_editorBlameHead{color:var(--dsw-alias-label-secondary)}._3LeAVa_editorBlameSummary{color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}._3LeAVa_sandboxStatus{font:var(--dsw-font-xxxs-11);flex:none;align-items:center;gap:8px;padding:4px 10px;display:flex}._3LeAVa_sandboxStatusOn{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--dsw-alias-border-l1)}._3LeAVa_sandboxStatusOff{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);border-bottom:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)}._3LeAVa_sandboxDot{background:var(--dsw-alias-state-success-primary);border-radius:50%;flex:none;width:6px;height:6px}._3LeAVa_sandboxStatusOff ._3LeAVa_sandboxDot{background:var(--dsw-alias-state-error-primary)}._3LeAVa_sandboxStatusText{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;overflow:hidden}._3LeAVa_sandboxAction{border:1px solid var(--dsw-alias-border-l2);font:inherit;color:inherit;cursor:pointer;background:0 0;border-radius:6px;flex:none;padding:2px 8px}._3LeAVa_sandboxAction:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_editorHtml{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}._3LeAVa_browser{flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_browserBar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:4px;padding:6px 8px;display:flex}._3LeAVa_browserInput{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}._3LeAVa_browserInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}._3LeAVa_browserMessage{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:4px 12px}._3LeAVa_browserFrame{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}._3LeAVa_browserStart{text-align:center;min-height:0;font:var(--dsw-font-xs-13);color:var(--dsw-alias-label-tertiary);flex:1;justify-content:center;align-items:center;padding:20px;display:flex}._3LeAVa_browserBlocked{text-align:center;min-height:0;color:var(--dsw-alias-state-warn-primary);flex-direction:column;flex:1;justify-content:center;align-items:center;gap:6px;padding:24px;display:flex}._3LeAVa_browserBlockedTitle{font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary)}._3LeAVa_browserBlockedDesc{max-width:280px;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary)}._3LeAVa_browserBlockedActions{gap:8px;margin-top:6px;display:flex}._3LeAVa_browserBlockedButton{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-11);cursor:pointer;border-radius:6px;padding:4px 12px}._3LeAVa_browserBlockedButton:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_editorCm{background:0 0;flex:1;min-height:0;overflow:hidden}._3LeAVa_editorCmHidden{display:none}._3LeAVa_editorCm .cm-editor{height:100%}._3LeAVa_editorCm .cm-scroller{padding:12px 16px}._3LeAVa_editorCm .cm-editor.cm-focused{outline:none}._3LeAVa_editorModeToggle{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:6px;flex:none;align-items:center;gap:2px;padding:2px;display:inline-flex}._3LeAVa_editorModeButton{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);cursor:pointer;background:0 0;border:none;border-radius:4px;padding:2px 8px}._3LeAVa_editorModeButton:hover{color:var(--dsw-alias-label-primary)}._3LeAVa_editorModeActive{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}._3LeAVa_editorMd{min-height:0;font:var(--dsw-font-xs-13);flex:1;padding:12px 16px;overflow-y:auto}._3LeAVa_editorMd .md-code-block:not([data-mermaid-processed])>div:first-child{z-index:auto;position:static}._3LeAVa_mermaidWrap{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);content-visibility:auto;contain-intrinsic-size:auto 240px;contain:layout paint style;border-radius:6px;margin:6px 0;overflow:hidden}._3LeAVa_mermaidHeader{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);justify-content:space-between;align-items:center;gap:6px;padding:4px 8px;display:flex}._3LeAVa_mermaidInfo{font:var(--dsw-font-xxxs-strong-11);color:var(--dsw-alias-label-tertiary)}._3LeAVa_mermaidCopy{height:20px;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-11);cursor:pointer;background:0 0;border:none;border-radius:4px;align-items:center;gap:4px;padding:0 6px;display:inline-flex}._3LeAVa_mermaidCopy:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_mermaidBody{cursor:zoom-in;justify-content:center;padding:10px;display:flex;overflow:auto}._3LeAVa_mermaidBody svg{max-width:100%;height:auto}._3LeAVa_mermaidPending{flex-direction:column;justify-content:center;align-items:center;gap:10px;padding:18px 24px;display:flex}._3LeAVa_mermaidPendingBar{background:var(--dsw-alias-bg-layer-2);border-radius:5px;width:min(320px,70%);height:10px;animation:1.4s ease-in-out infinite _3LeAVa_mermaidPendingPulse;display:block}._3LeAVa_mermaidPendingBar:nth-child(2){width:min(240px,55%);animation-delay:.15s}._3LeAVa_mermaidPendingBar:nth-child(3){width:min(160px,40%);animation-delay:.3s}@keyframes _3LeAVa_mermaidPendingPulse{0%,to{opacity:.45}50%{opacity:1}}@media (prefers-reduced-motion:reduce){._3LeAVa_mermaidPendingBar{animation:none}}._3LeAVa_mermaidError{border-bottom:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-state-error-primary);font:var(--dsw-font-xxxs-11);padding:6px 10px}._3LeAVa_mermaidErrorDetail{color:var(--dsw-alias-label-tertiary);white-space:pre-wrap;word-break:break-word;margin-top:2px;display:block}._3LeAVa_mermaidCode{font:var(--dsw-font-xxxs-11);margin:0;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto}._3LeAVa_mermaidMarkdown .md-code-block[data-mermaid-processed]{display:contents}._3LeAVa_mermaidModal{z-index:1000;background:var(--dsw-alias-bg-mask-1);backdrop-filter:blur(2px);flex-direction:column;justify-content:center;align-items:center;display:flex;position:fixed;inset:0;-webkit-app-region:initial!important}._3LeAVa_mermaidModalToolbar{z-index:10;gap:8px;display:flex;position:absolute;right:16px}._3LeAVa_mermaidModalButton{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);width:36px;height:36px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-strong-13);cursor:pointer;border-radius:8px;justify-content:center;align-items:center;display:inline-flex}._3LeAVa_mermaidModalButton:hover{background:var(--dsw-alias-interactive-bg-hover)}._3LeAVa_mermaidModalStage{box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);border-radius:12px;justify-content:center;align-items:center;width:90vw;height:80vh;padding:16px;display:flex;position:relative;overflow:hidden}._3LeAVa_mermaidViewport{cursor:grab;justify-content:center;align-items:center;width:100%;height:100%;display:flex;position:relative;overflow:hidden}._3LeAVa_mermaidViewport:active{cursor:grabbing}._3LeAVa_mermaidModalStage svg{transform-origin:50%;user-select:none;-webkit-user-drag:none;max-width:none;max-height:none}._3LeAVa_mermaidModalHint{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);pointer-events:none;position:absolute;bottom:16px;left:50%;transform:translate(-50%)}._3LeAVa_selectionPopup{z-index:60;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-button-floating-fill);height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-strong-11);white-space:nowrap;cursor:pointer;border-radius:6px;align-items:center;padding:0 10px;display:inline-flex;position:fixed;transform:translate(-50%,calc(-100% - 8px))}._3LeAVa_selectionPopup:hover,._3LeAVa_selectionPopup:focus-visible{background:var(--dsw-alias-button-floating-hover)}._3LeAVa_editorPdf{background:var(--dsw-alias-bg-base);flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_editorPdfToolbar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;justify-content:flex-end;padding:6px 8px;display:flex}._3LeAVa_editorPdfStage{flex:1;min-height:0;display:flex;position:relative}._3LeAVa_editorPdfFrame{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}._3LeAVa_editorPdfFrameBlocked{pointer-events:none}._3LeAVa_editorPdfDragShield{z-index:4;pointer-events:none;background:0 0;position:absolute;inset:0}._3LeAVa_editorPdfDragShieldActive{pointer-events:auto}body[data-dsh-tab-dragging] ._3LeAVa_editorPdfFrame{pointer-events:none!important}body[data-dsh-tab-dragging] ._3LeAVa_editorPdfDragShield{pointer-events:auto!important}._3LeAVa_boundaryError{z-index:50;background:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l2);font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex-direction:column;align-items:flex-start;gap:8px;padding:16px;display:flex;position:fixed;top:0;bottom:0;right:0;overflow:auto}._3LeAVa_terminalRetry{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-strong-11);cursor:pointer;border-radius:999px;flex:none;padding:1px 8px}._3LeAVa_terminalRetry:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_tabBoundaryError{min-height:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex-direction:column;flex:1;align-items:flex-start;gap:8px;padding:12px 16px;display:flex;overflow:auto}._3LeAVa_nativeTabHost{flex-direction:column;height:100%;min-height:0;display:flex}._3LeAVa_gitEmpty{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:4px 12px 8px}._3LeAVa_gitPlaceholder{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;padding:16px}._3LeAVa_gitError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;padding:8px 12px}._3LeAVa_gitDiffTab{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;overflow:hidden auto}._3LeAVa_gitDiffTabHeader{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;display:flex}._3LeAVa_gitDiffTabTitle{text-overflow:ellipsis;white-space:nowrap;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary);flex:1;overflow:hidden}._3LeAVa_toggleButton:focus-visible,._3LeAVa_bottomClose:focus-visible,._3LeAVa_iconButton:focus-visible,._3LeAVa_tab:focus-visible,._3LeAVa_tabClose:focus-visible,._3LeAVa_tabBarPlus:focus-visible,._3LeAVa_paneCard:focus-visible,._3LeAVa_explorerRow:focus-visible,._3LeAVa_explorerRef:focus-visible,._3LeAVa_terminalRetry:focus-visible,._3LeAVa_editorModeButton:focus-visible,._3LeAVa_editorDownloadLink:focus-visible,._3LeAVa_editorPptxButton:focus-visible,._3LeAVa_editorDocxZoomRange:focus-visible{outline:2px solid var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}@media (prefers-reduced-motion:reduce){._3LeAVa_bottomPanel,._3LeAVa_bottomPanelHidden,._3LeAVa_toggleButton,._3LeAVa_tab,._3LeAVa_tabBarPlus,._3LeAVa_paneCard,._3LeAVa_explorerRow,._3LeAVa_divider,._3LeAVa_dividerRow:after,._3LeAVa_dividerCol:after{transition:none;animation:none}}@media (width<=767px){._3LeAVa_tab{min-width:48px;max-width:128px}}._3LeAVa_openWithLabel{align-items:center;gap:8px;width:100%;min-width:0;display:flex}._3LeAVa_openWithName{text-overflow:ellipsis;white-space:nowrap;flex:auto;min-width:0;overflow:hidden}._3LeAVa_openWithChevron{color:var(--dsw-alias-label-tertiary);flex:none}._3LeAVa_openWithPin{width:16px;height:16px;color:var(--dsw-alias-label-tertiary);cursor:pointer;border-radius:5px;flex:none;justify-content:center;align-items:center;display:inline-flex}._3LeAVa_openWithPin:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_openWithPinActive{color:var(--dsw-alias-state-business-primary)}._3LeAVa_editorHtmlBlock{margin:8px 0}._3LeAVa_editorHtmlBlock img,._3LeAVa_editorHtmlBlock video{max-width:100%}._3LeAVa_editorHtmlBlock details{margin:4px 0;padding:4px 0}._3LeAVa_editorHtmlBlock summary,._3LeAVa_editorMd details>summary{cursor:pointer}._3LeAVa_tocBar{z-index:7;pointer-events:none;justify-content:flex-end;height:0;display:flex;position:sticky;top:0}._3LeAVa_tocButton{pointer-events:auto;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);width:26px;height:26px;color:var(--dsw-alias-label-secondary);cursor:pointer;border-radius:6px;justify-content:center;align-items:center;margin:4px 2px 0 0;padding:0;display:inline-flex}._3LeAVa_tocButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_tocPanel{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);width:min(300px,82%);max-height:60vh;box-shadow:var(--dsw-shadow-lv2);pointer-events:auto;border-radius:8px;flex-direction:column;padding:4px;display:flex;position:absolute;top:32px;right:2px;overflow-y:auto}._3LeAVa_tocItem{min-width:0;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);text-align:left;cursor:pointer;background:0 0;border:none;border-radius:6px;align-items:baseline;gap:8px;padding:4px 8px;display:flex}._3LeAVa_tocItem:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._3LeAVa_tocItem[data-level=\"2\"]{padding-left:18px}._3LeAVa_tocItem[data-level=\"3\"]{padding-left:28px}._3LeAVa_tocItem[data-level=\"4\"]{padding-left:38px}._3LeAVa_tocItem[data-level=\"5\"]{padding-left:48px}._3LeAVa_tocItem[data-level=\"6\"]{padding-left:58px}._3LeAVa_tocItemLevel{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);flex:none}._3LeAVa_tocItemText{text-overflow:ellipsis;white-space:nowrap;flex:auto;min-width:0;overflow:hidden}@keyframes _3LeAVa_dsh-toc-flash{0%,60%{background:var(--dsw-alias-interactive-bg-hover)}to{background:0 0}}._3LeAVa_tocFlash{border-radius:4px;animation:1.2s ease-out _3LeAVa_dsh-toc-flash}._3LeAVa_largeFile{flex-direction:column;flex:1;min-height:0;display:flex}._3LeAVa_largeFileNotice{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;align-items:baseline;gap:8px;padding:4px 8px;display:flex}._3LeAVa_largeFileDownload{color:inherit;text-decoration:underline}._3LeAVa_largeFileNoticeAction{font:inherit;color:inherit;cursor:pointer;background:0 0;border:1px solid;border-radius:4px;margin-left:auto;padding:0 6px}._3LeAVa_largeFileNoticeAction:disabled{opacity:.5;cursor:default}._3LeAVa_largeFileBody{flex:1;min-height:0;overflow:auto}._3LeAVa_largeFileRecords{padding:4px 0}._3LeAVa_largeFileList{margin:0;padding:0;list-style:none}._3LeAVa_largeFileRecord{gap:8px;padding:2px 8px;display:flex}._3LeAVa_largeFileRecordExpanded{background:var(--dsw-alias-bg-layer-1)}._3LeAVa_largeFileRecordInvalid{color:var(--dsw-alias-state-error-primary)}._3LeAVa_largeFileRecordNo{text-align:right;min-width:4ch;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);user-select:none;flex:none}._3LeAVa_largeFileRecordBody{flex:1;min-width:0}._3LeAVa_largeFileRecordSummary{text-align:left;width:100%;font:var(--ds-font-family-code);color:var(--dsw-alias-label-primary);white-space:pre;text-overflow:ellipsis;cursor:pointer;background:0 0;border:0;padding:0;font-size:12px;display:block;overflow:hidden}._3LeAVa_largeFileRecordSummary:disabled{cursor:default}._3LeAVa_largeFileRecordRaw{font:var(--ds-font-family-code);white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere;margin:2px 0 0;font-size:12px}._3LeAVa_largeFileRecordTree{font:var(--ds-font-family-code);margin-top:2px;font-size:12px}._3LeAVa_largeFileLines{font:var(--ds-font-family-code);white-space:pre;padding:4px 0;font-size:12px}._3LeAVa_largeFileLine{gap:8px;padding:0 8px;display:flex}._3LeAVa_largeFileLineNo{text-align:right;min-width:5ch;color:var(--dsw-alias-label-tertiary);user-select:none;flex:none}._3LeAVa_largeFileLineText{color:var(--dsw-alias-label-primary);flex:none}._3LeAVa_largeFilePager{border-top:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);flex:none;align-items:center;gap:4px;padding:2px 8px;display:flex}._3LeAVa_largeFilePageLabel{text-align:center;min-width:0;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis;flex:1;overflow:hidden}";
+	// \0dsh-css:G:\SarosWorkspace\sarosis-agents-client\.tmp-sidebar-css-build\src\client\sidebar.module.css.mjs
+	const css$2 = "[data-dsh-panel-host]{z-index:25;pointer-events:none;height:100dvh;position:fixed;inset:0;overflow:clip}html[data-platform] body>[data-dsh-better-sidebar],[data-dsh-panel-host]{-webkit-app-region:initial!important}[data-dsh-panel-host]>*{-webkit-app-region:no-drag}[data-dockkit-float-resize]{z-index:2}[data-dsh-panel-host][data-dsh-panel-host-degraded]{position:absolute;top:0;left:0}.R02xXW_dockFallback{z-index:40;align-items:center;gap:2px;display:inline-flex;position:fixed}.R02xXW_toggleButton{width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out), color var(--ds-transition-duration-slow) var(--ds-ease-in-out);background:0 0;border:none;border-radius:50%;justify-content:center;align-items:center;display:flex}.R02xXW_toggleButton:hover:not(:disabled):not([aria-disabled=true]){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_toggleButton:disabled,.R02xXW_toggleButton[aria-disabled=true]{opacity:.4;cursor:default}.R02xXW_panelBody{flex:1;min-width:0;min-height:0;display:flex}.R02xXW_bottomPanel{z-index:40;background:var(--dsw-alias-bg-layer-1);border-top:1px solid var(--dsw-alias-border-l2);pointer-events:auto;padding-bottom:env(safe-area-inset-bottom);transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out), height var(--ds-transition-duration-slow) var(--ds-ease-in-out);flex-direction:column;display:flex;position:absolute;bottom:0}.R02xXW_bottomPanelHidden{pointer-events:none;visibility:hidden;transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out), height var(--ds-transition-duration-slow) var(--ds-ease-in-out), visibility 0s linear var(--ds-transition-duration-slow);transform:translateY(102%)}.R02xXW_bottomPanel[data-dragging]{transition:none}.R02xXW_bottomPanel{contain:layout style}body[data-dsh-sidebar-dragging] .R02xXW_panel,body[data-dsh-sidebar-dragging] .R02xXW_bottomPanel{will-change:transform}.R02xXW_bottomResize{cursor:row-resize;z-index:2;touch-action:none;height:8px;position:absolute;top:-4px;left:0;right:0}.R02xXW_bottomResizeActive{background:var(--dsw-alias-interactive-bg-hover-accent)}.R02xXW_bottomClose{z-index:4;width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:50%;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex;position:absolute;top:3px;right:6px}.R02xXW_bottomClose:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_bottomPanel .R02xXW_tabBar{padding-right:40px}.R02xXW_toggleButton,.R02xXW_tabBar{-webkit-app-region:no-drag}.R02xXW_iconButton{width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:50%;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}.R02xXW_iconButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_iconButton:disabled{opacity:.4;cursor:default}.R02xXW_workbench,.R02xXW_split{flex:1;min-width:0;min-height:0;display:flex}.R02xXW_splitRow{flex-direction:row}.R02xXW_splitCol{flex-direction:column}.R02xXW_splitChild{display:flex;position:relative;overflow:hidden}.R02xXW_divider{z-index:3;touch-action:none;flex:none;position:relative}.R02xXW_dividerRow:after,.R02xXW_dividerCol:after{content:\"\";background:var(--dsw-alias-border-l2);transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out);position:absolute}.R02xXW_dividerRow{cursor:col-resize;width:7px;margin:0 -2px}.R02xXW_dividerRow:after{width:1px;top:0;bottom:0;left:50%;transform:translate(-50%)}.R02xXW_dividerCol{cursor:row-resize;height:7px;margin:-2px 0}.R02xXW_dividerCol:after{height:1px;top:50%;left:0;right:0;transform:translateY(-50%)}.R02xXW_divider:hover:after,.R02xXW_dividerActive:after{background:var(--dsw-alias-interactive-bg-hover-accent)}.R02xXW_pane{background:var(--dsw-alias-bg-base);flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;position:relative}.R02xXW_paneDrop{outline:1px solid var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}.R02xXW_dropOverlay{z-index:6;pointer-events:none;background:var(--dsw-alias-interactive-bg-hover-accent);opacity:.5;position:absolute}.R02xXW_dropLeft{width:25%;top:0;bottom:0;left:0}.R02xXW_dropRight{width:25%;top:0;bottom:0;right:0}.R02xXW_dropUp{height:25%;top:0;left:0;right:0}.R02xXW_dropDown{height:25%;bottom:0;left:0;right:0}.R02xXW_dropCenter{outline:2px dashed var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-2px;background:0 0;inset:25%}.R02xXW_paneContent{flex-direction:column;flex:1;min-height:0;display:flex;overflow:hidden}.R02xXW_chipIcon{flex:none;align-items:center;margin-right:6px;display:inline-flex}.R02xXW_chipUnread{background:var(--dsw-alias-state-error-primary);vertical-align:middle;border-radius:50%;width:6px;height:6px;margin-left:6px;display:inline-block}.R02xXW_tabUnreadDot{background:var(--dsw-alias-state-error-primary);border-radius:50%;flex:none;width:7px;height:7px}.R02xXW_paneTab{flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_paneTabHidden{display:none}.R02xXW_paneEmptyCards{flex:1;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));align-content:start;gap:12px;min-height:0;padding:12px;display:grid;overflow:hidden}.R02xXW_paneCard{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-1);min-width:0;min-height:56px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-strong-14);cursor:pointer;text-align:left;border-radius:24px;flex-direction:row;justify-content:flex-start;align-items:center;gap:14px;padding:14px 20px;display:flex}.R02xXW_paneCard>svg{color:var(--dsw-alias-label-secondary);flex:none}.R02xXW_paneCard:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l4)}.R02xXW_paneCard:disabled{opacity:.45;cursor:default}.R02xXW_tabBar{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);flex:none;align-items:stretch;height:34px;display:flex}.R02xXW_tabBarDrop{outline:1px dashed var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}.R02xXW_tabList{scrollbar-width:none;flex:1;min-width:0;display:flex;overflow-x:auto}.R02xXW_tabList::-webkit-scrollbar{display:none}.R02xXW_tab{min-width:64px;max-width:160px;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary);border-right:1px solid var(--dsw-alias-border-l1);cursor:pointer;user-select:none;background:0 0;flex:none;align-items:center;gap:4px;padding:0 4px 0 10px;display:flex}.R02xXW_tab:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_tabActive{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-active)}.R02xXW_tabTitle{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;overflow:hidden}.R02xXW_tabBadge{min-width:16px;height:15px;font:var(--dsw-font-xxxs-strong-11);background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-brand-primary);border-radius:8px;flex:none;justify-content:center;align-items:center;padding:0 4px;display:inline-flex}.R02xXW_tabClose{width:18px;height:18px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;padding:0;display:inline-flex}.R02xXW_tabClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_tabBarPlus{background:var(--dsw-alias-bg-layer-1);width:22px;height:22px;color:var(--dsw-alias-label-tertiary);cursor:pointer;border:none;border-radius:5px;flex:none;justify-content:center;align-self:center;align-items:center;margin:0 6px;padding:0;display:inline-flex;position:sticky;right:0}.R02xXW_tabBarPlus:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_tabBarRightActions{flex:0 auto;justify-content:flex-end;align-items:center;gap:2px;min-width:0;padding-right:4px;display:flex;overflow:hidden}.R02xXW_explorer{flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_explorerHeader{flex:none;justify-content:space-between;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;display:flex}.R02xXW_explorerRoot{font:var(--dsw-font-s-14);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.R02xXW_explorerBody{flex:1;min-height:0;padding:4px 8px 8px;overflow:hidden auto}.R02xXW_explorerRow{box-sizing:border-box;width:100%;max-width:100%;height:28px;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;white-space:nowrap;animation:R02xXW_dsh-row-in .15s var(--ds-ease-in-out);background:0 0;border:none;border-radius:4px;align-items:center;gap:6px;padding:0 8px;display:flex;position:relative}.R02xXW_explorerRow:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_explorerRowSelected{background:var(--dsw-alias-interactive-bg-active)}.R02xXW_explorerRowSelected:before{content:\"\";background:var(--dsw-alias-state-business-primary);border-radius:1px;width:2px;position:absolute;top:4px;bottom:4px;left:0}.R02xXW_explorerGitName[data-git-tone=modified]{color:var(--dsw-alias-state-warn-primary)}.R02xXW_explorerGitName[data-git-tone=added],.R02xXW_explorerGitName[data-git-tone=untracked]{color:var(--dsw-alias-state-success-primary)}.R02xXW_explorerGitName[data-git-tone=deleted]{color:var(--dsw-alias-state-error-primary)}.R02xXW_explorerGitName[data-git-tone=renamed]{color:var(--dsw-alias-state-business-primary)}.R02xXW_explorerGitName[data-git-tone=copied]{color:var(--dsw-alias-state-success-primary)}.R02xXW_explorerGitName[data-git-tone=conflict]{color:var(--dsw-alias-state-error-primary)}.R02xXW_explorerDirChanged{color:var(--dsw-alias-state-business-primary)}.R02xXW_explorerRowRevealed{background:var(--dsw-alias-state-business-tertiary)}.R02xXW_explorerRowRevealed+.R02xXW_explorerRowRevealed{border-top-left-radius:0;border-top-right-radius:0}.R02xXW_explorerRowRevealed:has(+.R02xXW_explorerRowRevealed){border-bottom-right-radius:0;border-bottom-left-radius:0}.R02xXW_explorerDir{font:var(--dsw-font-xxs-strong-12)}.R02xXW_explorerHidden{opacity:.45}.R02xXW_explorerSymlink{color:var(--dsw-alias-label-tertiary);flex:none}.R02xXW_explorerBroken .R02xXW_explorerName{color:var(--dsw-alias-state-error-primary)}.R02xXW_explorerName{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.R02xXW_explorerRenaming{cursor:text}.R02xXW_explorerRenameInput{box-sizing:border-box;border:1px solid var(--dsw-alias-state-business-primary);background:var(--dsw-alias-bg-layer-1);min-width:0;height:22px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:3px;flex:auto;padding:0 6px}.R02xXW_explorerRenameInput:focus{border-color:var(--dsw-alias-state-business-primary);outline:none}.R02xXW_explorerActionError{box-sizing:border-box;border:1px solid var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-layer-1);border-radius:8px;align-items:flex-start;gap:6px;width:100%;margin-bottom:4px;padding:6px 8px;display:flex}.R02xXW_explorerActionErrorText{overflow-wrap:anywhere;min-width:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex:auto}.R02xXW_explorerSelectionBar{z-index:1;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2);border-radius:4px;align-items:center;gap:6px;width:100%;min-height:28px;margin-top:4px;padding:2px 8px;display:flex;position:sticky;bottom:0}.R02xXW_explorerSelectionText{text-overflow:ellipsis;white-space:nowrap;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-secondary);flex:auto;overflow:hidden}.R02xXW_explorerSelectionActions{flex-wrap:wrap;flex:none;justify-content:flex-end;gap:4px;max-width:72%;display:flex}.R02xXW_explorerAppIcon{object-fit:contain;width:14px;height:14px;display:block}.R02xXW_explorerHiddenPane{display:none}.R02xXW_explorerRef,.R02xXW_explorerCopied{margin-left:auto}.R02xXW_explorerRef{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);height:20px;color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-strong-11);cursor:pointer;border-radius:999px;flex:none;align-items:center;padding:0 8px;display:none}.R02xXW_explorerRef:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_explorerRow:hover .R02xXW_explorerRef,.R02xXW_explorerRow:focus-within .R02xXW_explorerRef{display:inline-flex}.R02xXW_explorerCopied{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);flex:none}.R02xXW_explorerAction{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:4px;flex:none;justify-content:center;align-items:center;padding:0;display:none}.R02xXW_explorerAction:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_explorerAction:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.R02xXW_explorerRow:hover .R02xXW_explorerAction,.R02xXW_explorerRow:focus-within .R02xXW_explorerAction{display:inline-flex}.R02xXW_explorerError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);cursor:default}@keyframes R02xXW_dsh-row-in{0%{opacity:0}}.R02xXW_explorerEmpty{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;padding:16px}.R02xXW_explorerRowDropTarget{background:var(--dsw-alias-interactive-bg-hover-accent);outline:1px dashed var(--dsw-alias-state-business-primary);outline-offset:-1px}.R02xXW_uploadDropMask{z-index:1001;pointer-events:none;background:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent);animation:R02xXW_dsh-row-in .15s var(--ds-ease-in-out);position:fixed;inset:0}.R02xXW_uploadDropZone{z-index:1002;pointer-events:none;border:2px dashed var(--dsw-alias-border-l2);background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 4%, transparent);animation:R02xXW_dsh-row-in .15s var(--ds-ease-in-out);border-radius:8px;justify-content:center;align-items:flex-start;padding:12px;display:flex;position:fixed}.R02xXW_uploadDropHero{flex-direction:column;align-items:center;gap:8px;max-width:100%;padding-top:8px;display:flex}.R02xXW_uploadDropArtPrimary{color:var(--dsw-alias-state-business-primary)}.R02xXW_uploadDropArtAccent{color:var(--dsw-alias-state-business-tertiary)}.R02xXW_uploadDropArtCut{color:var(--dsw-alias-bg-layer-1)}.R02xXW_uploadDropZonePill{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);max-width:100%;height:28px;box-shadow:var(--dsw-shadow-lv2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-11);border-radius:999px;align-items:center;gap:6px;padding:0 12px;display:flex}.R02xXW_uploadDropZoneText{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.R02xXW_uploadDropChatHint{z-index:1003;pointer-events:none;animation:R02xXW_dsh-row-in .15s var(--ds-ease-in-out);justify-content:center;align-items:center;padding:24px;display:flex;position:fixed;top:0;bottom:0;left:0}.R02xXW_uploadDropChatCard{text-align:center;max-width:100%;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);flex-direction:column;align-items:center;gap:10px;display:flex}.R02xXW_uploadOverlay{z-index:30;background:var(--dsw-alias-bg-mask-1);backdrop-filter:var(--dsw-mask-blur);animation:R02xXW_dsh-row-in .15s var(--ds-ease-in-out);justify-content:center;align-items:center;display:flex;position:absolute;inset:0}.R02xXW_uploadOverlayCard{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);min-width:240px;max-width:min(420px,100% - 48px);box-shadow:var(--dsw-shadow-lv3);border-radius:8px;flex-direction:column;gap:10px;padding:16px;display:flex}.R02xXW_uploadOverlayTitle{font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary);align-items:center;gap:6px;display:flex}.R02xXW_uploadOverlayTitle>svg{flex:none}.R02xXW_uploadOverlayTitle>span{white-space:nowrap;text-overflow:ellipsis;min-width:0;overflow:hidden}.R02xXW_uploadOverlayProgress{background:var(--dsw-alias-border-l2);border-radius:3px;height:6px;overflow:hidden}.R02xXW_uploadOverlayProgressFill{background:var(--dsw-alias-interactive-bg-hover-accent);height:100%;transition:width .15s var(--ds-ease-in-out);border-radius:3px}.R02xXW_uploadOverlayStatus{min-height:1em;font:var(--dsw-font-xxxs-11);font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.R02xXW_uploadOverlayCancel{border:1px solid var(--dsw-alias-border-l2);height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;background:0 0;border-radius:4px;align-self:flex-end;padding:0 12px}.R02xXW_uploadOverlayCancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}.R02xXW_uploadOverlayCancel:disabled{opacity:.4;cursor:default}.R02xXW_editor{flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_editorHeader{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:6px;padding:6px 8px;display:flex}.R02xXW_editorTitle{min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;flex:1;overflow:hidden}.R02xXW_editorPathInput{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}.R02xXW_editorPathInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}.R02xXW_editorTreeToggleActive{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-active)}.R02xXW_editorBody{flex:1;min-height:0;display:flex}.R02xXW_editorMain{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex}.R02xXW_editorTreeDock{border-left:1px solid var(--dsw-alias-border-l1);flex:none;min-height:0;display:flex;position:relative}.R02xXW_editorTreeResize{cursor:col-resize;touch-action:none;z-index:3;width:6px;position:absolute;top:0;bottom:0;left:0}.R02xXW_editorTreeResize:hover{background:var(--dsw-alias-border-l2)}.R02xXW_editorTreePanel{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;position:relative}.R02xXW_editorTreePanelFull{flex:1}.R02xXW_editorTreeSearch{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:6px;padding:6px 8px;display:flex}.R02xXW_editorSearchInput{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:26px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}.R02xXW_editorSearchInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}.R02xXW_editorSearchHint{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:8px 12px}.R02xXW_editorSearchResult{box-sizing:border-box;width:100%;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);text-align:left;cursor:pointer;background:0 0;border:none;border-radius:4px;align-items:center;gap:6px;padding:0 8px;line-height:28px;display:flex;overflow:hidden}.R02xXW_editorSearchResultDir{color:var(--dsw-alias-label-secondary)}.R02xXW_editorSearchResultLabel{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.R02xXW_editorSearchResult:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_editorStatus{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary)}.R02xXW_editorStatusError{color:var(--dsw-alias-state-error-primary)}.R02xXW_dirtyDot{background:var(--dsw-alias-state-warn-primary);border-radius:50%;flex:none;width:7px;height:7px}.R02xXW_editorPlaceholder{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;flex:1;justify-content:center;align-items:center;padding:16px;display:flex}.R02xXW_orphanedType{opacity:.7;overflow-wrap:anywhere;margin-top:8px;font-size:12px;display:block}.R02xXW_mediaPreview{flex-direction:column;flex:1;justify-content:center;align-items:center;gap:10px;min-height:0;padding:12px;display:flex}.R02xXW_mediaPreviewVideo{object-fit:contain;background:var(--dsw-alias-bg-base);border-radius:6px;flex:1;width:100%;min-height:0}.R02xXW_mediaPreviewAudio{width:100%;margin:auto 0}.R02xXW_mediaPreviewNotice{text-align:center;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:16px}.R02xXW_editorBinary{text-align:center;flex-direction:column;flex:1;justify-content:center;align-items:center;gap:12px;padding:24px 16px;display:flex}.R02xXW_editorBinaryNotice{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary)}.R02xXW_editorDownloadLink{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;transition:background var(--ds-transition-duration-slow) var(--ds-ease-in-out), border-color var(--ds-transition-duration-slow) var(--ds-ease-in-out);border-radius:6px;align-items:center;gap:6px;padding:6px 14px;text-decoration:none;display:inline-flex}.R02xXW_editorDownloadLink:hover{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}.R02xXW_editorError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);padding:12px 16px}.R02xXW_editorErrorHint{color:var(--dsw-alias-label-secondary);margin-top:8px}.R02xXW_editorErrorCandidates,.R02xXW_editorErrorActions{flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;display:flex}.R02xXW_editorErrorCandidates{flex-direction:column;align-items:flex-start}.R02xXW_editorBanner{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:4px 8px}.R02xXW_editorBannerAction{font:inherit;color:inherit;cursor:pointer;background:0 0;border:0;margin-left:8px;padding:0;text-decoration:underline}.R02xXW_editorGitAdd{color:var(--dsw-alias-state-success-primary)}.R02xXW_editorGitMod{color:var(--dsw-alias-state-warn-primary)}.R02xXW_editorGitDel{color:var(--dsw-alias-state-error-primary)}.R02xXW_editorGitBarGutter{width:2px;min-width:2px}.R02xXW_editorGitBar,.R02xXW_editorGitBarSpacer{width:2px;height:100%}.R02xXW_editorGitBarAdd{background:var(--dsw-alias-state-success-primary)}.R02xXW_editorGitBarMod{background:var(--dsw-alias-state-warn-primary)}.R02xXW_editorGitBarDel{background:var(--dsw-alias-state-error-primary)}.R02xXW_editorBlame{max-width:420px;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-primary);padding:4px 8px}.R02xXW_editorBlameHead{color:var(--dsw-alias-label-secondary)}.R02xXW_editorBlameSummary{color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}.R02xXW_sandboxStatus{font:var(--dsw-font-xxxs-11);flex:none;align-items:center;gap:8px;padding:4px 10px;display:flex}.R02xXW_sandboxStatusOn{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--dsw-alias-border-l1)}.R02xXW_sandboxStatusOff{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);border-bottom:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)}.R02xXW_sandboxDot{background:var(--dsw-alias-state-success-primary);border-radius:50%;flex:none;width:6px;height:6px}.R02xXW_sandboxStatusOff .R02xXW_sandboxDot{background:var(--dsw-alias-state-error-primary)}.R02xXW_sandboxStatusText{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;overflow:hidden}.R02xXW_sandboxAction{border:1px solid var(--dsw-alias-border-l2);font:inherit;color:inherit;cursor:pointer;background:0 0;border-radius:6px;flex:none;padding:2px 8px}.R02xXW_sandboxAction:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_editorHtml{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}.R02xXW_browser{flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_browserBar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:4px;padding:6px 8px;display:flex}.R02xXW_browserInput{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);min-width:0;height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);border-radius:6px;flex:1;padding:0 10px}.R02xXW_browserInput:focus{border-color:var(--dsw-alias-border-l2);outline:none}.R02xXW_browserMessage{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;padding:4px 12px}.R02xXW_browserFrame{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}.R02xXW_browserStart{text-align:center;min-height:0;font:var(--dsw-font-xs-13);color:var(--dsw-alias-label-tertiary);flex:1;justify-content:center;align-items:center;padding:20px;display:flex}.R02xXW_browserBlocked{text-align:center;min-height:0;color:var(--dsw-alias-state-warn-primary);flex-direction:column;flex:1;justify-content:center;align-items:center;gap:6px;padding:24px;display:flex}.R02xXW_browserBlockedTitle{font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary)}.R02xXW_browserBlockedDesc{max-width:280px;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary)}.R02xXW_browserBlockedActions{gap:8px;margin-top:6px;display:flex}.R02xXW_browserBlockedButton{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-11);cursor:pointer;border-radius:6px;padding:4px 12px}.R02xXW_browserBlockedButton:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_editorCm{background:0 0;flex:1;min-height:0;overflow:hidden}.R02xXW_editorCmHidden{display:none}.R02xXW_editorCm .cm-editor{height:100%}.R02xXW_editorCm .cm-scroller{padding:12px 16px}.R02xXW_editorCm .cm-editor.cm-focused{outline:none}.R02xXW_editorModeToggle{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:6px;flex:none;align-items:center;gap:2px;padding:2px;display:inline-flex}.R02xXW_editorModeButton{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);cursor:pointer;background:0 0;border:none;border-radius:4px;padding:2px 8px}.R02xXW_editorModeButton:hover{color:var(--dsw-alias-label-primary)}.R02xXW_editorModeActive{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}.R02xXW_editorMd{min-height:0;font:var(--dsw-font-xs-13);flex:1;padding:12px 16px;overflow-y:auto}.R02xXW_editorMd .md-code-block:not([data-mermaid-processed])>div:first-child{z-index:auto;position:static}.R02xXW_mermaidWrap{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);content-visibility:auto;contain-intrinsic-size:auto 240px;contain:layout paint style;border-radius:6px;margin:6px 0;overflow:hidden}.R02xXW_mermaidHeader{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);justify-content:space-between;align-items:center;gap:6px;padding:4px 8px;display:flex}.R02xXW_mermaidInfo{font:var(--dsw-font-xxxs-strong-11);color:var(--dsw-alias-label-tertiary)}.R02xXW_mermaidCopy{height:20px;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-11);cursor:pointer;background:0 0;border:none;border-radius:4px;align-items:center;gap:4px;padding:0 6px;display:inline-flex}.R02xXW_mermaidCopy:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_mermaidBody{cursor:zoom-in;justify-content:center;padding:10px;display:flex;overflow:auto}.R02xXW_mermaidBody svg{max-width:100%;height:auto}.R02xXW_mermaidPending{flex-direction:column;justify-content:center;align-items:center;gap:10px;padding:18px 24px;display:flex}.R02xXW_mermaidPendingBar{background:var(--dsw-alias-bg-layer-2);border-radius:5px;width:min(320px,70%);height:10px;animation:1.4s ease-in-out infinite R02xXW_mermaidPendingPulse;display:block}.R02xXW_mermaidPendingBar:nth-child(2){width:min(240px,55%);animation-delay:.15s}.R02xXW_mermaidPendingBar:nth-child(3){width:min(160px,40%);animation-delay:.3s}@keyframes R02xXW_mermaidPendingPulse{0%,to{opacity:.45}50%{opacity:1}}@media (prefers-reduced-motion:reduce){.R02xXW_mermaidPendingBar{animation:none}}.R02xXW_mermaidError{border-bottom:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-state-error-primary);font:var(--dsw-font-xxxs-11);padding:6px 10px}.R02xXW_mermaidErrorDetail{color:var(--dsw-alias-label-tertiary);white-space:pre-wrap;word-break:break-word;margin-top:2px;display:block}.R02xXW_mermaidCode{font:var(--dsw-font-xxxs-11);margin:0;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto}.R02xXW_mermaidMarkdown .md-code-block[data-mermaid-processed]{display:contents}.R02xXW_mermaidModal{z-index:1000;background:var(--dsw-alias-bg-mask-1);backdrop-filter:blur(2px);flex-direction:column;justify-content:center;align-items:center;display:flex;position:fixed;inset:0;-webkit-app-region:initial!important}.R02xXW_mermaidModalToolbar{z-index:10;gap:8px;display:flex;position:absolute;right:16px}.R02xXW_mermaidModalButton{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);width:36px;height:36px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-strong-13);cursor:pointer;border-radius:8px;justify-content:center;align-items:center;display:inline-flex}.R02xXW_mermaidModalButton:hover{background:var(--dsw-alias-interactive-bg-hover)}.R02xXW_mermaidModalStage{box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);border-radius:12px;justify-content:center;align-items:center;width:90vw;height:80vh;padding:16px;display:flex;position:relative;overflow:hidden}.R02xXW_mermaidViewport{cursor:grab;justify-content:center;align-items:center;width:100%;height:100%;display:flex;position:relative;overflow:hidden}.R02xXW_mermaidViewport:active{cursor:grabbing}.R02xXW_mermaidModalStage svg{transform-origin:50%;user-select:none;-webkit-user-drag:none;max-width:none;max-height:none}.R02xXW_mermaidModalHint{color:var(--dsw-alias-label-tertiary);font:var(--dsw-font-xxxs-11);pointer-events:none;position:absolute;bottom:16px;left:50%;transform:translate(-50%)}.R02xXW_selectionPopup{z-index:60;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-button-floating-fill);height:28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxxs-strong-11);white-space:nowrap;cursor:pointer;border-radius:6px;align-items:center;padding:0 10px;display:inline-flex;position:fixed;transform:translate(-50%,calc(-100% - 8px))}.R02xXW_selectionPopup:hover,.R02xXW_selectionPopup:focus-visible{background:var(--dsw-alias-button-floating-hover)}.R02xXW_editorPdf{background:var(--dsw-alias-bg-base);flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_editorPdfToolbar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;justify-content:flex-end;padding:6px 8px;display:flex}.R02xXW_editorPdfStage{flex:1;min-height:0;display:flex;position:relative}.R02xXW_editorPdfFrame{background:var(--dsw-alias-bg-base);border:none;flex:1;width:100%;min-height:0}.R02xXW_editorPdfFrameBlocked{pointer-events:none}.R02xXW_editorPdfDragShield{z-index:4;pointer-events:none;background:0 0;position:absolute;inset:0}.R02xXW_editorPdfDragShieldActive{pointer-events:auto}body[data-dsh-tab-dragging] .R02xXW_editorPdfFrame{pointer-events:none!important}body[data-dsh-tab-dragging] .R02xXW_editorPdfDragShield{pointer-events:auto!important}.R02xXW_boundaryError{z-index:50;background:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l2);font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex-direction:column;align-items:flex-start;gap:8px;padding:16px;display:flex;position:fixed;top:0;bottom:0;right:0;overflow:auto}.R02xXW_terminalRetry{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxxs-strong-11);cursor:pointer;border-radius:999px;flex:none;padding:1px 8px}.R02xXW_terminalRetry:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_tabBoundaryError{min-height:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);flex-direction:column;flex:1;align-items:flex-start;gap:8px;padding:12px 16px;display:flex;overflow:auto}.R02xXW_nativeTabHost{flex-direction:column;height:100%;min-height:0;display:flex}.R02xXW_gitEmpty{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);padding:4px 12px 8px}.R02xXW_gitPlaceholder{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-align:center;padding:16px}.R02xXW_gitError{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;padding:8px 12px}.R02xXW_gitDiffTab{flex-direction:column;flex:1;min-width:0;min-height:0;display:flex;overflow:hidden auto}.R02xXW_gitDiffTabHeader{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;display:flex}.R02xXW_gitDiffTabTitle{text-overflow:ellipsis;white-space:nowrap;min-width:0;font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary);flex:1;overflow:hidden}.R02xXW_toggleButton:focus-visible,.R02xXW_bottomClose:focus-visible,.R02xXW_iconButton:focus-visible,.R02xXW_tab:focus-visible,.R02xXW_tabClose:focus-visible,.R02xXW_tabBarPlus:focus-visible,.R02xXW_paneCard:focus-visible,.R02xXW_explorerRow:focus-visible,.R02xXW_explorerRef:focus-visible,.R02xXW_terminalRetry:focus-visible,.R02xXW_editorModeButton:focus-visible,.R02xXW_editorDownloadLink:focus-visible,.R02xXW_editorPptxButton:focus-visible,.R02xXW_editorDocxZoomRange:focus-visible{outline:2px solid var(--dsw-alias-interactive-bg-hover-accent);outline-offset:-1px}@media (prefers-reduced-motion:reduce){.R02xXW_bottomPanel,.R02xXW_bottomPanelHidden,.R02xXW_toggleButton,.R02xXW_tab,.R02xXW_tabBarPlus,.R02xXW_paneCard,.R02xXW_explorerRow,.R02xXW_divider,.R02xXW_dividerRow:after,.R02xXW_dividerCol:after{transition:none;animation:none}}@media (width<=767px){.R02xXW_tab{min-width:48px;max-width:128px}}.R02xXW_openWithLabel{align-items:center;gap:8px;width:100%;min-width:0;display:flex}.R02xXW_openWithName{text-overflow:ellipsis;white-space:nowrap;flex:auto;min-width:0;overflow:hidden}.R02xXW_openWithChevron{color:var(--dsw-alias-label-tertiary);flex:none}.R02xXW_openWithPin{width:16px;height:16px;color:var(--dsw-alias-label-tertiary);cursor:pointer;border-radius:5px;flex:none;justify-content:center;align-items:center;display:inline-flex}.R02xXW_openWithPin:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_openWithPinActive{color:var(--dsw-alias-state-business-primary)}.R02xXW_editorHtmlBlock{margin:8px 0}.R02xXW_editorHtmlBlock img,.R02xXW_editorHtmlBlock video{max-width:100%}.R02xXW_editorHtmlBlock details{margin:4px 0;padding:4px 0}.R02xXW_editorHtmlBlock summary,.R02xXW_editorMd details>summary{cursor:pointer}.R02xXW_tocBar{z-index:7;pointer-events:none;justify-content:flex-end;height:0;display:flex;position:sticky;top:0}.R02xXW_tocButton{pointer-events:auto;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);width:26px;height:26px;color:var(--dsw-alias-label-secondary);cursor:pointer;border-radius:6px;justify-content:center;align-items:center;margin:4px 2px 0 0;padding:0;display:inline-flex}.R02xXW_tocButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_tocPanel{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);width:min(300px,82%);max-height:60vh;box-shadow:var(--dsw-shadow-lv2);pointer-events:auto;border-radius:8px;flex-direction:column;padding:4px;display:flex;position:absolute;top:32px;right:2px;overflow-y:auto}.R02xXW_tocItem{min-width:0;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);text-align:left;cursor:pointer;background:0 0;border:none;border-radius:6px;align-items:baseline;gap:8px;padding:4px 8px;display:flex}.R02xXW_tocItem:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.R02xXW_tocItem[data-level=\"2\"]{padding-left:18px}.R02xXW_tocItem[data-level=\"3\"]{padding-left:28px}.R02xXW_tocItem[data-level=\"4\"]{padding-left:38px}.R02xXW_tocItem[data-level=\"5\"]{padding-left:48px}.R02xXW_tocItem[data-level=\"6\"]{padding-left:58px}.R02xXW_tocItemLevel{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);flex:none}.R02xXW_tocItemText{text-overflow:ellipsis;white-space:nowrap;flex:auto;min-width:0;overflow:hidden}@keyframes R02xXW_dsh-toc-flash{0%,60%{background:var(--dsw-alias-interactive-bg-hover)}to{background:0 0}}.R02xXW_tocFlash{border-radius:4px;animation:1.2s ease-out R02xXW_dsh-toc-flash}.R02xXW_largeFile{flex-direction:column;flex:1;min-height:0;display:flex}.R02xXW_largeFileNotice{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-state-warn-label);background:var(--dsw-alias-state-warn-tertiary);flex:none;align-items:baseline;gap:8px;padding:4px 8px;display:flex}.R02xXW_largeFileDownload{color:inherit;text-decoration:underline}.R02xXW_largeFileNoticeAction{font:inherit;color:inherit;cursor:pointer;background:0 0;border:1px solid;border-radius:4px;margin-left:auto;padding:0 6px}.R02xXW_largeFileNoticeAction:disabled{opacity:.5;cursor:default}.R02xXW_largeFileBody{flex:1;min-height:0;overflow:auto}.R02xXW_largeFileRecords{padding:4px 0}.R02xXW_largeFileList{margin:0;padding:0;list-style:none}.R02xXW_largeFileRecord{gap:8px;padding:2px 8px;display:flex}.R02xXW_largeFileRecordExpanded{background:var(--dsw-alias-bg-layer-1)}.R02xXW_largeFileRecordInvalid{color:var(--dsw-alias-state-error-primary)}.R02xXW_largeFileRecordNo{text-align:right;min-width:4ch;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);user-select:none;flex:none}.R02xXW_largeFileRecordBody{flex:1;min-width:0}.R02xXW_largeFileRecordSummary{text-align:left;width:100%;font:var(--ds-font-family-code);color:var(--dsw-alias-label-primary);white-space:pre;text-overflow:ellipsis;cursor:pointer;background:0 0;border:0;padding:0;font-size:12px;display:block;overflow:hidden}.R02xXW_largeFileRecordSummary:disabled{cursor:default}.R02xXW_largeFileRecordRaw{font:var(--ds-font-family-code);white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere;margin:2px 0 0;font-size:12px}.R02xXW_largeFileRecordTree{font:var(--ds-font-family-code);margin-top:2px;font-size:12px}.R02xXW_largeFileLines{font:var(--ds-font-family-code);white-space:pre;padding:4px 0;font-size:12px}.R02xXW_largeFileLine{gap:8px;padding:0 8px;display:flex}.R02xXW_largeFileLineNo{text-align:right;min-width:5ch;color:var(--dsw-alias-label-tertiary);user-select:none;flex:none}.R02xXW_largeFileLineText{color:var(--dsw-alias-label-primary);flex:none}.R02xXW_largeFilePager{border-top:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);flex:none;align-items:center;gap:4px;padding:2px 8px;display:flex}.R02xXW_largeFilePageLabel{text-align:center;min-width:0;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis;flex:1;overflow:hidden}";
 	const tagId = "dsh-better-sidebar/sidebar.module.css";
 	if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
 		const tag = document.createElement("style");
@@ -23279,242 +23287,242 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		document.head.appendChild(tag);
 	}
 	var sidebar_module_css_default = {
-		"editorPathInput": "_3LeAVa_editorPathInput",
-		"paneEmptyCards": "_3LeAVa_paneEmptyCards",
-		"explorerRow": "_3LeAVa_explorerRow",
-		"explorerActionErrorText": "_3LeAVa_explorerActionErrorText",
-		"editorTreeToggleActive": "_3LeAVa_editorTreeToggleActive",
-		"largeFileDownload": "_3LeAVa_largeFileDownload",
-		"browserStart": "_3LeAVa_browserStart",
-		"mermaidModal": "_3LeAVa_mermaidModal",
-		"tab": "_3LeAVa_tab",
-		"mermaidModalStage": "_3LeAVa_mermaidModalStage",
-		"browserInput": "_3LeAVa_browserInput",
-		"largeFilePager": "_3LeAVa_largeFilePager",
-		"uploadDropZone": "_3LeAVa_uploadDropZone",
-		"workbench": "_3LeAVa_workbench",
-		"explorerSymlink": "_3LeAVa_explorerSymlink",
-		"uploadDropChatHint": "_3LeAVa_uploadDropChatHint",
-		"explorerGitName": "_3LeAVa_explorerGitName",
-		"uploadOverlayStatus": "_3LeAVa_uploadOverlayStatus",
-		"bottomResize": "_3LeAVa_bottomResize",
-		"openWithChevron": "_3LeAVa_openWithChevron",
-		"explorerRowSelected": "_3LeAVa_explorerRowSelected",
-		"editorBannerAction": "_3LeAVa_editorBannerAction",
-		"largeFilePageLabel": "_3LeAVa_largeFilePageLabel",
-		"mermaidMarkdown": "_3LeAVa_mermaidMarkdown",
-		"explorerError": "_3LeAVa_explorerError",
-		"editorGitBarGutter": "_3LeAVa_editorGitBarGutter",
-		"mermaidCopy": "_3LeAVa_mermaidCopy",
-		"editorGitBarAdd": "_3LeAVa_editorGitBarAdd",
-		"paneContent": "_3LeAVa_paneContent",
-		"editorError": "_3LeAVa_editorError",
-		"explorerHeader": "_3LeAVa_explorerHeader",
-		"bottomClose": "_3LeAVa_bottomClose",
-		"editorGitMod": "_3LeAVa_editorGitMod",
-		"explorerRef": "_3LeAVa_explorerRef",
-		"largeFileRecordNo": "_3LeAVa_largeFileRecordNo",
-		"explorerSelectionActions": "_3LeAVa_explorerSelectionActions",
-		"tabList": "_3LeAVa_tabList",
-		"explorerRowRevealed": "_3LeAVa_explorerRowRevealed",
-		"largeFileLine": "_3LeAVa_largeFileLine",
-		"editorGitAdd": "_3LeAVa_editorGitAdd",
-		"editorPdfFrame": "_3LeAVa_editorPdfFrame",
-		"mermaidPendingBar": "_3LeAVa_mermaidPendingBar",
-		"panel": "_3LeAVa_panel",
-		"explorerCopied": "_3LeAVa_explorerCopied",
-		"editorTreePanel": "_3LeAVa_editorTreePanel",
-		"editorBlameHead": "_3LeAVa_editorBlameHead",
-		"explorerRenaming": "_3LeAVa_explorerRenaming",
-		"browserFrame": "_3LeAVa_browserFrame",
-		"largeFileRecordInvalid": "_3LeAVa_largeFileRecordInvalid",
-		"explorerBroken": "_3LeAVa_explorerBroken",
-		"mermaidModalButton": "_3LeAVa_mermaidModalButton",
-		"paneTabHidden": "_3LeAVa_paneTabHidden",
-		"tabBoundaryError": "_3LeAVa_tabBoundaryError",
-		"selectionPopup": "_3LeAVa_selectionPopup",
-		"uploadDropZonePill": "_3LeAVa_uploadDropZonePill",
-		"browserMessage": "_3LeAVa_browserMessage",
-		"orphanedType": "_3LeAVa_orphanedType",
-		"editorGitBarMod": "_3LeAVa_editorGitBarMod",
-		"browserBlockedButton": "_3LeAVa_browserBlockedButton",
-		"mermaidBody": "_3LeAVa_mermaidBody",
-		"openWithLabel": "_3LeAVa_openWithLabel",
-		"mermaidPendingPulse": "_3LeAVa_mermaidPendingPulse",
-		"sandboxStatus": "_3LeAVa_sandboxStatus",
-		"editorPdfFrameBlocked": "_3LeAVa_editorPdfFrameBlocked",
-		"explorerRenameInput": "_3LeAVa_explorerRenameInput",
-		"chipIcon": "_3LeAVa_chipIcon",
-		"dividerRow": "_3LeAVa_dividerRow",
-		"browser": "_3LeAVa_browser",
-		"browserBlockedTitle": "_3LeAVa_browserBlockedTitle",
-		"gitError": "_3LeAVa_gitError",
-		"tabUnreadDot": "_3LeAVa_tabUnreadDot",
-		"editorPdfDragShieldActive": "_3LeAVa_editorPdfDragShieldActive",
-		"tocBar": "_3LeAVa_tocBar",
-		"largeFileBody": "_3LeAVa_largeFileBody",
-		"largeFileRecord": "_3LeAVa_largeFileRecord",
-		"editorGitBarDel": "_3LeAVa_editorGitBarDel",
-		"sandboxStatusText": "_3LeAVa_sandboxStatusText",
-		"explorerHiddenPane": "_3LeAVa_explorerHiddenPane",
-		"uploadDropZoneText": "_3LeAVa_uploadDropZoneText",
-		"editorCmHidden": "_3LeAVa_editorCmHidden",
-		"sandboxDot": "_3LeAVa_sandboxDot",
-		"explorerDirChanged": "_3LeAVa_explorerDirChanged",
-		"explorerHidden": "_3LeAVa_explorerHidden",
-		"browserBlockedDesc": "_3LeAVa_browserBlockedDesc",
-		"editorBody": "_3LeAVa_editorBody",
-		"largeFileLines": "_3LeAVa_largeFileLines",
-		"tabClose": "_3LeAVa_tabClose",
-		"dropRight": "_3LeAVa_dropRight",
-		"paneCard": "_3LeAVa_paneCard",
-		"split": "_3LeAVa_split",
-		"dsh-toc-flash": "_3LeAVa_dsh-toc-flash",
-		"toggleButton": "_3LeAVa_toggleButton",
-		"uploadOverlayCancel": "_3LeAVa_uploadOverlayCancel",
-		"editorGitBarSpacer": "_3LeAVa_editorGitBarSpacer",
-		"editorGitDel": "_3LeAVa_editorGitDel",
-		"splitRow": "_3LeAVa_splitRow",
-		"mediaPreviewVideo": "_3LeAVa_mediaPreviewVideo",
-		"dropDown": "_3LeAVa_dropDown",
-		"editorSearchHint": "_3LeAVa_editorSearchHint",
-		"dropOverlay": "_3LeAVa_dropOverlay",
-		"editorSearchResultDir": "_3LeAVa_editorSearchResultDir",
-		"mediaPreviewAudio": "_3LeAVa_mediaPreviewAudio",
-		"mermaidPending": "_3LeAVa_mermaidPending",
-		"sandboxStatusOn": "_3LeAVa_sandboxStatusOn",
-		"uploadDropArtPrimary": "_3LeAVa_uploadDropArtPrimary",
-		"editorPdf": "_3LeAVa_editorPdf",
-		"explorerRowDropTarget": "_3LeAVa_explorerRowDropTarget",
-		"editorTreePanelFull": "_3LeAVa_editorTreePanelFull",
-		"mediaPreviewNotice": "_3LeAVa_mediaPreviewNotice",
-		"explorerSelectionText": "_3LeAVa_explorerSelectionText",
-		"tabBarPlus": "_3LeAVa_tabBarPlus",
-		"browserBlockedActions": "_3LeAVa_browserBlockedActions",
-		"dividerActive": "_3LeAVa_dividerActive",
-		"dsh-row-in": "_3LeAVa_dsh-row-in",
-		"largeFileLineText": "_3LeAVa_largeFileLineText",
-		"uploadDropHero": "_3LeAVa_uploadDropHero",
-		"mermaidCode": "_3LeAVa_mermaidCode",
-		"browserBlocked": "_3LeAVa_browserBlocked",
-		"gitDiffTabTitle": "_3LeAVa_gitDiffTabTitle",
-		"largeFile": "_3LeAVa_largeFile",
-		"splitCol": "_3LeAVa_splitCol",
-		"mediaPreview": "_3LeAVa_mediaPreview",
-		"editorPdfDragShield": "_3LeAVa_editorPdfDragShield",
-		"dropCenter": "_3LeAVa_dropCenter",
-		"explorerBody": "_3LeAVa_explorerBody",
-		"bottomResizeActive": "_3LeAVa_bottomResizeActive",
-		"explorerDir": "_3LeAVa_explorerDir",
-		"bottomPanel": "_3LeAVa_bottomPanel",
-		"dividerCol": "_3LeAVa_dividerCol",
-		"editorHtml": "_3LeAVa_editorHtml",
-		"explorerRoot": "_3LeAVa_explorerRoot",
-		"mermaidModalToolbar": "_3LeAVa_mermaidModalToolbar",
-		"dockFallback": "_3LeAVa_dockFallback",
-		"uploadOverlayCard": "_3LeAVa_uploadOverlayCard",
-		"uploadOverlay": "_3LeAVa_uploadOverlay",
-		"editorSearchResultLabel": "_3LeAVa_editorSearchResultLabel",
-		"editorModeToggle": "_3LeAVa_editorModeToggle",
-		"gitDiffTab": "_3LeAVa_gitDiffTab",
-		"uploadDropArtAccent": "_3LeAVa_uploadDropArtAccent",
-		"editorTreeResize": "_3LeAVa_editorTreeResize",
-		"tabBar": "_3LeAVa_tabBar",
-		"explorerAppIcon": "_3LeAVa_explorerAppIcon",
-		"iconButton": "_3LeAVa_iconButton",
-		"editorBinary": "_3LeAVa_editorBinary",
-		"tocButton": "_3LeAVa_tocButton",
-		"editorMain": "_3LeAVa_editorMain",
-		"largeFileList": "_3LeAVa_largeFileList",
-		"explorerEmpty": "_3LeAVa_explorerEmpty",
-		"paneTab": "_3LeAVa_paneTab",
-		"mermaidWrap": "_3LeAVa_mermaidWrap",
-		"uploadDropChatCard": "_3LeAVa_uploadDropChatCard",
-		"editorDownloadLink": "_3LeAVa_editorDownloadLink",
-		"largeFileRecordExpanded": "_3LeAVa_largeFileRecordExpanded",
-		"tabBarDrop": "_3LeAVa_tabBarDrop",
-		"editorHtmlBlock": "_3LeAVa_editorHtmlBlock",
-		"tocItemLevel": "_3LeAVa_tocItemLevel",
-		"editorTreeSearch": "_3LeAVa_editorTreeSearch",
-		"uploadOverlayTitle": "_3LeAVa_uploadOverlayTitle",
-		"editorBlameSummary": "_3LeAVa_editorBlameSummary",
-		"editor": "_3LeAVa_editor",
-		"mermaidModalHint": "_3LeAVa_mermaidModalHint",
-		"largeFileRecordSummary": "_3LeAVa_largeFileRecordSummary",
-		"editorTitle": "_3LeAVa_editorTitle",
-		"nativeTabHost": "_3LeAVa_nativeTabHost",
-		"openWithPin": "_3LeAVa_openWithPin",
-		"largeFileNoticeAction": "_3LeAVa_largeFileNoticeAction",
-		"uploadOverlayProgressFill": "_3LeAVa_uploadOverlayProgressFill",
-		"uploadOverlayProgress": "_3LeAVa_uploadOverlayProgress",
-		"largeFileRecordBody": "_3LeAVa_largeFileRecordBody",
-		"explorerActionError": "_3LeAVa_explorerActionError",
-		"explorerAction": "_3LeAVa_explorerAction",
-		"editorPdfStage": "_3LeAVa_editorPdfStage",
-		"editorBinaryNotice": "_3LeAVa_editorBinaryNotice",
-		"editorSearchInput": "_3LeAVa_editorSearchInput",
-		"boundaryError": "_3LeAVa_boundaryError",
-		"editorPptxButton": "_3LeAVa_editorPptxButton",
-		"explorerName": "_3LeAVa_explorerName",
-		"browserBar": "_3LeAVa_browserBar",
-		"chipUnread": "_3LeAVa_chipUnread",
-		"editorHeader": "_3LeAVa_editorHeader",
-		"tabActive": "_3LeAVa_tabActive",
-		"tabBadge": "_3LeAVa_tabBadge",
-		"largeFileLineNo": "_3LeAVa_largeFileLineNo",
-		"editorPlaceholder": "_3LeAVa_editorPlaceholder",
-		"tabTitle": "_3LeAVa_tabTitle",
-		"mermaidViewport": "_3LeAVa_mermaidViewport",
-		"gitEmpty": "_3LeAVa_gitEmpty",
-		"largeFileRecordRaw": "_3LeAVa_largeFileRecordRaw",
-		"mermaidErrorDetail": "_3LeAVa_mermaidErrorDetail",
-		"explorerSelectionBar": "_3LeAVa_explorerSelectionBar",
-		"tabBarRightActions": "_3LeAVa_tabBarRightActions",
-		"editorCm": "_3LeAVa_editorCm",
-		"gitPlaceholder": "_3LeAVa_gitPlaceholder",
-		"editorStatusError": "_3LeAVa_editorStatusError",
-		"tocFlash": "_3LeAVa_tocFlash",
-		"editorSearchResult": "_3LeAVa_editorSearchResult",
-		"dirtyDot": "_3LeAVa_dirtyDot",
-		"divider": "_3LeAVa_divider",
-		"editorErrorHint": "_3LeAVa_editorErrorHint",
-		"dropLeft": "_3LeAVa_dropLeft",
-		"explorer": "_3LeAVa_explorer",
-		"gitDiffTabHeader": "_3LeAVa_gitDiffTabHeader",
-		"largeFileRecordTree": "_3LeAVa_largeFileRecordTree",
-		"mermaidInfo": "_3LeAVa_mermaidInfo",
-		"editorTreeDock": "_3LeAVa_editorTreeDock",
-		"editorBlame": "_3LeAVa_editorBlame",
-		"tocItem": "_3LeAVa_tocItem",
-		"mermaidHeader": "_3LeAVa_mermaidHeader",
-		"mermaidError": "_3LeAVa_mermaidError",
-		"openWithPinActive": "_3LeAVa_openWithPinActive",
-		"paneDrop": "_3LeAVa_paneDrop",
-		"editorErrorCandidates": "_3LeAVa_editorErrorCandidates",
-		"splitChild": "_3LeAVa_splitChild",
-		"panelBody": "_3LeAVa_panelBody",
-		"sandboxStatusOff": "_3LeAVa_sandboxStatusOff",
-		"editorDocxZoomRange": "_3LeAVa_editorDocxZoomRange",
-		"uploadDropMask": "_3LeAVa_uploadDropMask",
-		"openWithName": "_3LeAVa_openWithName",
-		"editorErrorActions": "_3LeAVa_editorErrorActions",
-		"editorMd": "_3LeAVa_editorMd",
-		"bottomPanelHidden": "_3LeAVa_bottomPanelHidden",
-		"editorPdfToolbar": "_3LeAVa_editorPdfToolbar",
-		"sandboxAction": "_3LeAVa_sandboxAction",
-		"editorModeActive": "_3LeAVa_editorModeActive",
-		"editorModeButton": "_3LeAVa_editorModeButton",
-		"editorStatus": "_3LeAVa_editorStatus",
-		"terminalRetry": "_3LeAVa_terminalRetry",
-		"largeFileRecords": "_3LeAVa_largeFileRecords",
-		"pane": "_3LeAVa_pane",
-		"tocPanel": "_3LeAVa_tocPanel",
-		"uploadDropArtCut": "_3LeAVa_uploadDropArtCut",
-		"tocItemText": "_3LeAVa_tocItemText",
-		"editorBanner": "_3LeAVa_editorBanner",
-		"editorGitBar": "_3LeAVa_editorGitBar",
-		"largeFileNotice": "_3LeAVa_largeFileNotice",
-		"dropUp": "_3LeAVa_dropUp"
+		"gitDiffTabHeader": "R02xXW_gitDiffTabHeader",
+		"dividerRow": "R02xXW_dividerRow",
+		"dropUp": "R02xXW_dropUp",
+		"uploadOverlayStatus": "R02xXW_uploadOverlayStatus",
+		"explorerRenaming": "R02xXW_explorerRenaming",
+		"mermaidInfo": "R02xXW_mermaidInfo",
+		"editorPathInput": "R02xXW_editorPathInput",
+		"mermaidBody": "R02xXW_mermaidBody",
+		"bottomPanel": "R02xXW_bottomPanel",
+		"mediaPreviewAudio": "R02xXW_mediaPreviewAudio",
+		"explorerDir": "R02xXW_explorerDir",
+		"editorBanner": "R02xXW_editorBanner",
+		"openWithPinActive": "R02xXW_openWithPinActive",
+		"editorModeButton": "R02xXW_editorModeButton",
+		"mermaidWrap": "R02xXW_mermaidWrap",
+		"editorBlameSummary": "R02xXW_editorBlameSummary",
+		"chipUnread": "R02xXW_chipUnread",
+		"largeFileRecordSummary": "R02xXW_largeFileRecordSummary",
+		"mermaidCode": "R02xXW_mermaidCode",
+		"tocButton": "R02xXW_tocButton",
+		"tocPanel": "R02xXW_tocPanel",
+		"editorGitBarDel": "R02xXW_editorGitBarDel",
+		"sandboxStatusOn": "R02xXW_sandboxStatusOn",
+		"largeFilePageLabel": "R02xXW_largeFilePageLabel",
+		"uploadOverlayProgress": "R02xXW_uploadOverlayProgress",
+		"largeFileList": "R02xXW_largeFileList",
+		"explorerEmpty": "R02xXW_explorerEmpty",
+		"dropRight": "R02xXW_dropRight",
+		"tab": "R02xXW_tab",
+		"editorMain": "R02xXW_editorMain",
+		"editorSearchResultLabel": "R02xXW_editorSearchResultLabel",
+		"editorError": "R02xXW_editorError",
+		"explorerError": "R02xXW_explorerError",
+		"dirtyDot": "R02xXW_dirtyDot",
+		"explorerRowDropTarget": "R02xXW_explorerRowDropTarget",
+		"gitError": "R02xXW_gitError",
+		"editorErrorActions": "R02xXW_editorErrorActions",
+		"bottomResizeActive": "R02xXW_bottomResizeActive",
+		"mediaPreviewVideo": "R02xXW_mediaPreviewVideo",
+		"editorPdfToolbar": "R02xXW_editorPdfToolbar",
+		"editorPptxButton": "R02xXW_editorPptxButton",
+		"gitDiffTabTitle": "R02xXW_gitDiffTabTitle",
+		"largeFileLines": "R02xXW_largeFileLines",
+		"sandboxStatusOff": "R02xXW_sandboxStatusOff",
+		"largeFileNoticeAction": "R02xXW_largeFileNoticeAction",
+		"mediaPreview": "R02xXW_mediaPreview",
+		"splitCol": "R02xXW_splitCol",
+		"editorHtml": "R02xXW_editorHtml",
+		"openWithLabel": "R02xXW_openWithLabel",
+		"editorTreeResize": "R02xXW_editorTreeResize",
+		"explorerAppIcon": "R02xXW_explorerAppIcon",
+		"explorerRow": "R02xXW_explorerRow",
+		"uploadDropHero": "R02xXW_uploadDropHero",
+		"paneDrop": "R02xXW_paneDrop",
+		"tocBar": "R02xXW_tocBar",
+		"tabTitle": "R02xXW_tabTitle",
+		"explorerAction": "R02xXW_explorerAction",
+		"largeFileLine": "R02xXW_largeFileLine",
+		"explorerRenameInput": "R02xXW_explorerRenameInput",
+		"uploadDropChatHint": "R02xXW_uploadDropChatHint",
+		"editorPdfFrame": "R02xXW_editorPdfFrame",
+		"editorHtmlBlock": "R02xXW_editorHtmlBlock",
+		"gitEmpty": "R02xXW_gitEmpty",
+		"explorerSelectionActions": "R02xXW_explorerSelectionActions",
+		"paneEmptyCards": "R02xXW_paneEmptyCards",
+		"largeFileRecordNo": "R02xXW_largeFileRecordNo",
+		"uploadOverlay": "R02xXW_uploadOverlay",
+		"paneContent": "R02xXW_paneContent",
+		"uploadDropZoneText": "R02xXW_uploadDropZoneText",
+		"editorStatusError": "R02xXW_editorStatusError",
+		"browserFrame": "R02xXW_browserFrame",
+		"mermaidModal": "R02xXW_mermaidModal",
+		"splitChild": "R02xXW_splitChild",
+		"terminalRetry": "R02xXW_terminalRetry",
+		"largeFilePager": "R02xXW_largeFilePager",
+		"split": "R02xXW_split",
+		"iconButton": "R02xXW_iconButton",
+		"editorPdf": "R02xXW_editorPdf",
+		"editorPdfDragShieldActive": "R02xXW_editorPdfDragShieldActive",
+		"mermaidCopy": "R02xXW_mermaidCopy",
+		"gitDiffTab": "R02xXW_gitDiffTab",
+		"tabList": "R02xXW_tabList",
+		"mermaidPendingPulse": "R02xXW_mermaidPendingPulse",
+		"sandboxDot": "R02xXW_sandboxDot",
+		"paneTab": "R02xXW_paneTab",
+		"editorPlaceholder": "R02xXW_editorPlaceholder",
+		"tabBarRightActions": "R02xXW_tabBarRightActions",
+		"explorerHeader": "R02xXW_explorerHeader",
+		"editor": "R02xXW_editor",
+		"dsh-row-in": "R02xXW_dsh-row-in",
+		"explorerHidden": "R02xXW_explorerHidden",
+		"editorGitBar": "R02xXW_editorGitBar",
+		"mermaidErrorDetail": "R02xXW_mermaidErrorDetail",
+		"mermaidModalButton": "R02xXW_mermaidModalButton",
+		"largeFileRecordTree": "R02xXW_largeFileRecordTree",
+		"uploadDropArtPrimary": "R02xXW_uploadDropArtPrimary",
+		"uploadDropZone": "R02xXW_uploadDropZone",
+		"paneCard": "R02xXW_paneCard",
+		"editorBinary": "R02xXW_editorBinary",
+		"editorPdfStage": "R02xXW_editorPdfStage",
+		"explorerActionError": "R02xXW_explorerActionError",
+		"explorerCopied": "R02xXW_explorerCopied",
+		"boundaryError": "R02xXW_boundaryError",
+		"editorBlame": "R02xXW_editorBlame",
+		"explorerRowSelected": "R02xXW_explorerRowSelected",
+		"uploadDropArtAccent": "R02xXW_uploadDropArtAccent",
+		"editorPdfDragShield": "R02xXW_editorPdfDragShield",
+		"largeFileRecordExpanded": "R02xXW_largeFileRecordExpanded",
+		"mermaidPendingBar": "R02xXW_mermaidPendingBar",
+		"explorerGitName": "R02xXW_explorerGitName",
+		"dropCenter": "R02xXW_dropCenter",
+		"largeFileRecordRaw": "R02xXW_largeFileRecordRaw",
+		"explorerActionErrorText": "R02xXW_explorerActionErrorText",
+		"editorGitBarMod": "R02xXW_editorGitBarMod",
+		"browserBlockedTitle": "R02xXW_browserBlockedTitle",
+		"editorCm": "R02xXW_editorCm",
+		"editorErrorHint": "R02xXW_editorErrorHint",
+		"largeFile": "R02xXW_largeFile",
+		"editorSearchResult": "R02xXW_editorSearchResult",
+		"nativeTabHost": "R02xXW_nativeTabHost",
+		"explorerRowRevealed": "R02xXW_explorerRowRevealed",
+		"mermaidModalHint": "R02xXW_mermaidModalHint",
+		"browserStart": "R02xXW_browserStart",
+		"browserBlockedDesc": "R02xXW_browserBlockedDesc",
+		"largeFileDownload": "R02xXW_largeFileDownload",
+		"tabBadge": "R02xXW_tabBadge",
+		"dockFallback": "R02xXW_dockFallback",
+		"tabBarPlus": "R02xXW_tabBarPlus",
+		"workbench": "R02xXW_workbench",
+		"chipIcon": "R02xXW_chipIcon",
+		"editorGitAdd": "R02xXW_editorGitAdd",
+		"bottomResize": "R02xXW_bottomResize",
+		"browserMessage": "R02xXW_browserMessage",
+		"editorTreeToggleActive": "R02xXW_editorTreeToggleActive",
+		"toggleButton": "R02xXW_toggleButton",
+		"editorBannerAction": "R02xXW_editorBannerAction",
+		"largeFileRecord": "R02xXW_largeFileRecord",
+		"editorSearchHint": "R02xXW_editorSearchHint",
+		"tabActive": "R02xXW_tabActive",
+		"sandboxStatus": "R02xXW_sandboxStatus",
+		"mermaidHeader": "R02xXW_mermaidHeader",
+		"editorTreeDock": "R02xXW_editorTreeDock",
+		"mermaidPending": "R02xXW_mermaidPending",
+		"openWithChevron": "R02xXW_openWithChevron",
+		"sandboxStatusText": "R02xXW_sandboxStatusText",
+		"tabClose": "R02xXW_tabClose",
+		"orphanedType": "R02xXW_orphanedType",
+		"tocItem": "R02xXW_tocItem",
+		"editorGitDel": "R02xXW_editorGitDel",
+		"sandboxAction": "R02xXW_sandboxAction",
+		"tocFlash": "R02xXW_tocFlash",
+		"pane": "R02xXW_pane",
+		"browserBlockedButton": "R02xXW_browserBlockedButton",
+		"panelBody": "R02xXW_panelBody",
+		"editorDownloadLink": "R02xXW_editorDownloadLink",
+		"editorPdfFrameBlocked": "R02xXW_editorPdfFrameBlocked",
+		"divider": "R02xXW_divider",
+		"dividerActive": "R02xXW_dividerActive",
+		"explorerDirChanged": "R02xXW_explorerDirChanged",
+		"explorerName": "R02xXW_explorerName",
+		"explorerRef": "R02xXW_explorerRef",
+		"dropLeft": "R02xXW_dropLeft",
+		"tabUnreadDot": "R02xXW_tabUnreadDot",
+		"explorerBroken": "R02xXW_explorerBroken",
+		"tabBar": "R02xXW_tabBar",
+		"mermaidError": "R02xXW_mermaidError",
+		"tocItemText": "R02xXW_tocItemText",
+		"mermaidViewport": "R02xXW_mermaidViewport",
+		"explorer": "R02xXW_explorer",
+		"mermaidModalStage": "R02xXW_mermaidModalStage",
+		"browser": "R02xXW_browser",
+		"editorCmHidden": "R02xXW_editorCmHidden",
+		"dropDown": "R02xXW_dropDown",
+		"explorerSelectionText": "R02xXW_explorerSelectionText",
+		"editorSearchResultDir": "R02xXW_editorSearchResultDir",
+		"uploadOverlayCard": "R02xXW_uploadOverlayCard",
+		"mediaPreviewNotice": "R02xXW_mediaPreviewNotice",
+		"paneTabHidden": "R02xXW_paneTabHidden",
+		"explorerSelectionBar": "R02xXW_explorerSelectionBar",
+		"editorBody": "R02xXW_editorBody",
+		"editorGitBarSpacer": "R02xXW_editorGitBarSpacer",
+		"editorModeToggle": "R02xXW_editorModeToggle",
+		"uploadDropMask": "R02xXW_uploadDropMask",
+		"tabBoundaryError": "R02xXW_tabBoundaryError",
+		"editorDocxZoomRange": "R02xXW_editorDocxZoomRange",
+		"uploadDropArtCut": "R02xXW_uploadDropArtCut",
+		"mermaidMarkdown": "R02xXW_mermaidMarkdown",
+		"dividerCol": "R02xXW_dividerCol",
+		"editorTitle": "R02xXW_editorTitle",
+		"editorStatus": "R02xXW_editorStatus",
+		"largeFileRecordInvalid": "R02xXW_largeFileRecordInvalid",
+		"editorGitBarGutter": "R02xXW_editorGitBarGutter",
+		"browserBlockedActions": "R02xXW_browserBlockedActions",
+		"largeFileBody": "R02xXW_largeFileBody",
+		"tabBarDrop": "R02xXW_tabBarDrop",
+		"openWithName": "R02xXW_openWithName",
+		"dsh-toc-flash": "R02xXW_dsh-toc-flash",
+		"editorGitBarAdd": "R02xXW_editorGitBarAdd",
+		"browserBlocked": "R02xXW_browserBlocked",
+		"editorMd": "R02xXW_editorMd",
+		"editorTreePanel": "R02xXW_editorTreePanel",
+		"uploadDropZonePill": "R02xXW_uploadDropZonePill",
+		"gitPlaceholder": "R02xXW_gitPlaceholder",
+		"selectionPopup": "R02xXW_selectionPopup",
+		"editorGitMod": "R02xXW_editorGitMod",
+		"browserInput": "R02xXW_browserInput",
+		"uploadOverlayProgressFill": "R02xXW_uploadOverlayProgressFill",
+		"editorBlameHead": "R02xXW_editorBlameHead",
+		"largeFileLineNo": "R02xXW_largeFileLineNo",
+		"openWithPin": "R02xXW_openWithPin",
+		"uploadOverlayTitle": "R02xXW_uploadOverlayTitle",
+		"explorerHiddenPane": "R02xXW_explorerHiddenPane",
+		"explorerSymlink": "R02xXW_explorerSymlink",
+		"editorModeActive": "R02xXW_editorModeActive",
+		"uploadDropChatCard": "R02xXW_uploadDropChatCard",
+		"panel": "R02xXW_panel",
+		"mermaidModalToolbar": "R02xXW_mermaidModalToolbar",
+		"tocItemLevel": "R02xXW_tocItemLevel",
+		"dropOverlay": "R02xXW_dropOverlay",
+		"explorerBody": "R02xXW_explorerBody",
+		"editorBinaryNotice": "R02xXW_editorBinaryNotice",
+		"explorerRoot": "R02xXW_explorerRoot",
+		"largeFileNotice": "R02xXW_largeFileNotice",
+		"largeFileRecordBody": "R02xXW_largeFileRecordBody",
+		"editorTreeSearch": "R02xXW_editorTreeSearch",
+		"editorErrorCandidates": "R02xXW_editorErrorCandidates",
+		"splitRow": "R02xXW_splitRow",
+		"bottomClose": "R02xXW_bottomClose",
+		"browserBar": "R02xXW_browserBar",
+		"editorHeader": "R02xXW_editorHeader",
+		"editorSearchInput": "R02xXW_editorSearchInput",
+		"editorTreePanelFull": "R02xXW_editorTreePanelFull",
+		"largeFileLineText": "R02xXW_largeFileLineText",
+		"bottomPanelHidden": "R02xXW_bottomPanelHidden",
+		"uploadOverlayCancel": "R02xXW_uploadOverlayCancel",
+		"largeFileRecords": "R02xXW_largeFileRecords"
 	};
 	// src/client/editor-git-gutter.ts
 	/**
@@ -35150,43 +35158,10 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			"[ ]": tags$1.squareBracket
 		})
 	] });
-	function defaultKeyword(label, type) {
-		return {
-			label,
-			type,
-			boost: -1
-		};
-	}
 	/**
-	Returns a completion source that provides keyword completion for
-	the given SQL dialect.
+	Represents an SQL dialect.
 	*/
-	function keywordCompletionSource(dialect, upperCase = false, build) {
-		return completeKeywords(dialect.dialect.words, upperCase, build || defaultKeyword);
-	}
-	/**
-	Returns a completion sources that provides schema-based completion
-	for the given configuration.
-	*/
-	function schemaCompletionSource(config) {
-		return config.schema ? completeFromSchema(config.schema, config.tables, config.schemas, config.defaultTable, config.defaultSchema, config.dialect || StandardSQL) : () => null;
-	}
-	function schemaCompletion(config) {
-		return config.schema ? (config.dialect || StandardSQL).language.data.of({ autocomplete: schemaCompletionSource(config) }) : [];
-	}
-	/**
-	SQL language support for the given SQL dialect, with keyword
-	completion, and, if provided, schema-based completion as extra
-	extensions.
-	*/
-	function sql(config = {}) {
-		let lang = config.dialect || StandardSQL;
-		return new LanguageSupport(lang.language, [schemaCompletion(config), lang.language.data.of({ autocomplete: keywordCompletionSource(lang, config.upperCaseKeywords, config.keywordCompletion) })]);
-	}
-	/**
-	The standard SQL dialect.
-	*/
-	const StandardSQL = /*@__PURE__*/ class SQLDialect {
+	var SQLDialect = class SQLDialect {
 		constructor(dialect, language, spec) {
 			this.dialect = dialect;
 			this.language = language;
@@ -35236,7 +35211,44 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			});
 			return new SQLDialect(d, language, spec);
 		}
-	}.define({});
+	};
+	function defaultKeyword(label, type) {
+		return {
+			label,
+			type,
+			boost: -1
+		};
+	}
+	/**
+	Returns a completion source that provides keyword completion for
+	the given SQL dialect.
+	*/
+	function keywordCompletionSource(dialect, upperCase = false, build) {
+		return completeKeywords(dialect.dialect.words, upperCase, build || defaultKeyword);
+	}
+	/**
+	Returns a completion sources that provides schema-based completion
+	for the given configuration.
+	*/
+	function schemaCompletionSource(config) {
+		return config.schema ? completeFromSchema(config.schema, config.tables, config.schemas, config.defaultTable, config.defaultSchema, config.dialect || StandardSQL) : () => null;
+	}
+	function schemaCompletion(config) {
+		return config.schema ? (config.dialect || StandardSQL).language.data.of({ autocomplete: schemaCompletionSource(config) }) : [];
+	}
+	/**
+	SQL language support for the given SQL dialect, with keyword
+	completion, and, if provided, schema-based completion as extra
+	extensions.
+	*/
+	function sql(config = {}) {
+		let lang = config.dialect || StandardSQL;
+		return new LanguageSupport(lang.language, [schemaCompletion(config), lang.language.data.of({ autocomplete: keywordCompletionSource(lang, config.upperCaseKeywords, config.keywordCompletion) })]);
+	}
+	/**
+	The standard SQL dialect.
+	*/
+	const StandardSQL = /*@__PURE__*/ SQLDialect.define({});
 	// node_modules/@lezer/java/dist/index.js
 	const javaHighlighting = styleTags({
 		null: tags$1.null,
@@ -46335,7 +46347,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			this.inAttributeName = true;
 			this.attributeIsType = false;
 			this.attrValue = "";
-			this.indentOf = 1e400;
+			this.indentOf = Infinity;
 			this.indentToken = "";
 		}
 		copy() {
@@ -51584,7 +51596,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		};
 	}
 	// node_modules/dompurify/dist/purify.es.mjs
-	/*! @license DOMPurify 3.5.1 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.1/LICENSE */
+	/*! @license DOMPurify 3.5.2 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.2/LICENSE */
 	function _OverloadYield(e, d) {
 		this.v = e, this.k = d;
 	}
@@ -51593,26 +51605,26 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e];
 		return n;
 	}
-	function _iterableToArrayLimit(r, t) {
-		var e = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"];
-		if (Array.isArray(r) && (null == e || e === ("undefined" != typeof Symbol && [][Symbol.iterator]) || e === []["@@iterator"])) return r;
-		if (null != e) {
-			var l, n, i, a, u = [], o = !0, f = !1;
+	function _iterableToArrayLimit(r, l) {
+		var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"];
+		if (Array.isArray(r) && (null == t || t === ("undefined" != typeof Symbol && [][Symbol.iterator]) || t === []["@@iterator"])) return r;
+		if (null != t) {
+			var e, n, i, a, o = [], u = !0, f = !1;
 			try {
-				if (i = (e = e.call(r)).next, 0 === t) {
-					if (Object(e) !== e) return;
-					o = !1;
-				} else for (; !(o = (l = i.call(e)).done) && (u.push(l.value), u.length !== t); o = !0);
+				if (i = (t = t.call(r)).next, 0 === l) {
+					if (Object(t) !== t) return;
+					u = !1;
+				} else for (; !(u = (e = i.call(t)).done) && (o.push(e.value), o.length !== l); u = !0);
 			} catch (r) {
 				f = !0, n = r;
 			} finally {
 				try {
-					if (!o && null != e.return && (a = e.return(), Object(a) !== a)) return;
+					if (!u && null != (a = t.return) && (a = a.call(t), Object(a) !== a)) return;
 				} finally {
 					if (f) throw n;
 				}
 			}
-			return u;
+			return o;
 		}
 	}
 	function _nonIterableRest() {
@@ -51679,28 +51691,20 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	const entries = Object.entries;
 	const objectKeys = Object.keys;
 	const setPrototypeOf = Object.setPrototypeOf;
-	const isFrozen = Object.isFrozen;
 	const getPrototypeOf = Object.getPrototypeOf;
 	const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-	let freeze = Object.freeze;
-	let seal = Object.seal;
-	let create = Object.create;
-	let _ref = typeof Reflect !== "undefined" && Reflect;
-	let apply = _ref.apply;
-	let construct = _ref.construct;
-	if (!freeze) freeze = function freeze(x) {
-		return x;
-	};
-	if (!seal) seal = function seal(x) {
-		return x;
-	};
-	if (!apply) apply = function apply(func, thisArg) {
-		for (var _len = arguments.length, args = new Array(_len > 2 ? _len - 2 : 0), _key = 2; _key < _len; _key++) args[_key - 2] = arguments[_key];
-		return func.apply(thisArg, args);
-	};
-	if (!construct) construct = function construct(Func) {
-		for (var _len2 = arguments.length, args = new Array(_len2 > 1 ? _len2 - 1 : 0), _key2 = 1; _key2 < _len2; _key2++) args[_key2 - 1] = arguments[_key2];
-		return new Func(...args);
+	const freeze = Object.freeze;
+	const seal = Object.seal;
+	const create = Object.create;
+	const apply = Reflect.apply;
+	const construct = Reflect.construct;
+	const NODE_TYPE = {
+		element: 1,
+		text: 3,
+		processingInstruction: 7,
+		comment: 8,
+		document: 9,
+		documentFragment: 11
 	};
 	const arrayForEach = unapply(Array.prototype.forEach);
 	const arrayLastIndexOf = unapply(Array.prototype.lastIndexOf);
@@ -51742,7 +51746,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	*/
 	function unapply(func) {
 		return function(thisArg) {
-			for (var _len3 = arguments.length, args = new Array(_len3 > 1 ? _len3 - 1 : 0), _key3 = 1; _key3 < _len3; _key3++) args[_key3 - 1] = arguments[_key3];
+			for (var _len = arguments.length, args = new Array(_len > 1 ? _len - 1 : 0), _key = 1; _key < _len; _key++) args[_key - 1] = arguments[_key];
 			return apply(func, thisArg, args);
 		};
 	}
@@ -51754,7 +51758,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	*/
 	function unconstruct(Func) {
 		return function() {
-			for (var _len4 = arguments.length, args = new Array(_len4), _key4 = 0; _key4 < _len4; _key4++) args[_key4] = arguments[_key4];
+			for (var _len2 = arguments.length, args = new Array(_len2), _key2 = 0; _key2 < _len2; _key2++) args[_key2] = arguments[_key2];
 			return construct(Func, args);
 		};
 	}
@@ -51768,31 +51772,27 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	*/
 	function addToSet(set, array) {
 		let transformCaseFunc = arguments.length > 2 && arguments[2] !== void 0 ? arguments[2] : stringToLowerCase;
-		if (setPrototypeOf) setPrototypeOf(set, null);
+		setPrototypeOf(set, null);
 		if (!arrayIsArray(array)) return set;
 		let l = array.length;
 		while (l--) {
-			let element = array[l];
-			if (typeof element === "string") {
-				const lcElement = transformCaseFunc(element);
-				if (lcElement !== element) {
-					if (!isFrozen(array)) array[l] = lcElement;
-					element = lcElement;
-				}
-			}
-			set[element] = true;
+			const element = array[l];
+			set[typeof element === "string" ? transformCaseFunc(element) : element] = true;
 		}
 		return set;
 	}
 	/**
-	* Clean up an array to harden against CSPP
+	* Copy an array to harden against CSPP: holes are filled with null, so a
+	* polluted Array.prototype index cannot show through. The caller's array is
+	* left untouched.
 	*
-	* @param array - The array to be cleaned.
-	* @returns The cleaned version of the array
+	* @param array - The array to be copied.
+	* @returns The cleaned copy of the array
 	*/
 	function cleanArray(array) {
-		for (let index = 0; index < array.length; index++) if (!objectHasOwnProperty(array, index)) array[index] = null;
-		return array;
+		const copy = [];
+		for (let index = 0; index < array.length; index++) copy[index] = objectHasOwnProperty(array, index) ? array[index] : null;
+		return copy;
 	}
 	/**
 	* Shallow clone an object
@@ -51802,15 +51802,13 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	*/
 	function clone(object) {
 		const newObject = create(null);
-		for (const _ref2 of entries(object)) {
-			var _ref3 = _slicedToArray(_ref2, 2);
-			const property = _ref3[0];
-			const value = _ref3[1];
-			if (objectHasOwnProperty(object, property)) {
-				if (arrayIsArray(value)) newObject[property] = cleanArray(value);
-				else if (value && typeof value === "object" && value.constructor === Object) newObject[property] = clone(value);
-				else newObject[property] = value;
-			}
+		for (const _ref of entries(object)) {
+			var _ref2 = _slicedToArray(_ref, 2);
+			const property = _ref2[0];
+			const value = _ref2[1];
+			if (arrayIsArray(value)) newObject[property] = cleanArray(value);
+			else if (value && typeof value === "object" && value.constructor === Object) newObject[property] = clone(value);
+			else newObject[property] = value;
 		}
 		return newObject;
 	}
@@ -52167,7 +52165,6 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		"semantics",
 		"annotation",
 		"annotation-xml",
-		"mprescripts",
 		"none"
 	]);
 	const text = freeze(["#text"]);
@@ -52552,6 +52549,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	const ERB_EXPR = seal(/<%[\w\W]*|^[\w\W]*%>/g);
 	const TMPLIT_EXPR = seal(/\${[\w\W]*/g);
 	const TMPL_MARKER = seal(/{{|}}|\${|<%|%>/);
+	const TMPL_MARKER_TRAILING = seal(/[{}%$<]+$/g);
 	const NON_WHITESPACE = seal(/[^\t\n\f\r ]/);
 	const NUL = seal(/\u0000/g);
 	const DATA_ATTR = seal(/^data-[\-\w.\u00B7-\uFFFF]+$/);
@@ -52568,14 +52566,309 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	const SELF_CLOSING_TAG = seal(/\/>/i);
 	const ATTR_VALUE_BREAKOUT = seal(/((--!?|])>)|<\/(style|script|title|xmp|textarea|noscript|iframe|noembed|noframes)/i);
 	const LEADING_WHITESPACE = seal(/^[\r\n\t ]+/);
-	const NODE_TYPE = {
-		element: 1,
-		text: 3,
-		processingInstruction: 7,
-		comment: 8,
-		document: 9,
-		documentFragment: 11
-	};
+	/**
+	* What the in-place machinery needs from the DOMPurify instance it serves.
+	* The DOM accessors are the instance's cached, clobber-safe ones. The
+	* functions below them read state that changes with every sanitize() call,
+	* or reach back into the walk.
+	*/
+	/**
+	* Everything IN_PLACE needs beyond the normal walk: the caller's tree is
+	* live, so nodes that leave it have to be disarmed, nodes the walk missed
+	* have to be caught up on, and a tree that cannot be returned has to be
+	* emptied.
+	*
+	* @param env the owning instance's accessors and callbacks
+	* @returns the in-place helpers
+	*/
+	function createInPlaceSanitizer(env) {
+		const getAttributes = env.getAttributes, getChildNodes = env.getChildNodes, getParentNode = env.getParentNode, getShadowRoot = env.getShadowRoot, removeChild = env.removeChild, MutationObserver = env.MutationObserver, readNodeType = env.readNodeType, readNodeName = env.readNodeName, isDocumentFragment = env.isDocumentFragment, stripAttributeNode = env.stripAttributeNode, isPatchLinkageAttribute = env.isPatchLinkageAttribute, transformCase = env.transformCase, isAllowedAttribute = env.isAllowedAttribute, isSafeForXml = env.isSafeForXml, getRemoved = env.getRemoved, createNodeIterator = env.createNodeIterator, sanitizeNode = env.sanitizeNode, runShadowNodeHooks = env.runShadowNodeHooks;
+		let visitedNodes = null;
+		let returnCounts = null;
+		const saveTracking = function saveTracking() {
+			return {
+				visitedNodes,
+				returnCounts
+			};
+		};
+		const startTracking = function startTracking() {
+			visitedNodes = setCreate();
+			returnCounts = mapCreate();
+		};
+		const restoreTracking = function restoreTracking(saved) {
+			visitedNodes = saved.visitedNodes;
+			returnCounts = saved.returnCounts;
+		};
+		/**
+		* Iterative depth-first walk, so deep trees cannot overflow the call stack,
+		* reading through the cached getters, so clobbering cannot hide children.
+		* When `visit` returns false, the node's children are skipped. With
+		* `intoShadow`, open shadow roots are walked after their host's children.
+		*
+		* @param root where to start
+		* @param visit called for every node
+		* @param intoShadow whether to enter open shadow roots
+		*/
+		const walkTree = function walkTree(root, visit) {
+			let intoShadow = arguments.length > 2 && arguments[2] !== void 0 ? arguments[2] : false;
+			const stack = [root];
+			while (stack.length > 0) {
+				const node = stack.pop();
+				if (visit(node) === false) continue;
+				if (intoShadow && readNodeType(node) === NODE_TYPE.element) {
+					const shadowRoot = getShadowRoot(node);
+					if (isDocumentFragment(shadowRoot)) stack.push(shadowRoot);
+				}
+				const childNodes = getChildNodes(node);
+				if (childNodes) for (let i = childNodes.length - 1; i >= 0; --i) stack.push(childNodes[i]);
+			}
+		};
+		/**
+		* Removes an element's attributes without book-keeping. Used to neutralize
+		* nodes discarded from an in-place tree.
+		*
+		* @param element the element to strip
+		* @param keepAllowed whether attributes on the allowlist stay
+		*/
+		const stripAttributes = function stripAttributes(element, keepAllowed) {
+			const attributes = getAttributes(element);
+			if (!attributes) return;
+			for (let i = attributes.length - 1; i >= 0; --i) {
+				const attribute = attributes[i];
+				const name = attribute && attribute.name;
+				if (typeof name === "string" && !(keepAllowed && isAllowedAttribute(name))) stripAttributeNode(element, attribute, name);
+			}
+		};
+		/**
+		* Strips disallowed attributes from every element of a discarded subtree,
+		* so a handler that is already queued (a loading image) cannot fire.
+		*
+		* @param root the root of a removed subtree
+		*/
+		const neutralizeSubtree = function neutralizeSubtree(root) {
+			walkTree(root, (node) => {
+				if (readNodeType(node) === NODE_TYPE.element) stripAttributes(node, true);
+			});
+		};
+		/**
+		* Fail-closed teardown of an in-place root: strip every disallowed attribute
+		* in the subtree first, so nothing armed is left behind, then remove all
+		* children and the root's own attributes.
+		*
+		* @param root the in-place root to empty
+		*/
+		const neutralizeRoot = function neutralizeRoot(root) {
+			neutralizeSubtree(root);
+			const childNodes = getChildNodes(root);
+			if (childNodes) arrayForEach(arraySlice(childNodes), (child) => {
+				try {
+					removeChild(root, child);
+				} catch (_) {}
+			});
+			if (readNodeType(root) === NODE_TYPE.element) stripAttributes(root, false);
+		};
+		/**
+		* All nodes under `root`, root first, including open shadow roots. Template
+		* content is not entered, it is inert.
+		*
+		* @param root the in-place root
+		* @return the nodes
+		*/
+		const collectLiveNodes = function collectLiveNodes(root) {
+			const nodes = [];
+			walkTree(root, (node) => {
+				nodes.push(node);
+			}, true);
+			return nodes;
+		};
+		/**
+		* Watches every <selectedcontent> under the in-place root. The engine
+		* re-mirrors the selected <option> into it whenever the walk changes the
+		* selection, and drops the previous copy armed and otherwise out of reach.
+		*
+		* @param before the root's nodes, collected before the walk
+		* @return the observer, or null if there is nothing to watch
+		*/
+		const observeMirrorTargets = function observeMirrorTargets(before) {
+			let observer = null;
+			if (!MutationObserver) return observer;
+			arrayForEach(before, (node) => {
+				if (readNodeType(node) === NODE_TYPE.element && transformCase(readNodeName(node)) === "selectedcontent") {
+					observer = observer || new MutationObserver(() => void 0);
+					observer.observe(node, { childList: true });
+				}
+			});
+			return observer;
+		};
+		/**
+		* Neutralizes every mirror copy that entered or left a watched
+		* <selectedcontent>, wherever it is now.
+		*
+		* @param observer the observer from observeMirrorTargets
+		*/
+		const neutralizeMirrorCopies = function neutralizeMirrorCopies(observer) {
+			arrayForEach(observer.takeRecords(), (record) => {
+				arrayForEach(record.addedNodes, neutralizeSubtree);
+				arrayForEach(record.removedNodes, neutralizeSubtree);
+			});
+			observer.disconnect();
+		};
+		/**
+		* Strips disallowed attributes from every element that was under the
+		* in-place root when the call started and no longer is, whatever removed
+		* or moved it.
+		*
+		* @param root the in-place root
+		* @param before the root's nodes, collected before the walk
+		*/
+		const neutralizeEscapedElements = function neutralizeEscapedElements(root, before) {
+			const reachable = setCreate();
+			arrayForEach(collectLiveNodes(root), (node) => {
+				if (readNodeType(node) === NODE_TYPE.element) setAdd(reachable, node);
+			});
+			arrayForEach(before, (node) => {
+				if (readNodeType(node) === NODE_TYPE.element && !setHas(reachable, node)) stripAttributes(node, true);
+			});
+		};
+		/**
+		* Neutralizes everything that left the in-place tree during the call: what
+		* DOMPurify removed, and what hooks or custom elements removed or moved out.
+		*
+		* @param root the in-place root
+		* @param before the root's nodes, collected before the walk
+		* @return true if the root itself was removed
+		*/
+		const neutralizeDiscarded = function neutralizeDiscarded(root, before) {
+			let rootRemoved = false;
+			arrayForEach(getRemoved(), (entry) => {
+				if (entry.element) {
+					rootRemoved = rootRemoved || entry.element === root;
+					neutralizeSubtree(entry.element);
+				}
+			});
+			neutralizeEscapedElements(root, before);
+			return rootRemoved;
+		};
+		/**
+		* Fail-closed teardown of an in-place tree that cannot be returned: empties
+		* the root and neutralizes everything that was under it, open shadow roots
+		* included.
+		*
+		* @param root the in-place root
+		* @param before the root's nodes, collected before the walk
+		*/
+		const failClosed = function failClosed(root, before) {
+			neutralizeRoot(root);
+			neutralizeDiscarded(root, before);
+		};
+		const MAX_UNVISITED_ROUNDS = 8;
+		const TREE_KEPT_CHANGING = "the tree kept changing during in-place sanitization; refusing to return it";
+		/**
+		* Records that _sanitizeElements processed `node`. No-op outside IN_PLACE.
+		* Fails closed when a node that left the tree comes back too often.
+		*
+		* @param node the node being processed
+		*/
+		const markVisited = function markVisited(node) {
+			if (!visitedNodes) return;
+			setAdd(visitedNodes, node);
+			const returns = mapGet(returnCounts, node);
+			if (returns === void 0) return;
+			if (returns >= MAX_UNVISITED_ROUNDS) throw typeErrorCreate(TREE_KEPT_CHANGING);
+			mapSet(returnCounts, node, returns + 1);
+		};
+		/**
+		* Forgets that `node` was processed: it was removed or detached. If a hook
+		* or custom element puts it back, sanitizeUnvisitedNodes handles it again.
+		*
+		* @param node the node that left the tree
+		*/
+		const unmarkVisited = function unmarkVisited(node) {
+			if (!visitedNodes) return;
+			setDelete(visitedNodes, node);
+			if (mapGet(returnCounts, node) === void 0) mapSet(returnCounts, node, 0);
+		};
+		/**
+		* One sanitizeUnvisitedNodes pass over the root or an open shadow root.
+		*
+		* @param container the root or an open shadow root
+		* @param inShadow whether container is a shadow root
+		* @param root the in-place root
+		* @param original the root's nodes collected before the walk, as a set
+		*/
+		const sanitizeUnvisitedIn = function sanitizeUnvisitedIn(container, inShadow, root, original) {
+			const iterator = createNodeIterator(container);
+			let node;
+			while (node = iterator.nextNode()) {
+				if (!setHas(original, node) || setHas(visitedNodes, node)) continue;
+				if (inShadow) runShadowNodeHooks(node);
+				sanitizeNode(node, root);
+			}
+		};
+		return {
+			saveTracking,
+			startTracking,
+			restoreTracking,
+			markVisited,
+			unmarkVisited,
+			neutralizeSubtree,
+			neutralizePatchLinkage: function neutralizePatchLinkage(root) {
+				if (!isSafeForXml()) return;
+				walkTree(root, (node) => {
+					const nodeType = readNodeType(node);
+					if (nodeType === NODE_TYPE.processingInstruction || nodeType === NODE_TYPE.comment && regExpTest(COMMENT_MARKUP_PROBE, node.data)) {
+						const parentNode = node === root ? null : getParentNode(node);
+						if (parentNode) {
+							arrayPush(getRemoved(), { element: node });
+							removeChild(parentNode, node);
+						}
+						return false;
+					}
+					if (nodeType === NODE_TYPE.element) {
+						const element = node;
+						const lcTag = transformCase(readNodeName(node));
+						try {
+							if (element.hasAttribute && element.hasAttribute("patchsrc")) element.removeAttribute("patchsrc");
+							if (element.hasAttribute && element.hasAttribute("for") && isPatchLinkageAttribute("for", lcTag)) element.removeAttribute("for");
+						} catch (_) {}
+					}
+					return true;
+				});
+			},
+			collectLiveNodes,
+			observeMirrorTargets,
+			neutralizeMirrorCopies,
+			sanitizeUnvisitedNodes: function sanitizeUnvisitedNodes(root, before) {
+				const visited = visitedNodes;
+				let original = null;
+				const getOriginal = () => {
+					if (!original) {
+						original = setCreate();
+						arrayForEach(before, (beforeNode) => {
+							setAdd(original, beforeNode);
+						});
+					}
+					return original;
+				};
+				for (let round = 0;; round++) {
+					const live = collectLiveNodes(root);
+					const containers = [root];
+					let pending = false;
+					arrayForEach(live, (node) => {
+						if (readNodeType(node) === NODE_TYPE.documentFragment) arrayPush(containers, node);
+						else if (!pending && !setHas(visited, node)) pending = setHas(getOriginal(), node);
+					});
+					if (!pending) return;
+					if (round >= MAX_UNVISITED_ROUNDS) throw typeErrorCreate(TREE_KEPT_CHANGING);
+					arrayForEach(containers, (container, index) => {
+						sanitizeUnvisitedIn(container, index > 0, root, getOriginal());
+					});
+				}
+			},
+			neutralizeDiscarded,
+			failClosed
+		};
+	}
 	const LITERAL_TEXT_ELEMENTS = freeze(addToSet({}, [
 		"style",
 		"script",
@@ -52678,7 +52971,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 	function createDOMPurify() {
 		let window = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : getGlobal();
 		const DOMPurify = (root) => createDOMPurify(root);
-		DOMPurify.version = "3.5.1";
+		DOMPurify.version = "3.5.2";
 		DOMPurify.removed = [];
 		if (!window || !window.document || window.document.nodeType !== NODE_TYPE.document || !window.Element) {
 			DOMPurify.isSupported = false;
@@ -52686,13 +52979,12 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		}
 		let document = window.document;
 		const originalDocument = document;
-		const currentScript = originalDocument.currentScript;
 		const HTMLTemplateElement = window.HTMLTemplateElement, Node = window.Node, Element = window.Element, NodeFilter = window.NodeFilter, DOMParser = window.DOMParser, MutationObserver = window.MutationObserver, trustedTypes = window.trustedTypes;
 		const ElementPrototype = Element.prototype;
-		const remove = lookupGetter(ElementPrototype, "remove");
 		const removeChild = lookupGetter(ElementPrototype, "removeChild");
 		const removeAttributeNode = lookupGetter(ElementPrototype, "removeAttributeNode");
 		const getNextSibling = lookupGetter(ElementPrototype, "nextSibling");
+		const closest = lookupGetter(ElementPrototype, "closest");
 		const getChildNodes = lookupGetter(ElementPrototype, "childNodes");
 		const getParentNode = lookupGetter(ElementPrototype, "parentNode");
 		const getShadowRoot = lookupGetter(ElementPrototype, "shadowRoot");
@@ -52706,6 +52998,8 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		const _readNodeName = function _readNodeName(node) {
 			return getNodeName ? getNodeName(node) : node.nodeName;
 		};
+		const hostScript = originalDocument.currentScript;
+		const currentScript = hostScript && getNodeName && stringToLowerCase(getNodeName(hostScript)) === "script" ? hostScript : null;
 		const getNamespaceURI = lookupAccessor(ElementPrototype, "namespaceURI");
 		const _readNamespaceURI = function _readNamespaceURI(element) {
 			return getNamespaceURI ? getNamespaceURI(element) : element.namespaceURI;
@@ -52725,26 +53019,23 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		const _assertNotInTrustedTypesPolicy = function _assertNotInTrustedTypesPolicy() {
 			if (IN_TRUSTED_TYPES_POLICY > 0) throw typeErrorCreate("A configured TRUSTED_TYPES_POLICY callback (createHTML or createScriptURL) must not call DOMPurify.sanitize, as that causes infinite recursion. Do not pass a policy whose callbacks wrap DOMPurify as TRUSTED_TYPES_POLICY; see the \"DOMPurify and Trusted Types\" section of the README.");
 		};
-		const _createTrustedHTML = function _createTrustedHTML(html) {
+		const _callTrustedTypesPolicy = function _callTrustedTypesPolicy(method, value) {
 			_assertNotInTrustedTypesPolicy();
 			IN_TRUSTED_TYPES_POLICY++;
 			try {
-				return trustedTypesPolicy.createHTML(html);
+				return trustedTypesPolicy[method](value);
 			} finally {
 				IN_TRUSTED_TYPES_POLICY--;
 			}
+		};
+		const _createTrustedHTML = function _createTrustedHTML(html) {
+			return _callTrustedTypesPolicy("createHTML", html);
+		};
+		const _createTrustedScriptURL = function _createTrustedScriptURL(scriptUrl) {
+			return _callTrustedTypesPolicy("createScriptURL", scriptUrl);
 		};
 		const _signOutput = function _signOutput(html) {
 			return trustedTypesPolicy && RETURN_TRUSTED_TYPE ? _createTrustedHTML(html) : html;
-		};
-		const _createTrustedScriptURL = function _createTrustedScriptURL(scriptUrl) {
-			_assertNotInTrustedTypesPolicy();
-			IN_TRUSTED_TYPES_POLICY++;
-			try {
-				return trustedTypesPolicy.createScriptURL(scriptUrl);
-			} finally {
-				IN_TRUSTED_TYPES_POLICY--;
-			}
 		};
 		const _getDefaultTrustedTypesPolicy = function _getDefaultTrustedTypesPolicy() {
 			if (!defaultTrustedTypesPolicyResolved) {
@@ -52759,7 +53050,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		/**
 		* Expose whether this browser supports running the full DOMPurify.
 		*/
-		DOMPurify.isSupported = typeof entries === "function" && typeof getParentNode === "function" && implementation && implementation.createHTMLDocument !== void 0;
+		DOMPurify.isSupported = Boolean(implementation) && typeof implementation.createDocument === "function";
 		const MUSTACHE_EXPR$1 = MUSTACHE_EXPR, ERB_EXPR$1 = ERB_EXPR, TMPLIT_EXPR$1 = TMPLIT_EXPR, DATA_ATTR$1 = DATA_ATTR, ARIA_ATTR$1 = ARIA_ATTR, IS_SCRIPT_OR_DATA$1 = IS_SCRIPT_OR_DATA, ATTR_WHITESPACE$1 = ATTR_WHITESPACE, CUSTOM_ELEMENT$1 = CUSTOM_ELEMENT;
 		let IS_ALLOWED_URI$1 = IS_ALLOWED_URI;
 		/**
@@ -52784,20 +53075,8 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		let CUSTOM_ELEMENT_HANDLING = null;
 		let FORBID_TAGS = null;
 		let FORBID_ATTR = null;
-		const EXTRA_ELEMENT_HANDLING = Object.seal(create(null, {
-			tagCheck: {
-				writable: true,
-				configurable: false,
-				enumerable: true,
-				value: null
-			},
-			attributeCheck: {
-				writable: true,
-				configurable: false,
-				enumerable: true,
-				value: null
-			}
-		}));
+		let extraTagCheck = null;
+		let extraAttrCheck = null;
 		let ALLOW_ARIA_ATTR = true;
 		let ALLOW_DATA_ATTR = true;
 		let ALLOW_UNKNOWN_PROTOCOLS = false;
@@ -52817,8 +53096,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		const SANITIZE_NAMED_PROPS_PREFIX = "user-content-";
 		let KEEP_CONTENT = true;
 		let IN_PLACE = false;
-		let IN_PLACE_VISITED = null;
-		let IN_PLACE_RETURNS = null;
+		let SANITIZED_SHADOW_ROOTS = null;
 		let USE_PROFILES = false;
 		let FORBID_CONTENTS = null;
 		const DEFAULT_FORBID_CONTENTS = addToSet({}, [
@@ -52879,7 +53157,6 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 		const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 		let NAMESPACE = HTML_NAMESPACE;
-		let IS_EMPTY_INPUT = false;
 		let ALLOWED_NAMESPACES = null;
 		const DEFAULT_ALLOWED_NAMESPACES = addToSet({}, [
 			MATHML_NAMESPACE,
@@ -52991,17 +53268,17 @@ globalThis.__dshChunks__["editor"] = (require) => {
 					addToSet(ALLOWED_ATTR, xml);
 				}
 			}
-			EXTRA_ELEMENT_HANDLING.tagCheck = null;
-			EXTRA_ELEMENT_HANDLING.attributeCheck = null;
+			extraTagCheck = null;
+			extraAttrCheck = null;
 			if (objectHasOwnProperty(cfg, "ADD_TAGS")) {
-				if (typeof cfg.ADD_TAGS === "function") EXTRA_ELEMENT_HANDLING.tagCheck = cfg.ADD_TAGS;
+				if (typeof cfg.ADD_TAGS === "function") extraTagCheck = cfg.ADD_TAGS;
 				else if (arrayIsArray(cfg.ADD_TAGS)) {
 					if (ALLOWED_TAGS === DEFAULT_ALLOWED_TAGS) ALLOWED_TAGS = cloneSet(ALLOWED_TAGS);
 					addToSet(ALLOWED_TAGS, cfg.ADD_TAGS, transformCaseFunc);
 				}
 			}
 			if (objectHasOwnProperty(cfg, "ADD_ATTR")) {
-				if (typeof cfg.ADD_ATTR === "function") EXTRA_ELEMENT_HANDLING.attributeCheck = cfg.ADD_ATTR;
+				if (typeof cfg.ADD_ATTR === "function") extraAttrCheck = cfg.ADD_ATTR;
 				else if (arrayIsArray(cfg.ADD_ATTR)) {
 					if (ALLOWED_ATTR === DEFAULT_ALLOWED_ATTR) ALLOWED_ATTR = cloneSet(ALLOWED_ATTR);
 					addToSet(ALLOWED_ATTR, cfg.ADD_ATTR, transformCaseFunc);
@@ -53115,13 +53392,10 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		*/
 		const _forceRemove = function _forceRemove(node) {
 			arrayPush(DOMPurify.removed, { element: node });
-			_unmarkVisited(node);
-			try {
-				getParentNode(node).removeChild(node);
-			} catch (_) {
-				remove(node);
-				if (!getParentNode(node)) throw typeErrorCreate("a node selected for removal could not be detached from its tree and cannot be safely returned; refusing to sanitize in place");
-			}
+			inPlaceTree.unmarkVisited(node);
+			const parentNode = node ? getParentNode(node) : null;
+			if (!parentNode) throw typeErrorCreate("a node selected for removal could not be detached from its tree and cannot be safely returned; refusing to sanitize in place");
+			removeChild(parentNode, node);
 		};
 		/**
 		* Removes an Attr node as that exact node, without book-keeping. Name-based
@@ -53141,23 +53415,6 @@ globalThis.__dshChunks__["editor"] = (require) => {
 					element.removeAttribute(name);
 				} catch (_) {}
 			}
-		};
-		/**
-		* Fail-closed teardown of an in-place root: strip every disallowed attribute
-		* in the subtree first, so nothing armed is left behind, then remove all
-		* children and the root's own attributes.
-		*
-		* @param root the in-place root to empty
-		*/
-		const _neutralizeRoot = function _neutralizeRoot(root) {
-			_neutralizeSubtree(root);
-			const childNodes = getChildNodes(root);
-			if (childNodes) arrayForEach(arraySlice(childNodes), (child) => {
-				try {
-					removeChild(root, child);
-				} catch (_) {}
-			});
-			if (_readNodeType(root) === NODE_TYPE.element) _stripAttributes(root, false);
 		};
 		/**
 		* Removes an attribute, preferably as its exact Attr node: name-based
@@ -53192,230 +53449,6 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			}
 		};
 		/**
-		* Removes an element's attributes without book-keeping. Used to neutralize
-		* nodes discarded from an in-place tree.
-		*
-		* @param element the element to strip
-		* @param keepAllowed whether attributes on the allowlist stay
-		*/
-		const _stripAttributes = function _stripAttributes(element, keepAllowed) {
-			const attributes = getAttributes(element);
-			if (!attributes) return;
-			for (let i = attributes.length - 1; i >= 0; --i) {
-				const attribute = attributes[i];
-				const name = attribute && attribute.name;
-				if (typeof name === "string" && !(keepAllowed && ALLOWED_ATTR[transformCaseFunc(name)])) _stripAttributeNode(element, attribute, name);
-			}
-		};
-		/**
-		* Iterative depth-first walk, so deep trees cannot overflow the call stack,
-		* reading through the cached getters, so clobbering cannot hide children.
-		* When `visit` returns false, the node's children are skipped. With
-		* `intoShadow`, open shadow roots are walked after their host's children.
-		*
-		* @param root where to start
-		* @param visit called for every node
-		* @param intoShadow whether to enter open shadow roots
-		*/
-		const _walkTree = function _walkTree(root, visit) {
-			let intoShadow = arguments.length > 2 && arguments[2] !== void 0 ? arguments[2] : false;
-			const stack = [root];
-			while (stack.length > 0) {
-				const node = stack.pop();
-				if (visit(node) === false) continue;
-				if (intoShadow && _readNodeType(node) === NODE_TYPE.element) {
-					const shadowRoot = getShadowRoot(node);
-					if (_isDocumentFragment(shadowRoot)) stack.push(shadowRoot);
-				}
-				const childNodes = getChildNodes(node);
-				if (childNodes) for (let i = childNodes.length - 1; i >= 0; --i) stack.push(childNodes[i]);
-			}
-		};
-		/**
-		* Strips disallowed attributes from every element of a discarded subtree,
-		* so a handler that is already queued (a loading image) cannot fire.
-		*
-		* @param root the root of a removed subtree
-		*/
-		const _neutralizeSubtree = function _neutralizeSubtree(root) {
-			_walkTree(root, (node) => {
-				if (_readNodeType(node) === NODE_TYPE.element) _stripAttributes(node, true);
-			});
-		};
-		/**
-		* All nodes under `root`, root first, including open shadow roots. Template
-		* content is not entered, it is inert.
-		*
-		* @param root the in-place root
-		* @return the nodes
-		*/
-		const _collectLiveNodes = function _collectLiveNodes(root) {
-			const nodes = [];
-			_walkTree(root, (node) => {
-				nodes.push(node);
-			}, true);
-			return nodes;
-		};
-		/**
-		* Watches every <selectedcontent> under the in-place root. The engine
-		* re-mirrors the selected <option> into it whenever the walk changes the
-		* selection, and drops the previous copy armed and otherwise out of reach.
-		*
-		* @param before the root's nodes, collected before the walk
-		* @return the observer, or null if there is nothing to watch
-		*/
-		const _observeMirrorTargets = function _observeMirrorTargets(before) {
-			let observer = null;
-			if (!MutationObserver) return observer;
-			arrayForEach(before, (node) => {
-				if (_readNodeType(node) === NODE_TYPE.element && transformCaseFunc(_readNodeName(node)) === "selectedcontent") {
-					observer = observer || new MutationObserver(() => void 0);
-					observer.observe(node, { childList: true });
-				}
-			});
-			return observer;
-		};
-		/**
-		* Neutralizes every mirror copy that entered or left a watched
-		* <selectedcontent>, wherever it is now.
-		*
-		* @param observer the observer from _observeMirrorTargets
-		*/
-		const _neutralizeMirrorCopies = function _neutralizeMirrorCopies(observer) {
-			arrayForEach(observer.takeRecords(), (record) => {
-				arrayForEach(record.addedNodes, _neutralizeSubtree);
-				arrayForEach(record.removedNodes, _neutralizeSubtree);
-			});
-			observer.disconnect();
-		};
-		/**
-		* Strips disallowed attributes from every element that was under the
-		* in-place root when the call started and no longer is, whatever removed
-		* or moved it.
-		*
-		* @param root the in-place root
-		* @param before the root's nodes, collected before the walk
-		*/
-		const _neutralizeEscapedElements = function _neutralizeEscapedElements(root, before) {
-			const reachable = setCreate();
-			arrayForEach(_collectLiveNodes(root), (node) => {
-				if (_readNodeType(node) === NODE_TYPE.element) setAdd(reachable, node);
-			});
-			arrayForEach(before, (node) => {
-				if (_readNodeType(node) === NODE_TYPE.element && !setHas(reachable, node)) _stripAttributes(node, true);
-			});
-		};
-		/**
-		* Neutralizes everything that left the in-place tree during the call: what
-		* DOMPurify removed, and what hooks or custom elements removed or moved out.
-		*
-		* @param root the in-place root
-		* @param before the root's nodes, collected before the walk
-		* @return true if the root itself was removed
-		*/
-		const _neutralizeDiscarded = function _neutralizeDiscarded(root, before) {
-			let rootRemoved = false;
-			arrayForEach(DOMPurify.removed, (entry) => {
-				if (entry.element) {
-					rootRemoved = rootRemoved || entry.element === root;
-					_neutralizeSubtree(entry.element);
-				}
-			});
-			_neutralizeEscapedElements(root, before);
-			return rootRemoved;
-		};
-		/**
-		* Fail-closed teardown of an in-place tree that cannot be returned: empties
-		* the root and neutralizes everything that was under it, open shadow roots
-		* included.
-		*
-		* @param root the in-place root
-		* @param before the root's nodes, collected before the walk
-		*/
-		const _failClosed = function _failClosed(root, before) {
-			_neutralizeRoot(root);
-			_neutralizeDiscarded(root, before);
-		};
-		const MAX_UNVISITED_ROUNDS = 8;
-		/**
-		* The walk only moves forward, so a node moved to a position it already
-		* passed is never visited. Give every original node that is still in the
-		* tree but unvisited the normal treatment, hooks included. Nodes created
-		* during the call are left alone. Fails closed if the tree keeps changing.
-		*
-		* @param root the in-place root
-		* @param before the root's nodes, collected before the walk
-		*/
-		const _sanitizeUnvisitedNodes = function _sanitizeUnvisitedNodes(root, before) {
-			const visited = IN_PLACE_VISITED;
-			let original = null;
-			const getOriginal = () => {
-				if (!original) {
-					original = setCreate();
-					arrayForEach(before, (beforeNode) => {
-						setAdd(original, beforeNode);
-					});
-				}
-				return original;
-			};
-			for (let round = 0;; round++) {
-				const live = _collectLiveNodes(root);
-				const containers = [root];
-				let pending = false;
-				arrayForEach(live, (node) => {
-					if (_readNodeType(node) === NODE_TYPE.documentFragment) arrayPush(containers, node);
-					else if (!pending && !setHas(visited, node)) pending = setHas(getOriginal(), node);
-				});
-				if (!pending) return;
-				if (round >= MAX_UNVISITED_ROUNDS) throw typeErrorCreate("the tree kept changing during in-place sanitization; refusing to return it");
-				arrayForEach(containers, (container, index) => {
-					_sanitizeUnvisitedIn(container, index > 0, root, getOriginal());
-				});
-			}
-		};
-		/**
-		* One _sanitizeUnvisitedNodes pass over the root or an open shadow root.
-		*
-		* @param container the root or an open shadow root
-		* @param inShadow whether container is a shadow root
-		* @param root the in-place root
-		* @param original the root's nodes collected before the walk, as a set
-		*/
-		const _sanitizeUnvisitedIn = function _sanitizeUnvisitedIn(container, inShadow, root, original) {
-			const iterator = _createNodeIterator(container);
-			let node;
-			while (node = iterator.nextNode()) {
-				if (!setHas(original, node) || setHas(IN_PLACE_VISITED, node)) continue;
-				if (inShadow) _executeHooks(hooks.uponSanitizeShadowNode, node, null);
-				_sanitizeNode(node, root);
-			}
-		};
-		/**
-		* Records that _sanitizeElements processed `node`. No-op outside IN_PLACE.
-		* Fails closed when a node that left the tree comes back too often.
-		*
-		* @param node the node being processed
-		*/
-		const _markVisited = function _markVisited(node) {
-			if (!IN_PLACE_VISITED) return;
-			setAdd(IN_PLACE_VISITED, node);
-			const returns = mapGet(IN_PLACE_RETURNS, node);
-			if (returns === void 0) return;
-			if (returns >= MAX_UNVISITED_ROUNDS) throw typeErrorCreate("the tree kept changing during in-place sanitization; refusing to return it");
-			mapSet(IN_PLACE_RETURNS, node, returns + 1);
-		};
-		/**
-		* Forgets that `node` was processed: it was removed or detached. If a hook
-		* or custom element puts it back, _sanitizeUnvisitedNodes handles it again.
-		*
-		* @param node the node that left the tree
-		*/
-		const _unmarkVisited = function _unmarkVisited(node) {
-			if (!IN_PLACE_VISITED) return;
-			setDelete(IN_PLACE_VISITED, node);
-			if (mapGet(IN_PLACE_RETURNS, node) === void 0) mapSet(IN_PLACE_RETURNS, node, 0);
-		};
-		/**
 		* Patch-linkage attributes (declarative partial updates): `patchsrc`
 		* always, `for` everywhere except on <label> and <output>. Gated on
 		* SAFE_FOR_XML. Shared by the IN_PLACE pre-pass and _isValidAttribute.
@@ -53429,37 +53462,40 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			if (lcName === "patchsrc") return true;
 			return lcName === "for" && lcTag !== "label" && lcTag !== "output";
 		};
+		const inPlaceTree = createInPlaceSanitizer({
+			getAttributes,
+			getChildNodes,
+			getParentNode,
+			getShadowRoot,
+			removeChild,
+			MutationObserver,
+			readNodeType: _readNodeType,
+			readNodeName: _readNodeName,
+			isDocumentFragment: (value) => _isDocumentFragment(value),
+			stripAttributeNode: _stripAttributeNode,
+			isPatchLinkageAttribute: _isPatchLinkageAttribute,
+			transformCase: (name) => transformCaseFunc(name),
+			isAllowedAttribute: (name) => Boolean(ALLOWED_ATTR[transformCaseFunc(name)]),
+			isSafeForXml: () => SAFE_FOR_XML,
+			getRemoved: () => DOMPurify.removed,
+			createNodeIterator: (root) => _createNodeIterator(root),
+			sanitizeNode(node, root) {
+				_sanitizeNode(node, root);
+			},
+			runShadowNodeHooks(node) {
+				_executeHooks(hooks.uponSanitizeShadowNode, node, null);
+			}
+		});
 		/**
-		* IN_PLACE pre-pass: sever all patch linkage before the walk, so no patch
-		* can fire mid-walk into a part of the tree the walker already passed.
-		* Removes range markers (processing instructions, comments with markup)
-		* and strips linkage attributes. It cannot undo a patch that already fired.
+		* Takes the FORCE_BODY marker out again. Works on the real body: the walk
+		* root is <html> under WHOLE_DOCUMENT, and for DOM input the body may be
+		* replaced by the caller's own.
 		*
-		* TODO: if the shipped feature can patch through `for` on <label>/<output>,
-		* drop that pair here too.
-		*
-		* @param root the in-place root to sweep
+		* @param body the body of the freshly parsed document
 		*/
-		const _neutralizePatchLinkage = function _neutralizePatchLinkage(root) {
-			if (!SAFE_FOR_XML) return;
-			_walkTree(root, (node) => {
-				const nodeType = _readNodeType(node);
-				if (nodeType === NODE_TYPE.processingInstruction || nodeType === NODE_TYPE.comment && regExpTest(COMMENT_MARKUP_PROBE, node.data)) {
-					try {
-						remove(node);
-					} catch (_) {}
-					return false;
-				}
-				if (nodeType === NODE_TYPE.element) {
-					const element = node;
-					const lcTag = transformCaseFunc(_readNodeName(node));
-					try {
-						if (element.hasAttribute && element.hasAttribute("patchsrc")) element.removeAttribute("patchsrc");
-						if (element.hasAttribute && element.hasAttribute("for") && _isPatchLinkageAttribute("for", lcTag)) element.removeAttribute("for");
-					} catch (_) {}
-				}
-				return true;
-			});
+		const _removeForceBodyMarker = function _removeForceBodyMarker(body) {
+			const marker = getChildNodes(body)[0];
+			if (marker && stringToLowerCase(_readNodeName(marker)) === "remove") _forceRemove(marker);
 		};
 		/**
 		* _initDocument
@@ -53483,10 +53519,11 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			if (!doc || !doc.documentElement) {
 				doc = implementation.createDocument(NAMESPACE, "template", null);
 				try {
-					doc.documentElement.innerHTML = IS_EMPTY_INPUT ? emptyHTML : dirtyPayload;
+					doc.documentElement.innerHTML = dirtyPayload;
 				} catch (_) {}
 			}
 			const body = doc.body || doc.documentElement;
+			if (FORCE_BODY) _removeForceBodyMarker(body);
 			if (dirty && leadingWhitespace) body.insertBefore(document.createTextNode(leadingWhitespace), body.childNodes[0] || null);
 			if (NAMESPACE === HTML_NAMESPACE) return getElementsByTagName.call(doc, WHOLE_DOCUMENT ? "html" : "body")[0];
 			return WHOLE_DOCUMENT ? doc.documentElement : body;
@@ -53537,6 +53574,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			});
 		};
 		const TABLE_STRUCTURE = "table,tbody,thead,tfoot,tr,colgroup";
+		const TABLE_REORDERING_PARTS = "caption caption,caption col,caption colgroup,caption tbody,caption td,caption tfoot,caption th,caption thead,caption tr,td caption,td col,td colgroup,td tbody,td td,td tfoot,td th,td thead,td tr,th caption,th col,th colgroup,th tbody,th td,th tfoot,th th,th thead,th tr";
 		const TABLE_CONTENT = addToSet({}, [
 			"caption",
 			"colgroup",
@@ -53578,6 +53616,41 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			});
 		};
 		/**
+		* Whether a table part sits inside a cell or caption with no table between,
+		* a shape the parser repairs by closing the cell or caption and moving the
+		* text that follows.
+		*
+		* @param root The root whose table nesting should be checked.
+		* @return true if the parser would reorder table content on a reparse
+		*/
+		const _tablePartReorders = function _tablePartReorders(root) {
+			var _root$querySelectorAl2;
+			if (PARSER_MEDIA_TYPE === "application/xhtml+xml") return false;
+			const parts = (_root$querySelectorAl2 = root.querySelectorAll) === null || _root$querySelectorAl2 === void 0 ? void 0 : _root$querySelectorAl2.call(root, TABLE_REORDERING_PARTS);
+			if (!parts || parts.length === 0) return false;
+			let reorders = false;
+			arrayForEach(parts, (part) => {
+				if (reorders) return;
+				const parent = getParentNode(part);
+				const nearest = parent && _readNodeType(parent) === NODE_TYPE.element ? closest(parent, "table,caption,td,th") : null;
+				if (nearest && stringToLowerCase(_readNodeName(nearest)) !== "table") reorders = true;
+			});
+			return reorders;
+		};
+		const MARKER_TAIL_CHARS = "{}%$<";
+		const MARKER_HEAD_CHARS = "{}%>";
+		/**
+		* Whether any two text nodes could complete a marker if reordering brought
+		* them together.
+		*
+		* @param trailing characters ending text nodes
+		* @param leading characters starting text nodes
+		* @return true if a marker pair is possible
+		*/
+		const _mayFormMarker = function _mayFormMarker(trailing, leading) {
+			return stringIndexOf(trailing, "{") !== -1 && stringIndexOf(leading, "{") !== -1 || stringIndexOf(trailing, "}") !== -1 && stringIndexOf(leading, "}") !== -1 || stringIndexOf(trailing, "$") !== -1 && stringIndexOf(leading, "{") !== -1 || stringIndexOf(trailing, "<") !== -1 && stringIndexOf(leading, "%") !== -1 || stringIndexOf(trailing, "%") !== -1 && stringIndexOf(leading, ">") !== -1;
+		};
+		/**
 		* Normalizes `node` and strips template expressions from its own character
 		* data. Template contents and shadow roots are not entered, their own
 		* _sanitizeShadowDOM call scrubs them.
@@ -53589,6 +53662,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			node.normalize();
 			const walker = _createNodeIterator(node, true);
 			let previousText = null;
+			const trailingHalfNodes = [];
+			let trailingChars = "";
+			let leadingChars = "";
 			let currentNode = walker.nextNode();
 			while (currentNode) {
 				let data = currentNode.data;
@@ -53601,6 +53677,13 @@ globalThis.__dshChunks__["editor"] = (require) => {
 					currentNode.data = data;
 				}
 				if (data && _readNodeType(currentNode) === NODE_TYPE.text) {
+					const first = data[0];
+					const last = data.slice(-1);
+					if (stringIndexOf(MARKER_TAIL_CHARS, last) !== -1) {
+						trailingChars += last;
+						arrayPush(trailingHalfNodes, currentNode);
+					}
+					if (stringIndexOf(MARKER_HEAD_CHARS, first) !== -1) leadingChars += first;
 					if (previousText) {
 						const tail = previousText.data;
 						const boundary = tail[tail.length - 1] + data[0];
@@ -53610,6 +53693,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 				}
 				currentNode = walker.nextNode();
 			}
+			if (_mayFormMarker(trailingChars, leadingChars) && _tablePartReorders(node)) arrayForEach(trailingHalfNodes, (textNode) => {
+				textNode.data = stringReplace(textNode.data, TMPL_MARKER_TRAILING, "");
+			});
 		};
 		/**
 		* Detects DOM clobbering on a form, the only element whose named children
@@ -53762,8 +53848,8 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		*/
 		const _handleHookDetachedNode = function _handleHookDetachedNode(currentNode, root) {
 			if (currentNode === root || getParentNode(currentNode) !== null) return false;
-			if (IN_PLACE) _neutralizeSubtree(currentNode);
-			_unmarkVisited(currentNode);
+			if (IN_PLACE) inPlaceTree.neutralizeSubtree(currentNode);
+			inPlaceTree.unmarkVisited(currentNode);
 			return true;
 		};
 		/**
@@ -53776,7 +53862,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 		* @return true if node was killed, false if left alive
 		*/
 		const _sanitizeElements = function _sanitizeElements(currentNode, root) {
-			_markVisited(currentNode);
+			inPlaceTree.markVisited(currentNode);
 			_executeHooks(hooks.beforeSanitizeElements, currentNode, null);
 			if (_handleHookDetachedNode(currentNode, root)) return true;
 			if (_isClobbered(currentNode)) {
@@ -53795,7 +53881,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 				_forceRemove(currentNode);
 				return true;
 			}
-			if ((FORBID_TAGS[tagName] || !(EXTRA_ELEMENT_HANDLING.tagCheck instanceof Function && EXTRA_ELEMENT_HANDLING.tagCheck(tagName)) && !ALLOWED_TAGS[tagName]) && _sanitizeDisallowedNode(currentNode, tagName, root)) return true;
+			if ((FORBID_TAGS[tagName] || !ALLOWED_TAGS[tagName] && !(extraTagCheck && extraTagCheck(tagName))) && _sanitizeDisallowedNode(currentNode, tagName, root)) return true;
 			if (nodeType === NODE_TYPE.element && !_checkValidNamespace(currentNode)) {
 				_forceRemove(currentNode);
 				return true;
@@ -53827,10 +53913,9 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			if (FORBID_ATTR[lcName]) return false;
 			if (_isPatchLinkageAttribute(lcName, lcTag)) return false;
 			if (SANITIZE_DOM && (lcName === "id" || lcName === "name") && (value in document || value in formElement)) return false;
-			const nameIsPermitted = ALLOWED_ATTR[lcName] || EXTRA_ELEMENT_HANDLING.attributeCheck instanceof Function && EXTRA_ELEMENT_HANDLING.attributeCheck(lcName, lcTag);
 			if (ALLOW_DATA_ATTR && regExpTest(DATA_ATTR$1, lcName)) return true;
 			if (ALLOW_ARIA_ATTR && regExpTest(ARIA_ATTR$1, lcName)) return true;
-			if (!nameIsPermitted) return _isBasicCustomElement(lcTag) && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.tagNameCheck, lcTag) && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.attributeNameCheck, lcName, lcTag) || lcName === "is" && CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.tagNameCheck, value);
+			if (!(ALLOWED_ATTR[lcName] || extraAttrCheck && extraAttrCheck(lcName, lcTag))) return _isBasicCustomElement(lcTag) && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.tagNameCheck, lcTag) && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.attributeNameCheck, lcName, lcTag) || lcName === "is" && CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements && _matchesNameCheck(CUSTOM_ELEMENT_HANDLING.tagNameCheck, value);
 			if (URI_SAFE_ATTRIBUTES[lcName]) return true;
 			const compactValue = stringReplace(value, ATTR_WHITESPACE$1, "");
 			if (regExpTest(IS_ALLOWED_URI$1, compactValue)) return true;
@@ -53999,11 +54084,37 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			if (_isDocumentFragment(node.content)) _sanitizeShadowDOM2(node.content);
 		};
 		/**
+		* The engine copies the selected <option> into <selectedcontent>, and
+		* copies it again whenever the walk changes the selection, e.g. by removing
+		* a wrapper around the option. A copy made after the walk passed
+		* <selectedcontent> holds whatever the option held at that moment, so
+		* every surviving copy gets a pass of its own once the walk is done.
+		* Nothing to do unless a configuration allows the element; IN_PLACE has
+		* its own handling, see in-place.ts.
+		*
+		* @param root the walk root or a template's content
+		*/
+		const _sanitizeMirrorCopies = function _sanitizeMirrorCopies(root) {
+			var _root$querySelectorAl3;
+			if (!ALLOWED_TAGS.selectedcontent && !extraTagCheck) return;
+			const mirrors = (_root$querySelectorAl3 = root.querySelectorAll) === null || _root$querySelectorAl3 === void 0 ? void 0 : _root$querySelectorAl3.call(root, "selectedcontent");
+			if (!mirrors || mirrors.length === 0) return;
+			arrayForEach(arraySlice(mirrors), (mirror) => {
+				const iterator = _createNodeIterator(mirror);
+				let node = iterator.nextNode();
+				while (node = iterator.nextNode()) _sanitizeNode(node, mirror);
+			});
+		};
+		const _isSanitizedShadowRoot = function _isSanitizedShadowRoot(shadowRoot) {
+			return SANITIZED_SHADOW_ROOTS !== null && setHas(SANITIZED_SHADOW_ROOTS, shadowRoot);
+		};
+		/**
 		* _sanitizeShadowDOM
 		*
 		* @param fragment to iterate over recursively
 		*/
 		const _sanitizeShadowDOM2 = function _sanitizeShadowDOM(fragment) {
+			if (SANITIZED_SHADOW_ROOTS) setAdd(SANITIZED_SHADOW_ROOTS, fragment);
 			let shadowNode = null;
 			const shadowIterator = _createNodeIterator(fragment);
 			_executeHooks(hooks.beforeSanitizeShadowDOM, fragment, null);
@@ -54012,12 +54123,13 @@ globalThis.__dshChunks__["editor"] = (require) => {
 				_sanitizeNode(shadowNode, fragment);
 				if (_readNodeType(shadowNode) === NODE_TYPE.element) {
 					const innerSr = getShadowRoot(shadowNode);
-					if (_isDocumentFragment(innerSr)) {
+					if (_isDocumentFragment(innerSr) && !_isSanitizedShadowRoot(innerSr)) {
 						_sanitizeAttachedShadowRoots(innerSr);
 						_sanitizeShadowDOM2(innerSr);
 					}
 				}
 			}
+			_sanitizeMirrorCopies(fragment);
 			if (SAFE_FOR_TEMPLATES) _scrubOwnCharacterData(fragment);
 			_executeHooks(hooks.afterSanitizeShadowDOM, fragment, null);
 		};
@@ -54036,7 +54148,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			while (stack.length > 0) {
 				const item = stack.pop();
 				if (item.shadow) {
-					_sanitizeShadowDOM2(item.shadow);
+					if (!_isSanitizedShadowRoot(item.shadow)) _sanitizeShadowDOM2(item.shadow);
 					continue;
 				}
 				const node = item.node;
@@ -54074,8 +54186,7 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			let importedNode = null;
 			let currentNode = null;
 			let returnNode = null;
-			IS_EMPTY_INPUT = !dirty;
-			if (IS_EMPTY_INPUT) dirty = "<!-->";
+			if (!dirty) dirty = "";
 			if (typeof dirty !== "string" && !_isNode(dirty)) {
 				dirty = stringifyValue(dirty);
 				if (typeof dirty !== "string") throw typeErrorCreate("dirty is not a string, aborting");
@@ -54089,25 +54200,24 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			DOMPurify.removed = [];
 			const inPlace = IN_PLACE && typeof dirty !== "string" && _isNode(dirty);
 			let inPlaceNodes = [];
-			const outerVisited = IN_PLACE_VISITED;
-			const outerReturns = IN_PLACE_RETURNS;
+			const outerTracking = inPlaceTree.saveTracking();
+			SANITIZED_SHADOW_ROOTS = _isNode(dirty) ? setCreate() : null;
 			if (inPlace) {
-				_neutralizePatchLinkage(dirty);
-				inPlaceNodes = _collectLiveNodes(dirty);
+				inPlaceTree.neutralizePatchLinkage(dirty);
+				inPlaceNodes = inPlaceTree.collectLiveNodes(dirty);
 				const nn = _readNodeName(dirty);
 				if (typeof nn === "string") {
 					const tagName = transformCaseFunc(nn);
 					if (!ALLOWED_TAGS[tagName] || FORBID_TAGS[tagName]) {
-						_failClosed(dirty, inPlaceNodes);
+						inPlaceTree.failClosed(dirty, inPlaceNodes);
 						throw typeErrorCreate("root node is forbidden and cannot be sanitized in-place");
 					}
 				}
 				if (_isClobbered(dirty)) {
-					_failClosed(dirty, inPlaceNodes);
+					inPlaceTree.failClosed(dirty, inPlaceNodes);
 					throw typeErrorCreate("root node is clobbered and cannot be sanitized in-place");
 				}
-				IN_PLACE_VISITED = setCreate();
-				IN_PLACE_RETURNS = mapCreate();
+				inPlaceTree.startTracking();
 			} else if (_isNode(dirty)) {
 				body = _initDocument("<!---->");
 				const scratchDocument = body.ownerDocument;
@@ -54126,27 +54236,26 @@ globalThis.__dshChunks__["editor"] = (require) => {
 				body = _initDocument(dirty);
 				if (!body) return RETURN_DOM ? null : RETURN_TRUSTED_TYPE ? emptyHTML : "";
 			}
-			if (body && FORCE_BODY) _forceRemove(body.firstChild);
 			const walkRoot = inPlace ? dirty : body;
 			let mirrorObserver = null;
 			try {
 				if (inPlace) {
-					mirrorObserver = _observeMirrorTargets(inPlaceNodes);
+					mirrorObserver = inPlaceTree.observeMirrorTargets(inPlaceNodes);
 					_sanitizeAttachedShadowRoots(dirty);
 				}
 				const nodeIterator = _createNodeIterator(walkRoot);
 				while (currentNode = nodeIterator.nextNode()) _sanitizeNode(currentNode, walkRoot);
-				if (inPlace) _sanitizeUnvisitedNodes(dirty, inPlaceNodes);
+				if (inPlace) inPlaceTree.sanitizeUnvisitedNodes(dirty, inPlaceNodes);
+				else _sanitizeMirrorCopies(body);
 			} catch (error) {
-				if (inPlace) _failClosed(dirty, inPlaceNodes);
+				if (inPlace) inPlaceTree.failClosed(dirty, inPlaceNodes);
 				throw error;
 			} finally {
-				if (mirrorObserver) _neutralizeMirrorCopies(mirrorObserver);
-				IN_PLACE_VISITED = outerVisited;
-				IN_PLACE_RETURNS = outerReturns;
+				if (mirrorObserver) inPlaceTree.neutralizeMirrorCopies(mirrorObserver);
+				inPlaceTree.restoreTracking(outerTracking);
 			}
 			if (inPlace) {
-				if (_neutralizeDiscarded(dirty, inPlaceNodes)) throw typeErrorCreate("a node selected for removal could not be safely returned; refusing to sanitize in place");
+				if (inPlaceTree.neutralizeDiscarded(dirty, inPlaceNodes)) throw typeErrorCreate("a node selected for removal could not be safely returned; refusing to sanitize in place");
 				if (SAFE_FOR_TEMPLATES) _scrubTemplateExpressions2(dirty);
 				return dirty;
 			}
@@ -54170,11 +54279,13 @@ globalThis.__dshChunks__["editor"] = (require) => {
 			const outerTags = ALLOWED_TAGS;
 			const outerAttr = ALLOWED_ATTR;
 			const outerRemoved = DOMPurify.removed;
+			const outerShadowRoots = SANITIZED_SHADOW_ROOTS;
 			ACTIVE_CONFIG = null;
 			try {
 				return _sanitize(dirty, cfg);
 			} finally {
 				ACTIVE_CONFIG = outerConfig;
+				SANITIZED_SHADOW_ROOTS = outerShadowRoots;
 				if (outerConfig) {
 					if (!SET_CONFIG) _parseConfig(outerConfig);
 					ALLOWED_TAGS = outerTags;

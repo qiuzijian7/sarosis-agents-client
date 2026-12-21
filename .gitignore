@@ -429,3 +429,12 @@ ptc-dev-live-view.png
 
 # PTC 一次性插桩诊断脚本（临时改写检查文件，不入库）
 .ptc-diagnostic-only.mjs
+html-preview-sandbox-relation.svg
+preview-crop.png
+preview-crop2.png
+screenshot-preview.png
+topbar-crop.png
+html-preview-bug-reassessment.md
+html-preview-fix-plan.md
+html-preview-locale-fix-implementation.md
+dev-preview-bug.png

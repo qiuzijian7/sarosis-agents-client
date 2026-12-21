@@ -1485,6 +1485,40 @@ export const en: Record<keyof typeof zh, string> = {
  */
 export const LOCALE_NS = 'betterSidebar'
 
+/**
+ * Cross-bundle locale bridge. Lazy chunks (client-editor.js etc.) are separate
+ * bundles with their own copy of this module: the core bundle's module-local
+ * localeService is invisible to them, so without this bridge the chunk's t()
+ * falls back to navigator.language and renders English in a Chinese GUI.
+ * The core bundle writes the bridge in attachLocale(); chunk copies only read
+ * it, so the read keeps the localeService branch alive across tree-shaking.
+ */
+type LocaleServiceFace = {
+  getSnapshot(): { active: string }
+  bind?(ns: string): (key: string, params?: Record<string, string | number>) => string
+}
+type BetterLocaleStoreFace = {
+  readonly active: string | undefined
+  getOverride(dshActive: string, ns: string, key: string): string | undefined
+  isOverrideActive(dshActive: string): boolean
+}
+interface LocaleBridge {
+  localeService?: LocaleServiceFace
+  betterLocaleStore?: BetterLocaleStoreFace
+}
+const LOCALE_BRIDGE_GLOBAL = '__dshSidebarLocaleBridge__'
+function bridge(): LocaleBridge {
+  const g = globalThis as Record<string, unknown>
+  return (g[LOCALE_BRIDGE_GLOBAL] ??= {}) as LocaleBridge
+}
+function writeBridge(service: LocaleServiceFace | undefined, store: BetterLocaleStoreFace | undefined): void {
+  const b = bridge()
+  if (service !== undefined) b.localeService = service
+  else delete b.localeService
+  if (store !== undefined) b.betterLocaleStore = store
+  else delete b.betterLocaleStore
+}
+
 // The 19 non-zh/en dictionaries live in the LAZY `locale` chunk
 // (src/client/chunks/locale.tsx → lib/client-locale.js): `t()` only ever
 // consults zh/en plus the better-locale override store, so those dicts are
@@ -1537,6 +1571,7 @@ export function attachLocale(service: {
   bind?(ns: string): (key: string, params?: Record<string, string | number>) => string
 } | undefined): void {
   localeService = service
+  writeBridge(service, betterLocaleStore)
 }
 
 /**
@@ -1605,6 +1640,7 @@ export function hostT(ns: string, key: string, params?: Record<string, string | 
  */
 export function attachBetterLocale(store: typeof betterLocaleStore): void {
   betterLocaleStore = store
+  writeBridge(localeService, store)
 }
 
 /**
@@ -1612,7 +1648,7 @@ export function attachBetterLocale(store: typeof betterLocaleStore): void {
  * attached, else the browser language.
  */
 function activeLocale(): string {
-  return localeService?.getSnapshot().active
+  return (localeService ?? bridge().localeService)?.getSnapshot().active
     ?? (typeof navigator !== 'undefined' ? navigator.language : '')
     ?? 'en'
 }
@@ -1627,8 +1663,8 @@ export function t(key: CopyKey, params?: Record<string, string | number>): strin
   //    and the store has a translation for this (ns, key). The store's
   //    getOverride returns undefined otherwise (no override, DSH on zh,
   //    or missing key) and the zh/en chain runs.
-  const dshActive = localeService?.getSnapshot().active ?? ''
-  const override = betterLocaleStore?.getOverride(dshActive, LOCALE_NS, key)
+  const dshActive = (localeService ?? bridge().localeService)?.getSnapshot().active ?? ''
+  const override = (betterLocaleStore ?? bridge().betterLocaleStore)?.getOverride(dshActive, 'betterSidebar', key)
   let text: string | undefined = override
   // 2. Fall back to the zh/en chain when no override matched.
   if (text === undefined) {
@@ -1657,8 +1693,8 @@ export function isZh(): boolean {
   // override is effectively active, the rendered text is neither zh nor
   // en (it's ja/ko/...), so isZh() returns false to route selectors to
   // the non-zh branch (e.g. date format, pluralization).
-  const dshActive = localeService?.getSnapshot().active ?? ''
-  if (betterLocaleStore?.isOverrideActive(dshActive) === true) return false
+  const dshActive = (localeService ?? bridge().localeService)?.getSnapshot().active ?? ''
+  if ((betterLocaleStore ?? bridge().betterLocaleStore)?.isOverrideActive(dshActive) === true) return false
   return activeLocale().toLowerCase().startsWith('zh')
 }
 
@@ -1672,9 +1708,10 @@ export function isZh(): boolean {
  * as an effect dependency to know when to re-resolve it.
  */
 export function localeSignature(): string {
-  const dshActive = localeService?.getSnapshot().active ?? ''
-  const override = betterLocaleStore?.isOverrideActive(dshActive) === true
-    ? betterLocaleStore.active ?? ''
+  const dshActive = (localeService ?? bridge().localeService)?.getSnapshot().active ?? ''
+  const store = betterLocaleStore ?? bridge().betterLocaleStore
+  const override = store?.isOverrideActive(dshActive) === true
+    ? store.active ?? ''
     : ''
   return `${dshActive}:${override}`
 }
