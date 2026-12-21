@@ -1,4 +1,4 @@
-<!-- deep-ptc:project-cards v1 next=R22,F61,Q16 -->
+<!-- deep-ptc:project-cards v1 next=R22,F61,Q17 -->
 # Project cards
 
 > Maintained by Deep PTC in DeepSeek Harness: edit in a Deep PTC conversation, view 特点卡片 / Project cards.
@@ -172,7 +172,7 @@
 
 
 ## User requirements / 用户要求
-<!-- card id=requirements kind=requirements rev=20 updated=2026-12-14T13:24:01.213Z -->
+<!-- card id=requirements kind=requirements rev=21 updated=2026-12-21T02:18:26.275Z -->
 
 - **Q1** [done] 桌面助手仅使用官方自动电脑操作；旧 dsh-computer 及专用中继、托盘退役，远程被控和 nut-js 保留。受支持的 VsSaros 默认配置在新装和首次升级时默认启用一次，用户之后关闭不重开，不预授应用访问或系统键鼠权限。
 - **Q2** [done] Master 项目首次成功开张后须通过 followup 自动开始总管首轮，无需用户先发消息；已有总管和目录占用的拒绝分支不唤醒会话。
@@ -189,6 +189,7 @@
 - **Q13** dev 与安装包共用仓库根 profile-seed 的官方实验 bundle 默认口径；prepack、增量种子、发布守卫、首启覆盖守卫须对账同一清单，防止 dev 新装时与正式包漂移。
 - **Q14** 时间线（@deepseek-ai/dsh-timeline）作为产品默认开启的实验性插件，与 Forge/会话搜索/语音输入一同列入官方实验 bundle 单一真源，并随 profile-seed 分发；dev 与安装包共用该口径。
 - **Q15** [done] 插件管理入口须随包可用：官方 @deepseek-ai/dsh-client-ui-plugin-manager 必须完整随 dsh-runtime 分发；0.3.0-rc.1 上游移除 settings.section 后，构建期补丁须恢复「设置 → 插件管理」并随运行时与 profile-seed 分发，dev 与正式包都不得依赖用户外部安装；构建期自愈与发布守卫共同保证。
+- **Q16** [done] F60 知识库修复会话交付 HTML 文档看不到详细内容：新增零依赖 HTML→Markdown 正文提取并接入归档写入器；启动持库锁时按归档键给历史「仅原件，未提取正文。」托管笔记补正文，同一键重放也补写。验证：真实库副本 18/18 补写、写入器 9/9、插件清单 137/137、作用域 12/12、源码完整性 21/21、类型与分层检查通过；宿主回归与 check-all 各 2 项失败经 HEAD 基线对照为既有问题。未部署、未重启宿主。
 
 
 ## 右侧栏目录的入口范围

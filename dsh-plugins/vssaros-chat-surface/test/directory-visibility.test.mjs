@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -86,4 +87,57 @@ test('shipped client contains the bridge and whitelisted chunk for the filter', 
 	assert.match(client, /client\.nativeDirectory\.js/);
 	assert.ok(pkg.files.includes('lib/client.nativeDirectory.js'));
 	assert.match(client, /const directoryInject = \["slots"\];/, 'directory filtering must not wait for an optional settings service');
+});
+
+// 开始页每张 item UI 都必须只在右侧栏打开自己的独立页签，尤其「代码评审」不得覆盖中间栏。
+test('every start directory item, including code review, opens an independent right-sidebar tab', () => {
+	const require = createRequire(resolve(testDirectory, '../../../package.json'));
+	const esbuild = require('esbuild');
+	const React = require('react');
+	const ReactDOM = require('react-dom/client');
+	const { JSDOM } = require('jsdom');
+	const source = readFileSync(resolve(testDirectory, '../../dsh-better-sidebar/src/client/native/directory-guide.ts'), 'utf8');
+	const js = esbuild.transformSync(source, { loader: 'ts', format: 'cjs', target: 'es2020' }).code;
+	const mod = { exports: {} };
+	new Function('module', 'exports', 'require', js)(mod, mod.exports, name => name === 'react' ? React : {});
+	const DirectoryGuide = mod.exports.DirectoryGuide;
+	assert.equal(typeof DirectoryGuide, 'function', 'native directory guide must be renderable');
+	const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true });
+	const saved = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
+	globalThis.window = dom.window;
+	globalThis.document = dom.window.document;
+	globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+	const entries = [
+		{ key: 'p1::files', kind: 'files', providerId: 'p1', entryId: 'files', title: () => '文件' },
+		{ key: 'p2::forge-review', kind: 'forge-review', providerId: 'p2', entryId: 'forge-review', title: () => '代码评审' },
+		{ key: 'p3::terminal', kind: 'terminal', providerId: 'p3', entryId: 'terminal', title: () => '终端' },
+		{ key: 'p4::vssaros-wb-kb', kind: 'vssaros-wb-kb', providerId: 'p4', entryId: 'vssaros-wb-kb', title: () => '知识库' },
+	];
+	const opened = [];
+	const closed = [];
+	const tab = {
+		contentId: 'sidebar://guide',
+		actions: { openTab: (kind, options) => opened.push({ kind, options }), close: () => closed.push(1) },
+	};
+	const app = ReactDOM.createRoot(dom.window.document.getElementById('root'));
+	try {
+		React.act(() => app.render(React.createElement(DirectoryGuide, {
+			entries, isDirectoryEntryVisible: () => true, sessionId: 's1',
+			useStore: select => select({ prefs: { guideOrder: [] } }), useTabInfo: () => ({ tab }),
+		})));
+		const buttons = [...dom.window.document.querySelectorAll('button')];
+		assert.deepEqual(buttons.map(button => button.getAttribute('aria-label')), entries.map(entry => entry.title()),
+			'every visible directory item must have its own clickable button');
+		for (const button of buttons) { React.act(() => button.click()); }
+		assert.deepEqual(opened.map(call => call.kind), entries.map(entry => entry.kind),
+			'clicking every item must open its own right-sidebar tab by kind');
+		assert.ok(opened.every(call => call.options && call.options.replaceTab === true),
+			'the directory must replace only the right-sidebar guide tab, not the middle panel');
+		assert.equal(closed.length, entries.length, 'the guide tab closes after each independent page opens');
+	} finally {
+		React.act(() => app.unmount());
+		globalThis.window = saved.window;
+		globalThis.document = saved.document;
+		globalThis.IS_REACT_ACT_ENVIRONMENT = saved.act;
+	}
 });

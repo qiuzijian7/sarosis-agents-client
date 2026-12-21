@@ -104,7 +104,7 @@ import { kernelStaleCheck, rebuildKernelCache } from './core/kbKernelBuild.js';
 import { resolvePythonPath, stageDocSourcesToText } from './core/kbDocExtract.js';
 import { DEFAULT_ARCHIVE_CATEGORY, createArchiveState, provisionArchiveDefault } from './core/kbSessionArchiveSettings.js';
 import { ARCHIVE_RECORD, archiveProjection, installSessionArchiveHost } from './core/kbSessionArchiveHost.js';
-import { archiveTargetFingerprint, readArchiveOriginal, verifyArchiveDerivedTargets } from './core/kbSessionArchiveWriter.js';
+import { archiveTargetFingerprint, readArchiveOriginal, repairArchiveHtmlNotes, verifyArchiveDerivedTargets } from './core/kbSessionArchiveWriter.js';
 
 // P4 思维导图（§16.14）：确定性半逐字照真源（黄金表 p3-83 ✓）；LLM 那半走 subagent（提示词逐字 ✓）
 import {
@@ -9960,6 +9960,16 @@ export function apply(ctx, config = {}) {
 				const state = setupSessionArchive(config);
 				await provisionDefaultArchive(config, state);
 				if (!active) { return; }
+				// 首版 HTML 交付件只存了原件 ⇒ 笔记里写着「仅原件，未提取正文。」。
+				// 启动后给已启用目标的托管笔记补一次可读正文；不改归档键、不碰人工笔记。
+				try {
+					const settings = await state.getSettings();
+					const root = settings?.enabled && settings.vaultId ? await resolveArchiveVault(config, settings.vaultId) : undefined;
+					if (root && isAbsolute(root)) {
+						const release = await acquireFileLock(lockFileFor(root), { label: '会话归档 HTML 正文修复' });
+						try { await repairArchiveHtmlNotes(root); } finally { await release(); }
+					}
+				} catch { console.warn('[vssaros-kb] session archive html repair unavailable'); }
 				archiveHost = installSessionArchiveHost(page, {
 					archiveState: state,
 					resolveVault: id => resolveArchiveVault(config, id),

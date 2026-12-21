@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, mkdtemp, open, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { RAW_DIR, resolveRawPath } from './kb.js';
 import { extractDocText } from './kbDocExtract.js';
+import { extractHtmlText } from './kbHtmlExtract.js';
 import { resolveOrganizePath } from './kbOrganize.js';
 import { MAX_NOTE_CHARS } from '../organize.js';
 
@@ -13,6 +14,7 @@ export const MAX_ARCHIVE_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_ARCHIVE_TURN_BYTES = 50 * 1024 * 1024;
 const DOCUMENTS = new Set(['.md', '.txt', '.pdf', '.docx', '.epub', '.html', '.pptx', '.xlsx']);
 const EXTRACTABLE = new Set(['.pdf', '.docx', '.epub']);
+const HTML_EXTRACTABLE = new Set(['.html']);
 const ORIGINAL_NAME = /^original\.(?:md|txt|pdf|docx|epub|html|pptx|xlsx)$/;
 const isInside = (root, path) => {
 	const rel = relative(root, path);
@@ -87,7 +89,42 @@ async function extractCopy(ext, bytes, extract, python) {
 	finally { await rm(root, { recursive: true, force: true }); }
 }
 
-export async function prepareArchiveItem(record, candidate, { remainingBytes = MAX_ARCHIVE_FILE_BYTES, extract = extractDocText, python } = {}) {
+/** HTML 不落临时文件、不跑 python：直接把已读到的字节转成 Markdown。 */
+async function extractHtml(bytes, extractHtmlTextFn) {
+	try {
+		const result = await extractHtmlTextFn(bytes);
+		return result?.ok && typeof result.text === 'string' ? result.text : '';
+	} catch { return ''; }
+}
+
+/** 有原件但正文为空（首版只存 HTML 原件）⇒ 从已保存的原件补正文，不改归档键/文件名。 */
+async function backfillHtmlBody(root, item, original, extractHtmlTextFn) {
+	if (!item.original || !original?.endsWith('.html') || item.body.trim()) { return item; }
+	try {
+		const bytes = await readExisting(root, original, MAX_ARCHIVE_FILE_BYTES);
+		if (!bytes || hash(bytes) !== item.original.digest) { return item; }
+		const body = await extractHtml(bytes, extractHtmlTextFn);
+		return body.trim() ? { ...item, body: body.slice(0, MAX_NOTE_CHARS) } : item;
+	} catch { return item; }
+}
+
+/** 已写入的笔记是「仅原件」占位时，用同一归档身份补正文；不覆盖用户手工内容。 */
+async function refreshHtmlNote(root, note, item, original, extractHtmlTextFn) {
+	if (!item.original?.name.endsWith('.html')) { return; }
+	try {
+		const bytes = await readExisting(root, note, MAX_NOTE_CHARS * 4);
+		const current = bytes?.toString('utf8');
+		if (!current || !current.startsWith(noteMarker(item)) || !current.includes('仅原件，未提取正文。')) { return; }
+		// 重放时 item 已带正文（新提取器可用），首版重放仍是空正文 ⇒ 先从已存原件补一次。
+		const filled = item.body.trim() ? item : await backfillHtmlBody(root, item, original, extractHtmlTextFn);
+		if (!filled.body.trim()) { return; }
+		const content = markdownOf(filled, original, note);
+		const h = await open(note, 'r+');
+		try { await h.writeFile(content); await h.truncate(Buffer.byteLength(content, 'utf8')); } finally { await h.close(); }
+	} catch { /* 补写失败保持原笔记不变 */ }
+}
+
+export async function prepareArchiveItem(record, candidate, { remainingBytes = MAX_ARCHIVE_FILE_BYTES, extract = extractDocText, htmlExtract = extractHtmlText, python } = {}) {
 	if (typeof record?.sessionId !== 'string' || !record.sessionId || record.sessionId.length > 160 || !Number.isSafeInteger(record.turn) || record.turn < 0) { throw new Error('invalid-source'); }
 	let identity = '';
 	let body = '';
@@ -108,6 +145,7 @@ export async function prepareArchiveItem(record, candidate, { remainingBytes = M
 		if (ext === '.md' || ext === '.txt') {
 			try { body = new TextDecoder('utf-8', { fatal: true }).decode(source.bytes); } catch { /* original is kept */ }
 		} else if (EXTRACTABLE.has(ext)) { body = await extractCopy(ext, source.bytes, extract, python); }
+		else if (HTML_EXTRACTABLE.has(ext)) { body = await extractHtml(source.bytes, htmlExtract); }
 	} else { throw new Error('invalid-source'); }
 	const key = hash(JSON.stringify([record.sessionId, record.turn, candidate.kind, identity]));
 	return { key, title, noteName: `${title}--${key}.md`, sessionId: record.sessionId, turn: record.turn, body: body.slice(0, MAX_NOTE_CHARS), original, description: String(candidate.description ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 400) };
@@ -187,6 +225,64 @@ export async function readArchiveOriginal(vaultRoot, key, name) {
 	return target.inside ? readExisting(root, target.abs, MAX_ARCHIVE_FILE_BYTES) : null;
 }
 
+const PLACEHOLDER = '仅原件，未提取正文。';
+const ARCHIVE_MARKER = /^---[\r\n]+sessionArchiveKey: ([a-f0-9]{64})[\r\n]+sessionArchiveVisibility: local-only(?:[\r\n]|$)/;
+
+/** 把占位句就地换成提取正文；frontmatter、描述、来源与原件链接原样保留。 */
+function replacePlaceholder(content, body) {
+	const at = content.indexOf(PLACEHOLDER);
+	if (at < 0 || !body.trim()) { return ''; }
+	const budget = Math.max(0, MAX_NOTE_CHARS - (content.length - PLACEHOLDER.length));
+	if (!budget) { return ''; }
+	return content.slice(0, at) + body.slice(0, budget) + content.slice(at + PLACEHOLDER.length);
+}
+
+/**
+ * 启动后的一次性修复：首版只保存 HTML 原件、笔记里写着占位句的托管笔记补上可读正文。
+ * 只认带 sessionArchiveKey 且 local-only 的归档笔记，不碰人工笔记、不新建文件、不改键。
+ * @returns {{ scanned: number, repaired: number, skipped: number }}
+ */
+export async function repairArchiveHtmlNotes(vaultRoot, { htmlExtract = extractHtmlText } = {}) {
+	const result = { scanned: 0, repaired: 0, skipped: 0 };
+	let root;
+	try {
+		const registered = await lstat(boundedPath(vaultRoot), { bigint: true });
+		if (!registered.isDirectory() || registered.isSymbolicLink()) { return result; }
+		root = await realpath(vaultRoot);
+		if (!sameFile(registered, await stat(root, { bigint: true }))) { return result; }
+	} catch { return result; }
+	const pending = [join(root, '知识库列表')];
+	while (pending.length && result.scanned < 2000) {
+		const dir = pending.pop();
+		let entries = [];
+		try { entries = await readdir(dir, { withFileTypes: true }); } catch { continue; }
+		for (const entry of entries) {
+			if (entry.name.startsWith('.')) { continue; }
+			const file = join(dir, entry.name);
+			if (entry.isDirectory()) { pending.push(file); continue; }
+			if (entry.isSymbolicLink() || !entry.name.endsWith('.md')) { continue; }
+			result.scanned++;
+			try {
+				const bytes = await readExisting(root, file, MAX_NOTE_CHARS * 4);
+				const content = bytes?.toString('utf8');
+				const key = ARCHIVE_MARKER.exec(content ?? '')?.[1];
+				if (!key || !content.includes(PLACEHOLDER)) { result.skipped++; continue; }
+				const name = /\[查看保留的原件\]\([^)]*\/(original\.[a-z]+)\)/i.exec(content)?.[1];
+				if (name !== 'original.html') { result.skipped++; continue; }
+				const original = await readArchiveOriginal(root, key, name);
+				if (!original) { result.skipped++; continue; }
+				const extracted = await extractHtml(original, htmlExtract);
+				const next = replacePlaceholder(content, extracted);
+				if (!next || next === content) { result.skipped++; continue; }
+				const h = await open(file, 'r+');
+				try { await h.writeFile(next); await h.truncate(Buffer.byteLength(next, 'utf8')); } finally { await h.close(); }
+				result.repaired++;
+			} catch { result.skipped++; }
+		}
+	}
+	return result;
+}
+
 const noteMarker = item => `---\nsessionArchiveKey: ${item.key}\nsessionArchiveVisibility: local-only\n`;
 function markdownOf(item, original, note) {
 	const linkPath = original ? relative(dirname(note), original).split(sep).map(encodeURIComponent).join('/') : '';
@@ -199,7 +295,7 @@ function markdownOf(item, original, note) {
 }
 
 // Caller holds the vault lock and has revalidated the selected settings generation.
-export async function publishArchiveItem({ vaultRoot, category, fingerprint }, item) {
+export async function publishArchiveItem({ vaultRoot, category, fingerprint, htmlExtract = extractHtmlText }, item) {
 	if (fingerprint && await archiveTargetFingerprint(vaultRoot, category) !== fingerprint) { throw new Error('missing-target'); }
 	const registered = await lstat(boundedPath(vaultRoot));
 	if (!registered.isDirectory() || registered.isSymbolicLink() || isAbsolute(category)) { throw new Error('unsafe-target'); }
@@ -222,10 +318,11 @@ export async function publishArchiveItem({ vaultRoot, category, fingerprint }, i
 	}
 	for (let n = 0; n <= 20; n++) {
 		const note = n === 0 ? target.abs : join(dir, `${item.noteName.slice(0, -3)}-${n}.md`);
-		const created = await putExclusive(root, note, markdownOf(item, original, note));
+		const created = await putExclusive(root, note, markdownOf(await backfillHtmlBody(root, item, original, htmlExtract), original, note));
 		if (!created) {
 			const bytes = await readExisting(root, note, MAX_NOTE_CHARS * 4);
 			if (!bytes?.toString('utf8').startsWith(noteMarker(item))) { continue; }
+			await refreshHtmlNote(root, note, item, original, htmlExtract);
 		}
 		return { status: 'archived', created, note: relative(root, note).split(sep).join('/'), ...(original ? { original: relative(root, original).split(sep).join('/') } : {}) };
 	}
