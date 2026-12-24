@@ -114,7 +114,7 @@ suite('dshHarness / owner watchdog pairing (host ↔ bridge plugin)', () => {
 	test('★ B 壳 Bootstrap 空选项必须沿用预热/落盘选项并记住 keepAlive', () => {
 		const src = code(CHANNEL);
 		assert.match(src, /private _persistedStartOptions\(/, '必须有统一的持久化选项合成入口');
-		assert.match(src, /keepAlive: s\[DshHarnessSettings\.HostKeepAlive\] !== false/, 'keepAlive 必须按当前用户设置合成');
+		assert.match(src, /keepAlive: s\[DshHarnessSettings\.HostKeepAlive\] === true/, 'keepAlive 必须按当前用户设置合成（默认关闭：退出即结束 Host）');
 		assert.match(src, /const opts: IDshHostStartOptions = this\._persistedStartOptions\(persisted, s\);/, '预热必须复用同一份选项');
 		assert.match(src, /const start = this\._bootstrapStartOptions\(args\.start\);/, 'Bootstrap 不许直接把空 args.start 交给 supervisor');
 		assert.match(src, /this\._rememberStart\(start\);/, '首次 B 启动也要落盘有效选项，供下次预热');

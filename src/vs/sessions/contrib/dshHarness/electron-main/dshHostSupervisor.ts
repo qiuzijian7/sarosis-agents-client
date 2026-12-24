@@ -4634,6 +4634,28 @@ export class DshHostSupervisor extends Disposable {
 					child.kill('SIGTERM');
 				}
 			} catch { /* best effort */ }
+		} else if (!child && this._reused) {
+			// 2026-12-24（用户报「关闭 App 后后台没有一并关闭」）：接管来的 Host 没有 _child，
+			//   原来这里什么都不做 => 非 keepAlive 退出时被接管的 Host（及其 MCP / 终端 / cua 子进程树）
+			//   继续常驻。现在按 pid 同步结束整棵进程树，但只在没有别的活着的 VsSaros 实例接在它上面时才动手
+			//   （与升级释放 Host 同一套拥有者判定 _mayStopHostForUpdate；记录读不了 => 保守不动）。
+			const adoptedPid = this._status.pid ?? this._leaseStore?.read()?.pid;
+			if (typeof adoptedPid === 'number' && pidAlive(adoptedPid)) {
+				if (this._mayStopHostForUpdate(adoptedPid)) {
+					try {
+						if (isWindows) {
+							execFileSync('taskkill', ['/pid', String(adoptedPid), '/T', '/F'], { windowsHide: true, timeout: 3_000, stdio: 'ignore' });
+						} else {
+							process.kill(adoptedPid, 'SIGTERM');
+						}
+						this._appendLog('exit: stopped reused Host pid ' + adoptedPid + ' (keepAlive off)');
+					} catch { /* best effort */ }
+					try { this._leaseStore?.removeIfOursSync(adoptedPid); } catch { /* best effort */ }
+				} else {
+					this._appendLog('exit: reused Host pid ' + adoptedPid + ' kept (shared with another live VsSaros instance or ownership unreadable)');
+				}
+			}
+			this._reused = false;
 		}
 		for (const f of [this._overlayFile, this._kanbanOverlayFile, this._codebaseOverlayFile, this._mcpOverlayFile, this._skillsOverlayFile, this._agentsOverlayFile, this._dataRootOverlayFile, this._sandboxOverlayFile]) {
 			if (f) {

@@ -1243,7 +1243,7 @@ export class DshHarnessService extends Disposable implements IDshHarnessService 
 			// 用工具抓已登录站点时被静默导向**空 profile** 的专属实例（现场＝先撞登录墙 ✓）。逐键注入见该方法注释。
 			browser: this._browserOverlayConfig(),
 			// 常驻：关闭 IDE 不杀 Host（桥插件空闲自退兜底），下次启动租约接管零等待
-			keepAlive: this._configurationService.getValue<boolean>(DshHarnessSettings.HostKeepAlive) !== false,
+			keepAlive: this._configurationService.getValue<boolean>(DshHarnessSettings.HostKeepAlive) === true,
 			// 迭代期开关：启动时跳过随包插件的"升级"安装（缺失的仍装）。仓库里插件版本一 bump，
 			// 启动前就要串行等 N×~2 s 的 `dsh plugin add`——开发期把它关掉，启动回到 ~0.3 s 量级。
 			skipPluginInstall: this._configurationService.getValue<boolean>(DshHarnessSettings.SkipPluginInstall) === true,

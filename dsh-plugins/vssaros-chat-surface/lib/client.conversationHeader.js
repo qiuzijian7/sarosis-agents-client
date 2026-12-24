@@ -80,10 +80,14 @@ window.__ModuleLoader__.load({
 		function NewWindowAction({ Button, WindowIcon }) {
 			const open = async () => {
 				const api = window.vssarosDsh;
+				// ★ 2026-12-24：改回走 splitChatPane（与 2026-12-18 f6759a7ae31 之前的页头按钮同一条链路）。
+				//   desktop-only（B 方案）没有 workbench ⇒ openDesktopWindow 只被主进程广播成页面事件、IPC 回 true，
+				//   壳页 dshDesktop.ts 只消费 splitChatPane ⇒ 点了没反应。splitChatPane 在桌面壳里分屏出一栏新会话，
+				//   在 IDE 内嵌聊天页里由 DshPageCommandContribution 另开一扇桌面窗口。
 				try {
-					if (typeof api?.openDesktopWindow === "function") { await api.openDesktopWindow(); }
-					else { api?.notify?.("warn", "当前宿主不支持新建独立窗口"); }
-				} catch (error) { api?.notify?.("warn", "新建独立窗口失败：" + String(error?.message || error)); }
+					if (typeof api?.splitChatPane === "function") { await api.splitChatPane(); }
+					else { api?.notify?.("warn", "当前宿主不支持新建会话窗口"); }
+				} catch (error) { api?.notify?.("warn", "新建会话窗口失败：" + String(error?.message || error)); }
 			};
 			if ((typeof Button !== 'function' && typeof Button !== 'object') || typeof WindowIcon !== 'function') { return null; }
 			return react.createElement(Button, { variant: 'ghost', size: 'sm', 'aria-label': '新建独立窗口', title: '新建独立窗口', 'data-native-new-window': '1', style: { width: 28, height: 28, padding: 0 }, onClick: open }, react.createElement(WindowIcon, { size: 16 }));

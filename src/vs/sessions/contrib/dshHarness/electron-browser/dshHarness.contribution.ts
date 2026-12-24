@@ -177,8 +177,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[DshHarnessSettings.HostKeepAlive]: {
 			type: 'boolean',
-			default: true,
-			markdownDescription: localize('dshHarness.config.hostKeepAlive', "关闭 VsSaros 时保留 dsh Host 常驻（默认开启）：再次打开时直接接管（聊天框零等待）；Host 空闲 {0} 无客户端会自动退出，不会长期占内存。关闭则每次退出都结束 Host。", hostIdleTtlText()),
+			default: false,
+			markdownDescription: localize('dshHarness.config.hostKeepAlive', "关闭 VsSaros 时保留 dsh Host 常驻（默认关闭：退出 App 时一并结束 Host 及其子进程树）。开启后：再次打开时直接接管（聊天框零等待）；Host 空闲 {0} 无客户端会自动退出，不会长期占内存。关闭则每次退出都结束 Host。", hostIdleTtlText()),
 		},
 		[DshHarnessSettings.PopoutStyle]: {
 			type: 'string',

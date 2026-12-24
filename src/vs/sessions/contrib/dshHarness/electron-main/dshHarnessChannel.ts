@@ -786,7 +786,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 			profile: pick(DshHarnessSettings.Profile, base.profile),
 			skipPluginInstall: s[DshHarnessSettings.SkipPluginInstall] === true,
 			sidebarLayoutV1: s[DshHarnessSettings.SidebarLayoutV1] !== false,
-			keepAlive: s[DshHarnessSettings.HostKeepAlive] !== false,
+			keepAlive: s[DshHarnessSettings.HostKeepAlive] === true,
 			legacySessionSearch: this._legacySessionSearch(s),
 		};
 	}
@@ -798,7 +798,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		if (hasExplicitOptions) {
 			return {
 				...requested,
-				keepAlive: requested.keepAlive ?? (s[DshHarnessSettings.HostKeepAlive] !== false),
+				keepAlive: requested.keepAlive ?? (s[DshHarnessSettings.HostKeepAlive] === true),
 				legacySessionSearch: requested.legacySessionSearch ?? this._legacySessionSearch(s),
 			};
 		}

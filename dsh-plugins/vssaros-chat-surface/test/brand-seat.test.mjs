@@ -53,7 +53,7 @@ test('new window is a right-header utility action using the official button and 
   t.after(() => dom.window.close());
   Object.assign(globalThis, { window: dom.window, document: dom.window.document });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const bridge = { openDesktopWindow: async () => { calls.push('open'); } };
+  const bridge = { splitChatPane: async () => { calls.push('split'); }, openDesktopWindow: async () => { calls.push('open'); } };
   const calls = []; dom.window.vssarosDsh = bridge;
   let chunk; dom.window.__ModuleLoader__ = { load(r) { chunk = r; } };
   vm.runInNewContext(readFileSync(new URL('../lib/client.conversationHeader.js', import.meta.url), 'utf8'), { window: dom.window });
@@ -78,14 +78,15 @@ test('new window is a right-header utility action using the official button and 
   assert.equal(button.type, 'button');
   assert.ok(button.querySelector('[data-window-icon]'));
   await act(async () => { button.click(); });
-  assert.deepEqual(calls, ['open']);
+  // 必须走 splitChatPane（desktop-only 壳页只消费它）；openDesktopWindow 在 desktop-only 下无人处理 ⇒ 死按钮。
+  assert.deepEqual(calls, ['split']);
   await act(async () => { root.unmount(); });
  });
 test('missing native API and asynchronous failures are reported without opening a fallback window', async t => {
   const dom = new JSDOM('<section></section>', { url: 'http://localhost/' });
   t.after(() => dom.window.close());
   const notices=[]; const calls=[];
-  dom.window.vssarosDsh = { openDesktopWindow: async () => { calls.push('open'); } };
+  dom.window.vssarosDsh = { splitChatPane: async () => { calls.push('split'); }, openDesktopWindow: async () => { calls.push('open'); } };
   let chunk;
   dom.window.__ModuleLoader__ = { load(r) { chunk = r; } };
   vm.runInNewContext(readFileSync(new URL('../lib/client.conversationHeader.js', import.meta.url), 'utf8'), { window: dom.window });
@@ -96,13 +97,13 @@ test('missing native API and asynchronous failures are reported without opening 
   api.install({ slots: { inject(k, fn) { if(k === 'conversation.session.header.utilities') fn(); }, register(o, c) { if (o.id === 'vssaros-new-window') contribution = { o, c }; return () => {}; }, subscribe: () => () => {}, entriesOfSlot: () => [] } }, { state: {} });
   const props = contribution.o.inject();
   const action = contribution.c(props).props;
-  dom.window.vssarosDsh = { openDesktopWindow: async () => { calls.push('open'); }, notify: (kind, message) => notices.push([kind, message]) };
+  dom.window.vssarosDsh = { splitChatPane: async () => { calls.push('split'); }, notify: (kind, message) => notices.push([kind, message]) };
   await action.onClick();
-  assert.deepEqual(calls, ['open']);
+  assert.deepEqual(calls, ['split']);
   dom.window.vssarosDsh = { notify: (kind, message) => notices.push([kind, message]) };
   await action.onClick();
-  assert.match(notices[0][1], /不支持新建独立窗口/);
-  dom.window.vssarosDsh = { openDesktopWindow: () => Promise.reject(new Error('blocked')), notify: (kind, message) => notices.push([kind, message]) };
+  assert.match(notices[0][1], /不支持新建会话窗口/);
+  dom.window.vssarosDsh = { splitChatPane: () => Promise.reject(new Error('blocked')), notify: (kind, message) => notices.push([kind, message]) };
   await action.onClick();
-  assert.match(notices[1][1], /新建独立窗口失败.*blocked/);
+  assert.match(notices[1][1], /新建会话窗口失败.*blocked/);
 });
