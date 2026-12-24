@@ -126,6 +126,8 @@ import { installRelay } from './relay.js';
 import { agentsBuiltinRootOf, agentsRootOf, dataRootOf, parseAgentSource, quickScanSignatureOf, registerAgentSource, scanAgentsFromConfig } from './store.js';
 import { addApprovalTemplate, listApprovalTemplates, removeApprovalTemplate, templateGate } from './templates.js';
 import { registerAgentTools } from './tools.js';
+import { handleSupervisorApi, installSupervisorAssignmentSync, isSupervisorAgent, readSupervisorOverview, readSupervisorTaskReport, registerSupervisorBotSource, subscribeSupervisorChanges, SUPERVISOR_BOT_ID, SUPERVISOR_REPORT_HEADERS } from './supervisor.js';
+import { registerSupervisorTools } from './supervisorTools.js';
 
 /**
  * 工具面收敛的**去抖窗口**（2026-10-29）。
@@ -1119,7 +1121,9 @@ async function syncPresets(state, presets, config, options = {}) {
 	const recentPresets = (lazyMode ? await measure('recent-sessions', () => recentSessionPresetIds(config, { limit: 8 })) : []);
 	mark(`定义构造 + 最近会话读取完成（wanted ${wantedKeys.length}，missing ${missingKeys.length}，recent ${recentPresets.length}）`);
 	const eagerKeys = lazyMode
-		? pickLazyEagerKeys(wantedKeys, { delegatable: delegatablePresetIds, recent: recentPresets, max: LAZY_EAGER_MAX })
+		// ★ 2026-12-24（三轮 test 19）：内置主管 Bot 由 sourceKeys 单独加入 eager，不应占用 LAZY_EAGER_MAX 补位名额，
+		//   否则 lazy 窗口内会把原本首启注册的普通用户 Bot（如 user-keeper）挤出，其 preset 缺失。
+		? pickLazyEagerKeys(wantedKeys.filter((key) => key !== SUPERVISOR_BOT_ID), { delegatable: delegatablePresetIds, recent: recentPresets, max: LAZY_EAGER_MAX })
 		: undefined;
 	const sourceKeys = new Set(scan.sourceAgentIds ?? []);
 	for (const key of sourceKeys) { eagerKeys?.add(key); }
@@ -1139,8 +1143,11 @@ async function syncPresets(state, presets, config, options = {}) {
 		//   不可委派的 preset 不在任何清单里，第二阶段注册一次就够。
 		await applyDesired(null, false, new Set(gate(missingKeys).filter(isDelegatableKey)), lazyMode ? 'phase1/lazy' : 'phase1');
 	}
-	const okPresetIds = [...state.registered.values()]
-		.map((entry) => entry.presetId)
+	// ★ 2026-12-24（三轮 test 19）：主管 Bot delegatable: false，不得进入任何 preset 的 tool-subagent 委派清单
+	//   （否则注销其它 source 触发重挂后，主管 preset 会被列成可委派目标）。
+	const okPresetIds = [...state.registered.entries()]
+		.filter(([key]) => key !== SUPERVISOR_BOT_ID)
+		.map(([, entry]) => entry.presetId)
 		.sort();
 	// 第二阶段：带动态清单（已一致的 preset 指纹相同 ⇒ 直接跳过，不会重复注册）
 	// ⚠ lazy 下必须传 `eagerKeys` 作为 only：否则这一轮会把刚省下的 preset 全部注册回去
@@ -1450,6 +1457,8 @@ function applyTopLevel(ctx, config) {
 	}
 	// 审批模板闸谓词（2026-10-16，P2）：tools.js 的 pre-execute 先查它；读失败按"没有"（照常问 ✓）。
 	state.approvalTemplates = templateGate(config);
+	// ★ 2026-12-24：内置永久置顶「主管 Bot」（规划与协调其他普通 Bot），通过官方 plugin source 注入名册。
+	ctx.effect(() => registerSupervisorBotSource(config));
 
 	/* ── IM 绑定（2026-10-27，P0）──────────────────────────────────────────────
 	   装配顺序很重要：Hub 先建好挂到 state 上，回合结束的回复回收才能在结束那一刻
@@ -1784,7 +1793,9 @@ function applyTopLevel(ctx, config) {
 		if (config.hostHalf === true) {
 			return undefined;
 		}
-		return registerAgentTools(ctx, config, state);
+		const offAgent = registerAgentTools(ctx, config, state);
+		const offSup = registerSupervisorTools(ctx, config, state);
+		return () => { offSup(); offAgent(); };
 	});
 
 	// 回复自动回传（2026-10-13，P3.2）：宿主面监听全部会话的 turn-stopping（与 memory 自动沉淀
@@ -1792,6 +1803,8 @@ function applyTopLevel(ctx, config) {
 	ctx.effect(() => installRelay(ctx, config, state));
 	// 委派台账跟踪（2026-10-16，P1）：同一钩子、同一事件视野判据 ✓（lib/assignments.js 头注释）。
 	ctx.effect(() => installAssignmentTracker(ctx, config, state));
+	// 主管协调：委派结束即刻对账并回写子任务完结报告，revision 递增并经 SSE 推送右侧栏看板。
+	ctx.effect(() => installSupervisorAssignmentSync(config, state));
 	// ★ 2026-11-04 团队总线（superagent 主管组团 T0/T2）：只在顶层角色提供（委派、跟踪、建 bot 都在这里）；
 	//   卸载时撤销，总线上的订阅表保留（见 lib/teamBus.js）。
 	const teamService = createTeamService(config, state);
@@ -2598,6 +2611,72 @@ function applyTopLevel(ctx, config) {
 			}
 			// 审批模板 API（2026-10-16，P2）：GET 清单 + 可模板化封闭集 / POST add·remove。
 			// 只覆盖本包 WRITE_TOOLS（templates.js ① ✓）；加删走插件自己的配置文件（写口同 kanban 判据 ✓）。
+			// 主管看板实时事件流（SSE）：计划创建 / 派发 / 进度 / 完成 / 报告落盘时推送 revision。
+			if (pathname === `${ROUTE_PREFIX}/api/supervisor/events` && req.method === 'GET') {
+				const sseKey = Symbol.for('vssaros.supervisor.sseCount');
+				const MAX_SUPERVISOR_SSE = 32;
+				const currentCount = Number(globalThis[sseKey]) || 0;
+				if (currentCount >= MAX_SUPERVISOR_SSE) {
+					res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+					res.end(JSON.stringify({ ok: false, error: '主管看板实时事件流连接数已达上限（' + MAX_SUPERVISOR_SSE + '）' }));
+					return;
+				}
+				globalThis[sseKey] = currentCount + 1;
+				sseHead(res);
+				res.write(`event: ready\ndata: {}\n\n`);
+				let closed = false;
+				let offSupEvents = () => {};
+				// N-5：心跳定时器声明须先于 cleanup 闭包，消除同步触发清理时的 TDZ 风险。
+				let supBeat = null;
+				const cleanup = () => {
+					if (closed) { return; }
+					closed = true;
+					globalThis[sseKey] = Math.max(0, (Number(globalThis[sseKey]) || 1) - 1);
+					if (supBeat) { clearInterval(supBeat); }
+					try { offSupEvents(); } catch { /* noop */ }
+					try { res.end(); } catch { /* 已断开 */ }
+				};
+				offSupEvents = subscribeSupervisorChanges((evt) => {
+					if (closed) { return; }
+					try { res.write(`event: supervisor-changed\ndata: ${JSON.stringify(evt ?? {})}\n\n`); } catch { cleanup(); }
+				});
+				supBeat = setInterval(() => { if (!closed) { try { res.write(': ping\n\n'); } catch { cleanup(); } } }, 15_000);
+				req.on('close', cleanup);
+				res.on('close', cleanup);
+				res.on('error', cleanup);
+				return;
+			}
+			// 受控读取子任务离线完结报告：仅接受 planId + taskId，路径由台账登记并经受控根目录校验。
+			if (pathname === `${ROUTE_PREFIX}/api/supervisor/report`) {
+				if (req.method !== 'GET') {
+					res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET' });
+					res.end('GET');
+					return;
+				}
+				try {
+					const report = await readSupervisorTaskReport(config, url.searchParams);
+					res.writeHead(200, SUPERVISOR_REPORT_HEADERS);
+					res.end(report.html);
+				} catch (e) {
+					const status = Number.isInteger(e?.httpStatus) ? e.httpStatus : 400;
+					res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+					res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+				}
+				return;
+			}
+			if (pathname === `${ROUTE_PREFIX}/api/supervisor`) {
+				try {
+					const body = req.method === 'POST' ? await readJsonBody(req) : null;
+					const result = await handleSupervisorApi(config, state, req.method, body, url.searchParams);
+					res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+					res.end(JSON.stringify(result));
+				} catch (e) {
+					const status = Number.isInteger(e?.httpStatus) ? e.httpStatus : 400;
+					res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+					res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+				}
+				return;
+			}
 			if (pathname === `${ROUTE_PREFIX}/api/approval-templates`) {
 				try {
 					if (req.method === 'GET') {
@@ -2998,6 +3077,7 @@ function applyTopLevel(ctx, config) {
 							skills: a.skills ?? [],
 							// ★ 2026-11-04 主管组团：created-by: supervisor 的 bot 留在名册里、标「主管创建」。
 							createdBy: a.createdBy === 'supervisor' ? 'supervisor' : null,
+							isSupervisor: isSupervisorAgent(a), pinned: isSupervisorAgent(a) ? true : undefined, protected: isSupervisorAgent(a) ? true : undefined,
 							/*
 							 * ★ 2026-10-27（真机：所有内置 agent 的欢迎卡都是同一套通用按钮）：
 							 *   `core/agents.js` 早就把 `.agent.md` 的 `suggestions:` 解析进 agent 对象了，
@@ -3061,10 +3141,13 @@ function applyTopLevel(ctx, config) {
 				//   + 摘要 + 实况 + 未读。**其余页签（用量 / 委派 / 授权 / 群聊 / 记忆 / 演化）仍在 SSR 页** ✓
 				//   —— 这一刀只迁名册面（用户口径同知识库：先迁主面，其余给明确入口）。
 				if (url.pathname === `${ROUTE_PREFIX}/api/home`) {
+					const supervisorOverview = await readSupervisorOverview(config).catch(() => null);
 					res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
 					res.end(JSON.stringify({
 						ok: true,
 						root,
+						supervisorBotId: SUPERVISOR_BOT_ID,
+						supervisorOverview,
 						summary: shownSummary,
 						roster: state.roster,
 						// ★ 2026-11-03：lazy 补齐还没结束（preset 正在陆续注册）⇒ 前端据此自动重拉，
@@ -3086,6 +3169,7 @@ function applyTopLevel(ctx, config) {
 							role: a.role ?? null,
 							skills: a.skills ?? [],
 							createdBy: a.createdBy === 'supervisor' ? 'supervisor' : null,
+							isSupervisor: isSupervisorAgent(a), pinned: isSupervisorAgent(a) ? true : undefined, protected: isSupervisorAgent(a) ? true : undefined,
 							// 与 GET /api/agents 同口径：欢迎卡要读它（漏了就会退回通用三条）
 							suggestions: a.suggestions ?? [],
 							color: avatarColorOf(a.id),
@@ -3197,7 +3281,7 @@ function applyToolsOnly(ctx, config) {
 			state.sessionQuery = undefined;
 		};
 	}));
-	ctx.effect(() => registerAgentTools(ctx, config, state));
+	ctx.effect(() => { const offAgent = registerAgentTools(ctx, config, state); const offSup = registerSupervisorTools(ctx, config, state); return () => { offSup(); offAgent(); }; });
 	// ── 工具面预算（0 档收敛，2026-10-20）──────────────────────────────────────────────
 	// 起因（真机量化）：本机一次请求直发 **197 个工具 / ≈42.3k schema token**，其中 `mcp__comfy-mcp__*`
 	// 39 个占 **15.5k（36.6%）**，而默认会话里几乎用不到它们 ⇒ 模型选择面被无关节能摊薄。

@@ -401,6 +401,23 @@ window.__ModuleLoader__.load({
 		 *   · `POST /x/agents/api/groups { action:'create', name, members[] }` —— members 至少 1 个且必须真实存在。
 		 */
 		const AGENTS_API_AGENTS = "/x/agents/api/agents";
+		const AGENTS_API_SUPERVISOR = "/x/agents/api/supervisor";
+		const SUPERVISOR_BOT_ID = "vssaros-supervisor";
+		function isSupervisorBot(a) {
+			if (!a || typeof a !== "object") { return false; }
+			return a.isSupervisor === true || String(a.id || "").trim().toLowerCase() === SUPERVISOR_BOT_ID;
+		}
+		function supervisorStatusText(overview, workerCount) {
+			const ov = overview && typeof overview === "object" ? overview : null;
+			if (ov && (ov.runningTasks > 0 || ov.activePlans > 0)) {
+				const parts = [];
+				if (ov.activePlans > 0) { parts.push(ov.activePlans + " 个活跃计划"); }
+				if (ov.runningTasks > 0) { parts.push(ov.runningTasks + " 个子任务执行中"); }
+				else if (ov.pendingTasks > 0) { parts.push(ov.pendingTasks + " 个待派发"); }
+				return parts.join(" · ");
+			}
+			return "待命 · 可规划协调 " + Math.max(0, Number(workerCount) || 0) + " 个 Bot";
+		}
 		/**
 		 * 让宿主准备「默认工作区」目录（`<DSH_HOME>/VsSaros`，只 mkdir、不写文件 ⇒ 幂等）。
 		 * 为什么需要它：官方 `workspaces.initializeDefault()` 只在**一个工作区都没有**时生效
@@ -674,6 +691,7 @@ window.__ModuleLoader__.load({
 				// ★ 2026-11-03：lazy 补齐还没结束 ⇒ 这份快照里"未注册"会虚高（启动时只注册了首批）。
 				//   页签据此自动重拉一次，而不是把早期快照当成最终事实（用户报「为什么这么多未注册」）。
 				presetsPending: home && home.presetsPending === true,
+				supervisorOverview: (home && home.supervisorOverview) || null,
 			})).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
 		}
 		/** 只拉群列表（Bots 页签开着时轮询 ⇒ 群执行后 preview / updatedAt 会自己变）。纯取数。 */
@@ -1106,6 +1124,8 @@ window.__ModuleLoader__.load({
 			const f = flags || {};
 			return (Array.isArray(list) ? list : []).slice().sort((a, b) => {
 				const fa = f[a && a.id] || {}, fb = f[b && b.id] || {};
+				const supDiff = Number(isSupervisorBot(b)) - Number(isSupervisorBot(a));
+				if (supDiff !== 0) { return supDiff; }
 				return Number(!!fb.pinned) - Number(!!fa.pinned);
 			});
 			}
@@ -1116,6 +1136,17 @@ window.__ModuleLoader__.load({
 			*/
 			function botMenuItems(bot, flags, unread) {
 			const f = flags || {};
+			if (isSupervisorBot(bot)) {
+				return [
+					{ act: "supervisorPanel", label: "打开总管任务看板", icon: "id" },
+					{ act: "unread", label: unread ? "标为已读" : "标为未读", icon: "unread" },
+					{ sep: true },
+					{ act: "edit", label: "编辑配置", icon: "edit" },
+					{ sep: true },
+					{ act: "copySession", label: "复制对话 ID", icon: "id" },
+					{ act: "newSession", label: "新建会话", icon: "newSession" },
+				];
+			}
 			return [
 				{ act: "pin", label: f.pinned ? "取消置顶" : "置顶", icon: "pin" },
 				{ act: "unread", label: unread ? "标为已读" : "标为未读", icon: "unread" },
@@ -1142,6 +1173,8 @@ window.__ModuleLoader__.load({
 			if (!id) { return undefined; }
 			const f = flags || {};
 			const say = (t, k) => deps.say(t, k || "note");
+			if (act === "supervisorPanel") { if (typeof deps.openSupervisorBoard === "function") { deps.openSupervisorBoard(); } else if (typeof deps.toggleSupervisorPanel === "function") { deps.toggleSupervisorPanel(); } return undefined; }
+			if (isSupervisorBot(bot) && (act === "pin" || act === "hide" || act === "delete")) { say("主管 Bot 永久置顶且受保护，不可取消置顶、隐藏或删除"); return undefined; }
 			if (act === "pin") { deps.setFlag(id, "pinned", !f.pinned); say(!f.pinned ? "已置顶" : "已取消置顶"); return undefined; }
 			if (act === "unread") { deps.setUnread(id, !unread); say(!unread ? "已标为未读" : "已标为已读"); return undefined; }
 			if (act === "rename") { deps.startRename(bot); return undefined; }
@@ -3605,6 +3638,9 @@ window.__ModuleLoader__.load({
 				const [botDel, setBotDel] = react.useState(null);
 				const [botFlags, setBotFlags] = react.useState(() => readBotFlags(typeof localStorage !== "undefined" ? localStorage : null));
 				react.useEffect(() => { saveBotFlags(typeof localStorage !== "undefined" ? localStorage : null, botFlags); }, [botFlags]);
+				// 右侧栏「总管任务看板」跨 chunk 会话跳转桥接 ref（在 railOnly 提前 return 之前声明，保证 Hooks 顺序恒定）。
+				const openBotRef = react.useRef(null);
+				const openSessionRef = react.useRef(null);
 				/**
 				 * 「新建 Bot / 新建群聊」小表单（null = 关闭）。
 				 * `{ kind:'bot'|'group', name, id, role, members[], busy, error }`
@@ -3892,6 +3928,18 @@ window.__ModuleLoader__.load({
 				//   ⇒ hook 数量稳定 ⇒ 从不崩溃；desktop 侧栏一收起/展开就切换 hook 数量 ⇒ 崩。
 				//   ⇒ 现在这里只落一个标记，真正的提前 return 放在**所有 hooks 之后**（见末尾 `railOnly` 分支）。
 				const railOnly = !wide;
+				// 暴露给右侧栏「总管任务看板」的会话/Bot 跳转入口（声明在 railOnly 提前 return 之前，零 React #310 风险）。
+				react.useEffect(() => {
+					if (typeof window === "undefined") { return undefined; }
+					const onOpenBot = (bot) => { const fn = openBotRef.current; if (typeof fn !== "function") { return false; } try { return fn(bot) !== false; } catch { return false; } };
+					const onOpenSession = (sid) => { const fn = openSessionRef.current; if (typeof fn !== "function") { return false; } try { return fn(sid) !== false; } catch { return false; } };
+					window.__vssarosOpenBotSession = onOpenBot;
+					window.__vssarosOpenSessionById = onOpenSession;
+					return () => {
+						if (window.__vssarosOpenBotSession === onOpenBot) { delete window.__vssarosOpenBotSession; }
+						if (window.__vssarosOpenSessionById === onOpenSession) { delete window.__vssarosOpenSessionById; }
+					};
+				}, []);
 
 				/**
 				 * 工作区行尾 ⋯（官方 `.rowActions`）：定位并打开工作区级菜单。
@@ -4838,6 +4886,7 @@ window.__ModuleLoader__.load({
 								imBadges: d.imBadges || {},
 								rooms: d.rooms || [], roomsError: d.roomsError || "",
 								presetsPending: d.presetsPending === true,
+								supervisorOverview: d.supervisorOverview || null,
 								fetchedAt: Date.now(),
 							});
 						} else {
@@ -5008,19 +5057,6 @@ window.__ModuleLoader__.load({
 				// ★★ 这是**最后一个 hook**。rail（窄轨）形态的提前 return 必须放在它之后 ——
 				//   React 规则：每次渲染的 hook 数量与顺序必须完全一致，否则抛 error #310 并卸载整棵子树
 				//   （2026-11-02 真机根因，详见上面 `railOnly` 处的长注释）。
-				if (railOnly) {
-					try {
-						if ((state.workspacesRailLog || 0) < 3) {
-							state.workspacesRailLog = (state.workspacesRailLog || 0) + 1;
-							wsLog("render-rail", { count: state.workspacesRailLog });
-						}
-					} catch { /* 忽略 */ }
-					return react.createElement("button", {
-						style: Object.assign({}, S.iconBtn, { fontSize: 16, padding: 6 }),
-						title: "Workspaces",
-						onClick: () => { try { props.expandSidebar(); } catch { /* 可选 */ } },
-					}, "🗀");
-				}
 				/**
 				 * 点 bot ⇒ **中栏打开它最近一条会话**（`home[agentId].sessions[0].id` 是宿主给的现成事实）。
 				 * 一条会话都没有时：`POST /api/session { agentPreset }` 新建一条绑该 preset 的会话再打开。
@@ -5088,6 +5124,36 @@ window.__ModuleLoader__.load({
 					}).catch((e) => setBotsMsg({ kind: "error", text: "新建会话失败：" + String((e && e.message) || e) }))
 						.finally(() => { pendingBotOpens.delete(id); });
 				};
+				// M-2：右侧栏「总管任务看板」跳转桥接的目标函数必须在 railOnly 提前 return **之前**登记，
+				//   否则窄轨模式挂载/停留时 ref 仍为 null ⇒ 看板点击跳转空转。返回布尔值供看板判断是否已处理。
+				openBotRef.current = (bot) => {
+					if (!bot) { return false; }
+					const id = typeof bot === "string" ? bot : String(bot.id || "");
+					if (!id) { return false; }
+					const found = (bots.agents || []).find((a) => a && String(a.id) === id) || (typeof bot === "object" ? bot : { id });
+					openBot(found);
+					return true;
+				};
+				openSessionRef.current = (sid) => {
+					const id = String(sid || "").trim();
+					if (!id) { return false; }
+					openSession(id, setBotsMsg);
+					return true;
+				};
+
+				if (railOnly) {
+					try {
+						if ((state.workspacesRailLog || 0) < 3) {
+							state.workspacesRailLog = (state.workspacesRailLog || 0) + 1;
+							wsLog("render-rail", { count: state.workspacesRailLog });
+						}
+					} catch { /* 忽略 */ }
+					return react.createElement("button", {
+						style: Object.assign({}, S.iconBtn, { fontSize: 16, padding: 6 }),
+						title: "Workspaces",
+						onClick: () => { try { props.expandSidebar(); } catch { /* 可选 */ } },
+					}, "🗀");
+				}
 				/** POST JSON（agents 的写接口用；非 2xx 时抛出宿主给的 error 文案，不吞）。 */
 				const postJson = (url, body) => {
 					let p;
@@ -5434,6 +5500,14 @@ window.__ModuleLoader__.load({
 						}, 450);
 					} catch { /* 无 window */ }
 				};
+				const openSupervisorBoard = () => {
+					try {
+						const fn = typeof window !== "undefined" ? window.__vssarosOpenRightSupervisorBoard : null;
+						if (typeof fn === "function" && fn()) { return true; }
+					} catch { /* 右栏暂不可用 */ }
+					botsSay("右侧栏「总管任务看板」暂不可用，请确认已展开右侧栏或打开会话。", "note");
+					return false;
+				};
 				const botDeps = {
 					post: (body) => postJson(AGENTS_API_AGENTS, body),
 					// ⚠ GET ?id= 返回的是 {ok, draft} **双层**结构 ⇒ 必须取 .draft；
@@ -5451,6 +5525,7 @@ window.__ModuleLoader__.load({
 					setUnread: (id, on) => setBotFlags((f) => toggleBotFlag(f, id, "unread", on)),
 					sessionIdOf: botSessionId,
 					newSession: (bot) => { openBot(bot, { forceNew: true }); return undefined; },
+					openSupervisorBoard: () => { openSupervisorBoard(); return undefined; }, toggleSupervisorPanel: () => { openSupervisorBoard(); return undefined; },
 				};
 				const runBotAct = (act) => {
 					const cur = botMenu;
@@ -5683,9 +5758,103 @@ window.__ModuleLoader__.load({
 							"data-vssaros-bots-hidden": String(hiddenUnregistered),
 							style: S.botsHint,
 						}, "另有 " + hiddenUnregistered + " 个 bot 的 preset 未注册（点了也开不了会话）⇒ 已隐藏。改了 .agent.md 或刚启动时可点击顶部刷新按钮重试。") : null,
-						react.createElement("div", { style: S.list, "data-vssaros-rooms": String(roomsShown.length) },
-							botsSection("群聊", roomsShown.length, roomsShown.map(roomRow)),
-							botsSection("已注册", reg.length, reg.map(botRow))),
+						(() => {
+							const supervisorBot = regAll.find((a) => isSupervisorBot(a)) || null;
+							const supervisorMatch = supervisorBot && (!searching || hit(supervisorBot.name) || hit(supervisorBot.id) || hit(supervisorBot.role) || hit(supervisorBot.description));
+							const ordinaryReg = reg.filter((a) => !isSupervisorBot(a));
+							const supStatusLabel = supervisorStatusText(bots.supervisorOverview || null, regAll.filter((a) => !isSupervisorBot(a)).length);
+							const renderSupervisorSection = () => {
+								if (!supervisorMatch) { return null; }
+								const sid = String(supervisorBot.id || SUPERVISOR_BOT_ID);
+								const sname = String(supervisorBot.name || "主管 Bot");
+								const isCur = isBotSelected(sid, readSelectedBot() || selectedBotId);
+								const sFlags = botFlags[sid] || {};
+								return react.createElement("div", {
+									"data-vssaros-supervisor-section": "1",
+									style: {
+										margin: "4px 6px 8px",
+										padding: "6px",
+										borderRadius: "8px",
+										border: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,0.28))",
+										background: "var(--dsw-alias-bg-secondary, rgba(77,124,254,0.06))",
+									},
+								},
+									react.createElement("div", {
+										key: "bot:" + sid,
+										"data-vssaros-bot": sid,
+										"data-vssaros-supervisor-bot": sid,
+										"data-vssaros-bot-selected": isCur ? "1" : "0",
+										"data-vssaros-bot-pinned": "1",
+										className: "vssaros-ws-bots-row",
+										"data-selected": isCur ? "1" : "0",
+										style: Object.assign({}, S.botRow, { padding: "6px 6px", borderRadius: "6px" }),
+										title: sname + "（永久置顶主管 Bot）\n" + String(supervisorBot.description || "") + "\n点击打开主管会话并呼出右侧栏「总管任务看板」",
+										onClick: () => {
+											if (sFlags.unread) { setBotFlags((f) => toggleBotFlag(f, sid, "unread", false)); }
+											openBot(supervisorBot);
+											try {
+												const fn = typeof window !== "undefined" ? window.__vssarosOpenRightSupervisorBoard : null;
+												if (typeof fn === "function") { fn(); }
+											} catch { /* 右栏未就绪时不影响会话打开 */ }
+										},
+										onContextMenu: (e) => {
+											try { e.preventDefault(); e.stopPropagation(); } catch { /* 合成事件 */ }
+											const w = typeof window !== "undefined" ? window.innerWidth : 0;
+											const h = typeof window !== "undefined" ? window.innerHeight : 0;
+											let x = e.clientX || 0, y = e.clientY || 0;
+											if (w > 0) { x = Math.max(8, Math.min(x, w - 210)); }
+											if (h > 0) { y = Math.max(8, Math.min(y, h - 320)); }
+											setRoomMenu(null); setBotsMenu(null);
+											setBotMenu({ id: sid, x, y });
+										},
+									},
+										react.createElement("span", {
+											style: Object.assign({}, S.botAv, {
+												background: "linear-gradient(135deg, #d97706, #f59e0b)",
+												color: "#fff",
+												fontWeight: 700,
+											}),
+										}, "主"),
+										react.createElement("span", { style: S.botMain },
+											react.createElement("span", { style: S.botL1 },
+												react.createElement("span", { style: Object.assign({}, S.botName, { fontWeight: 600 }) }, sname),
+												react.createElement("span", {
+													"data-vssaros-supervisor-badge": "1",
+													style: Object.assign({}, S.botPill, {
+														background: "rgba(245, 158, 11, 0.18)",
+														color: "#d97706",
+														fontWeight: 600,
+													}),
+												}, "主管"),
+												react.createElement("span", { style: S.botPill, title: "主管 Bot 永久置顶" }, "置顶"),
+												sFlags.unread ? react.createElement("span", { style: S.unreadDot, "data-vssaros-bot-unread-dot": "1" }) : null),
+											react.createElement("span", { style: S.botL2, "data-vssaros-supervisor-status": "1" }, supStatusLabel)),
+										react.createElement("button", {
+											type: "button",
+											"data-vssaros-supervisor-board-open": "1",
+											title: "在右侧栏打开总管任务看板",
+											style: {
+												flex: "0 0 auto",
+												fontSize: "11px",
+												padding: "2px 7px",
+												borderRadius: "4px",
+												border: "1px solid var(--dsw-alias-border-secondary, rgba(128,128,128,0.35))",
+												background: "rgba(59, 130, 246, 0.12)",
+												color: "inherit",
+												cursor: "pointer",
+												fontWeight: 500,
+											},
+											onClick: (e) => {
+												try { e.preventDefault(); e.stopPropagation(); } catch { /* 忽略 */ }
+												openSupervisorBoard();
+											},
+										}, "看板")));
+							};
+							return react.createElement("div", { style: S.list, "data-vssaros-rooms": String(roomsShown.length) },
+								renderSupervisorSection(),
+								botsSection("群聊", roomsShown.length, roomsShown.map(roomRow)),
+								botsSection("已注册", ordinaryReg.length, ordinaryReg.map(botRow)));
+						})(),
 						bots.roomsError && !(bots.rooms || []).length ? (bots.roomsErrorStatus === 401
 							? react.createElement("div", { style: S.botsHint, "data-vssaros-rooms-error": "1", "data-vssaros-rooms-auth-error": "1" },
 								"登录已失效，群列表读不到（" + bots.roomsError + "）—— 请从 IDE 重新打开 / 点「重试」重载，或重新登录企业账号。")
@@ -6737,6 +6906,7 @@ window.__ModuleLoader__.load({
 			// ⚠ 与 ROOM_SETTINGS_PAGE_COMP 同款：常量声明在 botsPane 闭包内，
 			//   __test 在 factory 顶层 ⇒ 这里只能写字面量（跨 chunk 按字符串比对）。
 			BOT_CONFIG_PAGE_COMP: "vssaros-bot-config",
+			SUPERVISOR_BOT_ID, AGENTS_API_SUPERVISOR, isSupervisorBot, supervisorStatusText, sortBotsWithFlags, botMenuItems, botMenuAction,
 			AGENTS_API_ROOMS_ACTIVE, AGENTS_API_ROOMS_EVENTS, ROOMS_ERROR_EVENT, ROOMS_CHANGED_EVENT, GROUP_PROGRESS_EVENT, GROUP_DOCK_VISIBILITY_EVENT, roomsSignature, botStateOf, roomStateOf, askUnreadTargets, botOpenTargetOf, fetchRoomsOnly, fetchRoomActivity,
 			GROUP_ACTIVITY_SCHEMA, GROUP_ROUND_LABELS, groupRoundStatus, normalizeGroupActivity, activitySignature,
 			// ★ 2026-11-06 前台页面声明不要「已发到…」tip（SuperAgent 工作台）

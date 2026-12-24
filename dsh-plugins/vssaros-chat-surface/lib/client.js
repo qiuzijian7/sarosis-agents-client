@@ -1,3 +1,7 @@
+// CHUNK_BUILD_STAMP 2026-12-24: R2 收口 报告预览 404/403 友好错误提示（client.supervisorBoard.js 打开前 GET 预检受控端点，iframe 仍为 src 受控地址 + sandbox=""）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-24: R1 整改 M-3/M-4 + 第二阶段优化 P0-2/P1-2/P1-3/P1-4 看板（SSE 在途补拉、报告 iframe src 受控地址 sandbox=""、可派发/疑似停滞标识、取消/重试/终止计划二次确认、最近协调动态）（client.supervisorBoard.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-24: 右侧栏「总管任务看板」实时同步（SSE + 活跃 2s/空闲 5s 自适应轮询）与子任务「📄 查看报告」受控预览（client.supervisorBoard.js）；入口 rev 随改动刷新。
+// CHUNK_BUILD_STAMP 2026-12-24: 右侧栏「总管任务看板」（新增 client.supervisorBoard.js，左侧栏主管 Bot 改为「看板」入口；评审整改 M-2/L-1/L-2）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-20: 更新失败（tasks-changed）给出「停止会话并安装」按钮，用户确认后自动中断会话、安装并重启（client.appUpdate.js）；入口 rev 随改动刷新。
 // CHUNK_BUILD_STAMP 2026-12-19: 目录策略只放行已验证且显式贡献的内置工作台卡；普通注册与内部入口保持隐藏。
 // CHUNK_BUILD_STAMP 2026-12-17: 目录默认入口过滤（client.teamHeader.js / client.teamNative.js）；入口 rev 随改动刷新。
@@ -97,7 +101,7 @@ window.__ModuleLoader__.load({
 			//   槽 `conversation.view`（list/session）—— 官方 chat=0、trajectory=10，
 			//   我们取 20/30/40/50，稳定排在轨迹右侧 ✓（明细见该 chunk 头注释）。
 			"./client.conversationViews.js",
-			"./client.rightbarBrowser.js"];
+			"./client.rightbarBrowser.js", "./client.supervisorBoard.js"];
 
 		/** 菜单最小宽度（px）——见 fitMenuSize 里 minWidth 的说明。 */
 		const MENU_MIN_WIDTH = 220;
@@ -794,7 +798,7 @@ window.__ModuleLoader__.load({
 			//   install() 里注册官方右栏「群设置 / Bot 设置」页签类型并挂 window.__vssarosOpenRightXxx。
 			//   hero（bridge.sessionId 为空）只走 BLANK_SESSION_PARTS ⇒ 漏了它 ⇒ 两个承载面同时缺席。
 			//   放进这里后 rebind() 的 PART_CHUNKS.filter(…BLANK_SESSION_PARTS…) 自动去重，不会重复 install ✓。
-			const BLANK_SESSION_PARTS = ["./client.welcome.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.conversationViews.js", "./client.worktreeChip.js"];
+			const BLANK_SESSION_PARTS = ["./client.welcome.js", "./client.workbenchNav.js", "./client.sessionRow.js", "./client.workspaces.js", "./client.conversationViews.js", "./client.worktreeChip.js", "./client.supervisorBoard.js"];
 			let restPartsInstalled = !!(bridge && bridge.sessionId);
 
 			// ── 会话绑定（含方案 5.15 的重绑）─────────────────────────────────

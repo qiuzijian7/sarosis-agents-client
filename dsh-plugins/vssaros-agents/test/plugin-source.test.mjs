@@ -9,6 +9,12 @@ import { presetIdFor } from '../lib/core/presetRouting.js';
 import { runtimePersonaOf, runtimeToolsOf } from '../lib/core/presetRuntime.js';
 import { createRooms, installRooms } from '../lib/rooms.js';
 
+// 三轮收尾：apply() 会注册内置主管 Bot（vssaros-supervisor），它常驻名册首位；
+// 以下针对「测试自建 source / 用户 Bot」的旧断言统一排除它，再按原口径比较。
+const SUPERVISOR_TEST_ID = 'vssaros-supervisor';
+const withoutSupervisor = (agents) => (agents ?? []).filter(row => row?.id !== SUPERVISOR_TEST_ID);
+const scanWithoutSupervisor = async (config) => withoutSupervisor((await store.scanAgentsFromConfig(config)).agents);
+
 const bot = (id = 'wb-audit-reviewer') => ({
 	id, name: '工作台审查员', role: '审查', systemPrompt: '检查工作台内容。',
 	skills: ['audit-skill'], tools: ['read', 'mcp__audit__*'], capabilities: [],
@@ -432,12 +438,12 @@ test('服务 preset 注册失败回滚 source 并明确拒绝；宿主卸载清�
 	assert.equal(typeof service?.registerSource, 'function');
 	presets.setRegisterHook(async (def) => { if (def.id === presetIdOf(bot().id)) { throw new Error('preset failure'); } });
 	await assert.rejects(() => service.registerSource({ owner: 'workbench:audit', agents: [bot()] }), /preset failure|注册.*失败/);
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 	presets.setRegisterHook(undefined);
 	await service.registerSource({ owner: 'workbench:audit', agents: [bot()] });
 	await host.close();
-	assert.equal(presets.definitions.size, 0);
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual([...presets.definitions.keys()].filter(id => id !== presetIdOf(SUPERVISOR_TEST_ID)), []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 });
 
 test('agentPresets 未就绪时注册拒绝且不留 source，rescan 保持明确错误', async (t) => {
@@ -450,7 +456,7 @@ test('agentPresets 未就绪时注册拒绝且不留 source，rescan 保持明�
 	assert.equal(typeof service?.registerSource, 'function');
 	await assert.rejects(() => service.registerSource({ owner: 'workbench:audit', agents: [bot()] }), /还没就绪/);
 	await assert.rejects(() => service.rescan(), /还没就绪/);
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 });
 
 test('HTTP home 不等待冷启动 preset 注册，返回 pending 并在注册完成后收敛', { timeout: 5000 }, async t => {
@@ -474,13 +480,13 @@ test('HTTP home 不等待冷启动 preset 注册，返回 pending 并在注册�
 	const first = call();
 	await started.promise;
 	const pending = await first;
-	assert.deepEqual({ pending: pending.presetsPending, ids: pending.agents.map(row => row.id), registered: pending.agents[0].registered },
+	assert.deepEqual({ pending: pending.presetsPending, ids: withoutSupervisor(pending.agents).map(row => row.id), registered: withoutSupervisor(pending.agents)[0].registered },
 		{ pending: true, ids: ['cold-helper'], registered: false });
 	assert.equal((await call()).presetsPending, true);
 	allowed.resolve();
 	await host.services.get('vssarosAgents').registrar.lazyFill.fillNow();
 	const ready = await call();
-	assert.deepEqual({ pending: ready.presetsPending, registered: ready.agents[0].registered }, { pending: false, registered: true });
+	assert.deepEqual({ pending: ready.presetsPending, registered: ready.agents.find(row => row.id === 'cold-helper').registered }, { pending: false, registered: true });
 });
 
 test('无 preset 的 HTTP 花名册和未读读口也包含插件 source', async (t) => {
@@ -505,7 +511,7 @@ test('无 preset 的 HTTP 花名册和未读读口也包含插件 source', async
 		assert.equal(response.status, 200, response.body);
 		return JSON.parse(response.body);
 	};
-	assert.deepEqual((await call('/x/agents/api/agents')).agents.map(row => row.id), [bot().id, 'wb-audit-seen']);
+	assert.deepEqual(withoutSupervisor((await call('/x/agents/api/agents')).agents).map(row => row.id), [bot().id, 'wb-audit-seen']);
 	assert.equal((await call('/x/agents/api/unread')).counts[bot().id], 1);
 	assert.equal((await call('/x/agents/api/agents', 'POST', { action: 'seen', id: 'wb-audit-seen' })).counts[bot().id], 1);
 });
@@ -549,8 +555,8 @@ test('root source 复用原格式，只读已声明 Bot，映射 skills/tools/MC
 	const service = host.services.get('vssarosAgents');
 	const withdraw = await service.registerSource(source);
 	const scan = await store.scanAgentsFromConfig(config);
-	assert.deepEqual(scan.agents.map(row => row.id), ['wb-12345678-reviewer']);
-	const row = scan.agents[0];
+	assert.deepEqual(withoutSupervisor(scan.agents).map(row => row.id), ['wb-12345678-reviewer']);
+	const row = withoutSupervisor(scan.agents)[0];
 	assert.equal(row.role, '审查');
 	assert.equal(row.delegatable, true);
 	assert.equal(row.persona, '包内人格正文。');
@@ -559,7 +565,7 @@ test('root source 复用原格式，只读已声明 Bot，映射 skills/tools/MC
 	assert.deepEqual((await service.attachmentsOf('vssaros-wb-12345678-reviewer')).skills, row.skills);
 	assert.ok(presets.definitions.has('vssaros-wb-12345678-reviewer'));
 	await withdraw();
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 	assert.equal(presets.definitions.has('vssaros-wb-12345678-reviewer'), false);
 });
 
@@ -586,7 +592,7 @@ test('root source 拒绝缺失文件、目录声明与frontmatter id不符、非
 	]) { await assert.rejects(() => service.registerSource(source)); }
 	await writeFile(join(root, 'reviewer', '.agent.md'), '---\nid: different\nname: 不匹配的 Bot\n---\n正文。\n', 'utf8');
 	await assert.rejects(() => service.registerSource(base), /id|声明/);
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 });
 
 test('root source 命名空间 id 的用户覆写优先且撤销保留用户文件', async (t) => {
@@ -602,7 +608,7 @@ test('root source 命名空间 id 的用户覆写优先且撤销保留用户文�
 	const withdraw = await host.services.get('vssarosAgents').registerSource({ owner: 'root-override', root, ids: { reviewer: 'wb-12345678-reviewer' } });
 	assert.equal(presets.definitions.get('vssaros-wb-12345678-reviewer').name, '用户覆写');
 	await withdraw();
-	assert.equal((await store.scanAgentsFromConfig(config)).agents[0].name, '用户覆写');
+	assert.equal((await scanWithoutSupervisor(config))[0].name, '用户覆写');
 	assert.equal(presets.definitions.get('vssaros-wb-12345678-reviewer').name, '用户覆写');
 });
 
@@ -627,7 +633,7 @@ test('兼容主流程真实10位hash runtimeId与Object映射，所有能力引�
 	apply(host.ctx, { ...config, presetMode: 'eager' });
 	const service = host.services.get('vssarosAgents');
 	const dispose = await service.registerSource({ owner, root, ids: { [original]: runtime }, skills: { audit: skill }, tools: { 'inspect-detail': tool }, mcp: { local: server } });
-	const row = (await store.scanAgentsFromConfig(config)).agents[0];
+	const row = (await scanWithoutSupervisor(config))[0];
 	assert.equal(row.id, runtime);
 	assert.deepEqual(row.skills, [skill]);
 	assert.deepEqual(row.tools, [tool, '!' + tool, `mcp__${server}__*`]);
@@ -636,7 +642,7 @@ test('兼容主流程真实10位hash runtimeId与Object映射，所有能力引�
 	assert.deepEqual((await service.attachmentsOf('vssaros-' + runtime)).skills, [skill]);
 	await dispose();
 	assert.equal(presets.definitions.has('vssaros-' + runtime), false);
-	assert.deepEqual((await store.scanAgentsFromConfig(config)).agents, []);
+	assert.deepEqual(await scanWithoutSupervisor(config), []);
 });
 
 test('合组（presetGrouping=shared）：共享档只注册一次，可委派/审查族独立，路由与运行期取值正确', async (t) => {

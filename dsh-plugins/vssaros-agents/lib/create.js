@@ -15,6 +15,7 @@ import { presetIdFor } from './core/presetRouting.js';
 import { AGENT_ID_RE, PLUGIN_OVERRIDE_FIELDS, draftFromAgentMd, draftFromAgentRow, normalizeDraft, pluginOverridesFromAgentMd, serializeAgentMd, setMemoryFrontmatter, setSubagentFlag, stripModelFromAgentMd, validateDraft } from './core/create.js';
 import { MEMORY_CHARS_MAX, MEMORY_CHARS_MIN, normalizeMemoryMode } from './core/memoryLimits.js';
 import { agentsBuiltinRootOf, agentsRootOf, scanAgents, scanAgentsFromConfig } from './store.js';
+import { isSupervisorBotId } from './supervisor.js';
 
 const httpError = (status, message, extra) => Object.assign(new Error(message), { httpStatus: status }, extra ?? {});
 
@@ -213,6 +214,12 @@ export async function updateAgentFromDraft(config, editingId, raw) {
 async function updatePluginAgentDraft(config, id, raw, hit) {
 	const current = draftFromAgentRow(hit.agent);
 	const draft = normalizeDraft({ ...current, ...(raw || {}), id });
+	// M-4（产品口径）：允许用户自定义主管 Bot 的显示名与人设；后端严格锁定 id（上一行固定为编辑目标）、
+	//   isSupervisor / pinned / protected（不在 PLUGIN_OVERRIDE_FIELDS，覆写层写不进去）与 delegatable: false。
+	if (isSupervisorBotId(id)) {
+		draft.delegatable = false;
+		if (!String(draft.persona || '').trim()) { draft.persona = current.persona; }
+	}
 	const root = agentsRootOf(config);
 	const file = join(root, id, AGENT_FILE);
 	const existingIds = (await existingIdsOf(root)).filter(existing => existing !== id);
@@ -304,7 +311,8 @@ export async function setAgentSubagent(config, agentId, enabled) {
 	}
 	if (hit.isPlugin || hit.record) {
 		const updated = await updatePluginAgentDraft(config, id, { delegatable: enabled === true }, hit);
-		return { id, delegatable: enabled === true, presetId: updated.presetId };
+		// N-2：主管 Bot 的 delegatable 被强制为 false ⇒ 返回实际落盘值而非 enabled
+		return { id, delegatable: isSupervisorBotId(id) ? false : enabled === true, presetId: updated.presetId };
 	}
 	const text = await readFile(agent.file, 'utf8');
 	const edited = setSubagentFlag(text, enabled === true);
@@ -392,6 +400,9 @@ export async function setAgentMemoryLimits(config, agentId, input = {}) {
  *      preset 的注销由调用方 `syncPresets` 完成（源文件消失 ⇒ 撤注册，已有逻辑）。
  */
 export async function deleteAgent(config, agentId) {
+	if (isSupervisorBotId(agentId)) {
+		throw httpError(403, '主管 Bot 受保护，不可删除');
+	}
 	const id = String(agentId ?? '').trim();
 	if (!id) {
 		throw httpError(400, 'delete 需要 id');
