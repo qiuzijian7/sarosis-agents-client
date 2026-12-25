@@ -30,7 +30,7 @@ import {
 	} from './views/knowledgeBase/kbUrlScraper.js';
 // 飞书云文档（2026-09-23）：正文/图片/画板的抓取与改写是纯逻辑（单测覆盖），CLI 调用走服务层
 import { getLarkCliStatus, runLarkCli } from './larkCliService.js';
-import { LARK_CLI_BIN } from '../common/larkCli.js';
+import { LARK_CLI_BIN, LARK_CLI_OFFICIAL_PLUGIN } from '../common/larkCli.js';
 import {
 	composeFeishuDocMarkdown,
 	extractFeishuMediaRefs,
@@ -695,7 +695,7 @@ export class KbImportController extends Disposable {
 			return {
 				ok: false, images: 0,
 				message: `无法读取飞书文档：未检测到飞书 CLI（${LARK_CLI_BIN}）${why}。`
-					+ '请在「知识库设置 → 飞书」里一键安装后重试。',
+					+ `请到「插件」页安装并登录官方连接器 ${LARK_CLI_OFFICIAL_PLUGIN}（@deepseek-ai/dsh-feishu，其 DSH profile 自带 lark-cli），或在「知识库设置 → 飞书」里一键安装后重试。`,
 			};
 		}
 

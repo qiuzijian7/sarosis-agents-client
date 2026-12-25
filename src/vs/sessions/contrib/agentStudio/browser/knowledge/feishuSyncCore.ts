@@ -9,6 +9,7 @@ import { FileAccess, type AppResourcePath } from '../../../../../base/common/net
 import type { IFileService } from '../../../../../platform/files/common/files.js';
 import type { INativeEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { nodeExecPath } from '../../common/nativeBridge.js';
+import { resolveLarkCliExecutable } from '../larkCliService.js';
 
 /**
  * 知识库 → 飞书同步：核心工具集（内置脚本定位 / CLI 检测 / 参数拼装）。
@@ -34,8 +35,9 @@ export const FEISHU_SYNC_LOG_FILE = '.feishu-sync.log';
 
 /** 未检测到 CLI 时的引导文案（多处复用，避免措辞漂移）。 */
 export const LARK_CLI_MISSING_HINT =
-	'未检测到飞书 CLI（lark-cli）。请先安装该命令行工具并确保它在系统 PATH 中；'
-	+ '若安装在非标准位置，可在「运行环境」里填写其可执行文件完整路径。';
+	'未检测到飞书 CLI（lark-cli）。请先到「插件」页安装并登录官方连接器 @deepseek-ai/dsh-feishu'
+	+ '（其 DSH profile 自带 lark-cli）；也可安装 @larksuite/cli 并确保它在系统 PATH 中，'
+	+ '或在「运行环境」里填写其可执行文件完整路径。';
 
 export interface IFeishuCliState {
 	/** unknown = 尚未检测或无法判定 */
@@ -44,6 +46,8 @@ export interface IFeishuCliState {
 	version?: string;
 	/** 是否已登录（能判定时；`auth status` 可用的情况下） */
 	loggedIn?: boolean;
+	/** 实际使用的可执行文件路径/名（官方 profile 优先，找不到才 PATH 兜底）。 */
+	executable?: string;
 	/** 原始输出片段（诊断用） */
 	raw?: string;
 }
@@ -237,7 +241,7 @@ export function parseSpaceList(raw: string): Array<{ spaceId: string; name: stri
 
 /** 列出当前账号可见的飞书知识库（未安装 CLI / 未登录 / 解析失败 ⇒ 空数组，由 UI 兜底提示）。 */
 export async function listWikiSpaces(cliPath: string = DEFAULT_LARK_CLI): Promise<Array<{ spaceId: string; name: string }>> {
-	const exe = (cliPath ?? '').trim() || DEFAULT_LARK_CLI;
+	const exe = shellQuoteLarkCli(await resolveLarkCliExecutable(cliPath));
 	const res = await execShortCommand(`${exe} wiki +space-list --page-all --format json`, 20000);
 	if (!res) { return []; }
 	return parseSpaceList(res.stdout || res.stderr);
@@ -279,7 +283,7 @@ export function parseCreatedSpaceId(raw: string): string {
 export async function createWikiSpace(name: string, cliPath: string = DEFAULT_LARK_CLI): Promise<{ spaceId: string; name: string } | undefined> {
 	const clean = sanitizeSpaceName(name);
 	if (!clean) { return undefined; }
-	const exe = (cliPath ?? '').trim() || DEFAULT_LARK_CLI;
+	const exe = shellQuoteLarkCli(await resolveLarkCliExecutable(cliPath));
 	const res = await execShortCommand(`${exe} wiki +space-create --name "${clean}" --as user`, 30000);
 	if (!res) { return undefined; }
 	const spaceId = parseCreatedSpaceId(res.stdout || res.stderr);
@@ -368,10 +372,32 @@ export function parseCliVersion(stdout: string): string | undefined {
 	return m ? m[1] : undefined;
 }
 
-/** 从 `auth status` 输出解析登录态：识别常见的 ok/valid/logged 标记。 */
+/** 给含空格的 CLI 路径加引号（Windows 安装路径常见空格）。 */
+export function shellQuoteLarkCli(exe: string): string {
+	const s = String(exe ?? '').trim() || DEFAULT_LARK_CLI;
+	return /[\s"&|^<>]/.test(s) ? `"${s.replace(/"/g, '')}"` : s;
+}
+
+/** 从 `auth status` 输出解析登录态：兼容旧 tokenStatus 文本与官方 `--verify --json` 四态。 */
 export function parseLoggedIn(stdout: string): boolean | undefined {
 	const text = (stdout ?? '').toLowerCase();
 	if (!text.trim()) { return undefined; }
+	/* 官方 @deepseek-ai/dsh-feishu 形态：identities.user.available && verified === true */
+	const start = text.indexOf('{');
+	const end = text.lastIndexOf('}');
+	if (start >= 0 && end > start) {
+		try {
+			const json = JSON.parse((stdout ?? '').slice(start, end + 1)) as {
+				identities?: { user?: { status?: string; available?: boolean; verified?: boolean } };
+			};
+			const user = json?.identities?.user;
+			if (user && typeof user === 'object') {
+				if (user.available === true && user.verified === true) { return true; }
+				if (user.available === false || ['missing', 'not_configured', 'needs_refresh'].includes(String(user.status ?? ''))) { return false; }
+				if (user.available === true && user.verified === false) { return false; }
+			}
+		} catch { /* 非 JSON ⇒ 继续按文本口径解析 */ }
+	}
 	if (/"tokenstatus"\s*:\s*"(valid|ok)"/.test(text) || /"logged_?in"\s*:\s*true/.test(text)) { return true; }
 	if (/"tokenstatus"\s*:\s*"(invalid|expired|none)"/.test(text) || /"logged_?in"\s*:\s*false/.test(text)) { return false; }
 	if (/\b(not logged in|no token|unauthenticated)\b/.test(text)) { return false; }
@@ -382,22 +408,25 @@ export function parseLoggedIn(stdout: string): boolean | undefined {
 /**
  * 检测飞书 CLI：先跑 `--version` 判定是否安装，再（已安装时）跑 `auth status` 判定登录态。
  * 失败语义：命令不存在/无法执行 ⇒ `missing`；通道不可用 ⇒ `unknown`（不误报为未安装）。
+ * ★ 统一连接器：cliPath 留空/默认 `lark-cli` 时先经主进程解析官方 DSH profile 的 lark-cli。
  */
 export async function detectLarkCli(cliPath: string = DEFAULT_LARK_CLI): Promise<IFeishuCliState> {
-	const exe = (cliPath ?? '').trim() || DEFAULT_LARK_CLI;
-	const versionRes = await execShortCommand(`${exe} --version`, 8000);
+	const exe = await resolveLarkCliExecutable(cliPath);
+	const quoted = shellQuoteLarkCli(exe);
+	const versionRes = await execShortCommand(`${quoted} --version`, 8000);
 	if (!versionRes) {
-		return { state: 'unknown', raw: '主进程执行通道不可用，无法检测' };
+		return { state: 'unknown', executable: exe, raw: '主进程执行通道不可用，无法检测' };
 	}
 	const combined = `${versionRes.stdout}\n${versionRes.stderr}`.trim();
 	if (!versionRes.ok || versionRes.exitCode !== 0) {
 		// 命令不存在时 spawn 失败（exitCode 非 0 + stderr 含 not recognized / ENOENT 等）
-		return { state: 'missing', raw: combined.slice(0, 400) };
+		return { state: 'missing', executable: exe, raw: combined.slice(0, 400) };
 	}
 	const version = parseCliVersion(combined);
-	const authRes = await execShortCommand(`${exe} auth status`, 8000);
+	const authRes = await execShortCommand(`${quoted} auth status --verify --json`, 8000)
+		.then(r => r && r.ok ? r : execShortCommand(`${quoted} auth status`, 8000));
 	const loggedIn = authRes ? parseLoggedIn(`${authRes.stdout}\n${authRes.stderr}`) : undefined;
-	return { state: 'installed', version, loggedIn, raw: combined.slice(0, 400) };
+	return { state: 'installed', version, loggedIn, executable: exe, raw: combined.slice(0, 400) };
 }
 
 // ─── CLI 升级（真机接口：`lark-cli update` / `update --check --json`） ────────
@@ -480,7 +509,7 @@ function extractFirstJsonObject(text: string): Record<string, unknown> | undefin
  * 失败或无法解析 ⇒ undefined（UI 只显示「无法获取版本信息」，不误报可升级）。
  */
 export async function checkCliUpdate(cliPath: string = DEFAULT_LARK_CLI): Promise<IFeishuCliUpdateInfo | undefined> {
-	const exe = (cliPath ?? '').trim() || DEFAULT_LARK_CLI;
+	const exe = shellQuoteLarkCli(await resolveLarkCliExecutable(cliPath));
 	const res = await execShortCommand(`${exe} update --check --json`, 15000);
 	if (!res) { return undefined; }
 	return parseUpdateCheck(res.stdout || res.stderr);

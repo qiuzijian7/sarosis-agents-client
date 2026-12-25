@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './prune-list.mjs';
 import policy from './pack-policy.cjs';
 import * as tar from 'tar';
-import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, isRepoSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, pluginEntrySnapshot, relativizeSeedPaths, seedEntryDiff } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveSeedPlugin, computePluginContentHash, isRepoSeedPlugin, SEED_PATH_FILES, pluginEntryFingerprint, pluginEntrySnapshot, relativizeSeedPaths, seedEntryDiff } from './seed-package.mjs';
 import { compressionSettings, compareInstallerReports } from './pack-comparison.mjs';
 import { scanFiles, auditStaging, cleanStaging, recordInstallers, verifyInstallers, recordStaging, verifyStaging, invalidateStaging, stageWhisperModel, checkStagedWhisperModel, checkBundledSeed } from './pack-optimization.mjs';
 
@@ -850,12 +850,15 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	].join('\n');
 	const workspaceFile = f.write(`${prefix}/profiles/vssaros/pnpm-workspace.yaml`, safeWorkspace);
 	const plugins = { '@vssaros/dsh-foundation': '0.2.7', '@vssaros/dsh-bridge': '0.2.50', '@deepseek-ai/dsh-web-app': bundled };
-	const marker = { generatorRevision: SEED_GENERATOR_REVISION, dsh: bundled, plugins };
+	const marker = { generatorRevision: SEED_GENERATOR_REVISION, dsh: bundled, plugins, pluginContentHashes: Object.fromEntries(Object.keys(plugins).map(name => [name, '0'.repeat(64)])) };
 	const markerFile = f.write(`${prefix}/seed.json`, JSON.stringify(marker));
 	assert.throws(() => checkBundledSeed(f.repo), /ENOENT/);
 	for (const [name, version] of Object.entries(plugins)) {
 		f.write(`${prefix}/profiles/vssaros/node_modules/${name}/package.json`, JSON.stringify({ name, version }));
 	}
+	const installedHashes = names => Object.fromEntries(names.map(name => [name, computePluginContentHash(path.join(f.root, prefix, 'profiles/vssaros/node_modules', ...name.split('/')))]));
+	marker.pluginContentHashes = installedHashes(Object.keys(plugins));
+	fs.writeFileSync(markerFile, JSON.stringify(marker));
 	assert.deepEqual(checkBundledSeed(f.repo), { bundled, plugins: 3 });
 	for (const name of ['@vssaros/dsh-computer', '@deepseek-ai/dsh-cua-bundle']) {
 		fs.writeFileSync(profileManifestFile, JSON.stringify({ dsh: { profile: { bundles: [name] } } }));
@@ -881,7 +884,11 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	const staleSourceEntry = f.write(`repo/dsh-plugins/${staleName}/lib/index.js`, 'export const value = 2;');
 	const staleInstalled = f.write(`${prefix}/profiles/vssaros/node_modules/${staleName}/package.json`, JSON.stringify(stalePkg));
 	const staleEntry = f.write(`${prefix}/profiles/vssaros/node_modules/${staleName}/lib/index.js`, 'export const value = 1;');
-	fs.writeFileSync(markerFile, JSON.stringify({ ...marker, plugins: { ...plugins, [staleName]: stalePkg.version } }));
+	fs.writeFileSync(markerFile, JSON.stringify({
+		...marker,
+		plugins: { ...plugins, [staleName]: stalePkg.version },
+		pluginContentHashes: { ...marker.pluginContentHashes, [staleName]: computePluginContentHash(path.dirname(staleSource)) },
+	}));
 	assert.throws(() => checkBundledSeed(f.repo), /entry content.*dsh-deep-ptc-mode/i);
 	assert.throws(() => checkBundledSeed(f.repo), /lib\/index\.js \(content\)/,
 		'seed preflight must name the differing entry file, not just the plugin');
@@ -896,7 +903,11 @@ test('seed preflight rejects partial/mismatched seeds and checks every registere
 	f.write(`${prefix}/profiles/vssaros/node_modules/${creative}/package.json`, JSON.stringify({ name: creative, version: '0.2.0' }));
 	f.write(`repo/dsh-plugins/${creative}/lib/index.js`, 'export {};');
 	f.write(`${prefix}/profiles/vssaros/node_modules/${creative}/lib/index.js`, 'export {};');
-	fs.writeFileSync(markerFile, JSON.stringify({ ...marker, plugins: { ...plugins, [creative]: '0.2.0' } }));
+	fs.writeFileSync(markerFile, JSON.stringify({
+		...marker,
+		plugins: { ...plugins, [creative]: '0.2.0' },
+		pluginContentHashes: { ...marker.pluginContentHashes, [creative]: computePluginContentHash(path.join(f.repo, 'dsh-plugins', creative)) },
+	}));
 	fs.writeFileSync(profileManifestFile, JSON.stringify({ dsh: { profile: { bundles: [creative] } } }));
 	assert.throws(() => checkBundledSeed(f.repo), /seed.*activate.*vssaros-images-gen/i);
 	fs.writeFileSync(profileManifestFile, '{}');
@@ -1023,6 +1034,7 @@ test('F5 deploy does not overwrite the optional creative package through generic
 	for (const script of ['dsh-plugin-deploy.mjs', 'dev-storage-maintenance.mjs']) {
 		f.write(`repo/scripts/${script}`, fs.readFileSync(path.join(ROOT, 'scripts', script)));
 	}
+	f.write('repo/build/saros/seed-package.mjs', fs.readFileSync(path.join(ROOT, 'build/saros/seed-package.mjs')));
 	for (const plugin of [name, '@vssaros/dsh-demo']) {
 		f.write(`repo/dsh-plugins/${plugin.split('/').at(-1)}/package.json`, JSON.stringify({ name: plugin, version: '0.2.0' }));
 		f.write(`repo/dsh-plugins/${plugin.split('/').at(-1)}/lib/index.js`, 'from checkout');

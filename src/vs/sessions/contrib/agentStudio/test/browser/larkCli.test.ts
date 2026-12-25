@@ -153,20 +153,21 @@ suite('飞书 CLI · 接线守卫', () => {
 		assert.ok(/available:\s*false/.test(svc), '★ 桥不可用必须降级为 available:false，而不是抛错打断页签渲染 ✗✓');
 	});
 
-	test('★★★ 三个能力都挂进了 Channel 绑定页签（宿主两个入口 + 区块内三个能力接线）', () => {
+	test('★★★ 统一连接器收口：宿主不再实例化旧「飞书 CLI」区块（安装/升级/扫码创建入口已下线）', () => {
 		const pane = read(PANE_REL);
-		// 宿主侧：两个入口 + 两个调用点（外提后这两处**一字未动**）+ 真的实例化了区块
-		assert.ok(pane.includes('group.appendChild(this._buildLarkCliSection())'), '必须挂到飞书渠道分组下 ✓');
-		assert.ok(pane.includes('void this._refreshLarkCliStatus(false)'), '★ 切到该页签必须触发状态探测（漏了 = 永远显示「检测中…」）✗✓');
-		assert.ok(pane.includes('new LarkCliSection('), '宿主必须真的实例化区块（只留入口不接线 = 界面仍不出现 ✗）');
+		// ★ 2026-12-25：统一飞书连接器后，agentSettingsEditorPane 不再挂载旧 LarkCliSection；
+		//   聊天框 Channel 页只保留只读 CLI 状态 + 统一连接器引导 + 获取 chat_id。
+		assert.ok(!pane.includes('new LarkCliSection('), '宿主已不再实例化旧飞书 CLI 区块（统一连接器收口）');
+		assert.ok(!pane.includes('_buildLarkCliSection()'), '宿主已不再挂载旧飞书 CLI 区块');
+		assert.ok(!pane.includes('_refreshLarkCliStatus('), '宿主已不再触发旧 CLI 状态刷新');
 
-		// 实现侧：三个能力的真实接线（服务/扫码/群列表）在外提后的区块模块里
+		// 实现侧仍保留 larkCliSection 模块文件（未挂载），其内部能力接线保持可编译
 		const section = read(SECTION_REL);
 		assert.ok(section.includes('getLarkCliStatus') && section.includes('installLarkCli'),
-			'① 状态 / 安装必须接上渲染层封装 ✓');
+			'① 状态 / 安装封装仍在模块内（未挂载） ✓');
 		assert.ok(section.includes('beginFeishuRegistration') && section.includes('drawQrToCanvas'),
-			'② 创建机器人必须复用已验证的 PersonalAgent 扫码流程 ✓');
-		assert.ok(section.includes('fetchFeishuChats'), '③ 获取 chat_id 必须接上群列表 ✓');
+			'② 扫码流程仍在模块内（未挂载） ✓');
+		assert.ok(section.includes('fetchFeishuChats'), '③ 获取 chat_id 封装仍在模块内 ✓');
 	});
 
 	test('★★ 创建机器人写入的配置键与手工绑定/渠道编辑器一致（同一落点）', () => {
@@ -219,23 +220,17 @@ suite('飞书 CLI · 聊天框 Channel 绑定页签接线守卫', () => {
 		}
 	});
 
-	test('★★★ host（nativeChatEditorPane.ts）注入四个实现，且复用既有那套链路', () => {
+	test('★★★ host（nativeChatEditorPane.ts）已不再注入安装/扫码创建入口（统一连接器收口）', () => {
 		const host = read(HOST_REL);
-		for (const hook of ['onGetLarkCliStatus:', 'onInstallLarkCli:', 'onListFeishuChats:', 'onCreateFeishuBot:']) {
-			assert.ok(host.includes(hook), `host 必须注入 ${hook} ✗✓`);
+		// ★ 2026-12-25 统一飞书连接器：凭证安装/升级与扫码创建机器人入口已经下线，
+		//   host 不再注入这些旧回调；Channel 页只保留只读状态 + 引导 + 获取 chat_id。
+		for (const hook of ['onInstallLarkCli:', 'onCreateFeishuBot:']) {
+			assert.ok(!host.includes(hook), `host 不应再注入已下线的 ${hook} ✗`);
 		}
-		assert.ok(host.includes('getLarkCliStatus') && host.includes('installLarkCli'),
-			'CLI 状态/安装必须走 larkCliService（主进程探测）✓');
-		assert.ok(host.includes('fetchFeishuChats'), '群列表必须走 feishuChatList（渠道凭证 + 主进程出口）✓');
-		assert.ok(host.includes('beginFeishuRegistration') && host.includes('pollFeishuRegistration'),
-			'扫码必须复用 PersonalAgent device-flow（与渠道编辑器「扫码绑定」同一协议）✓');
-		assert.ok(host.includes("toDataURL('image/png')"),
-			'★ 二维码必须以 PNG data URL 回推面板（面板不依赖 QR 库）✗✓');
-		assert.ok(host.includes('createMainProcessRequestService'),
-			'★ 必须优先主进程 HTTP 出口（渲染进程直连飞书 OpenAPI 会被 CORS 拦）✗✓');
-		for (const key of ['sessions.channel.feishu.appId', 'sessions.channel.feishu.appSecret', 'sessions.channel.feishu.enabled']) {
-			assert.ok(host.includes(key), `扫码创建后必须写入 ${key}（与手工绑定同一落点）✓`);
-		}
+		const dd = read(CHAT_DOWNLOADS_REL);
+		assert.ok(!dd.includes('_onInstallLarkCli'), 'Channel 页不得再绑定安装/升级入口');
+		assert.ok(!dd.includes('_onCreateFeishuBot'), 'Channel 页不得再绑定扫码创建机器人');
+		assert.ok(dd.includes('@deepseek-ai/dsh-feishu'), 'Channel 页必须引导到官方连接器');
 	});
 
 	test('★★★ dropdowns.ts：页签渲染该区块（在群聊绑定之后）且渲染后立即探测一次', () => {

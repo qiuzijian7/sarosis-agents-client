@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at, openSide } from './fixtures/panel.tsx'
 import { server, problemOf, droppedReply } from './fixtures/panel-server.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
@@ -329,37 +329,58 @@ it('keeps no empty option for a stored empty Feishu app ID', async () => {
   const select = field<HTMLSelectElement>('飞书应用 App ID')
   expect([...select.options].some(option => option.value === '')).toBe(false)
   expect(select.options.length).toBeGreaterThan(0)
-  expect([...select.options].some(option => option.value === '__new__')).toBe(true)
+  // ★ 2026-12-25 统一飞书连接器：不再提供「+ 添加新应用」选项
+  expect([...select.options].some(option => option.value === '__new__')).toBe(false)
 })
 
-// ★ 2026-11-11：下拉末尾「+ 添加新应用」必须闭环（填 App ID/Secret → 存进 Bots → 选用），
-// 哨兵值与密钥都不许进 Source 配置，也不许回显到页面。
-it('offers an add-new-app item that saves the app and then selects it', async () => {
+// ★ 2026-12-25 统一飞书连接器：飞书凭证统一由官方连接器 @deepseek-ai/dsh-feishu 管理，
+// 不再提供「+ 添加新应用」凭证表单；下拉只列现有应用。
+it('has no add-new-app option or credential form and guides to the official connector', async () => {
   await mount()
   await click(tab(zh['tab.settings']))
   await settle()
   const select = field<HTMLSelectElement>('飞书应用 App ID')
-  expect([...select.options].find(option => option.value === '__new__')?.textContent)
-    .toContain('+ 添加新应用（App ID / App Secret）')
-  await type(select, '__new__')
-  const form = document.querySelector<HTMLElement>('[data-feishu-app-form]')!
-  expect(form).not.toBeNull()
-  expect(field<HTMLSelectElement>('飞书应用 App ID').value).toBe('__new__')
-  // 缺 Secret ⇒ 就地报错，不发请求
-  await type(form.querySelector<HTMLInputElement>('[data-feishu-app-id]')!, 'cli_brandnew')
-  await click(form.querySelector<HTMLButtonElement>('[data-feishu-app-save]')!)
-  expect(form.querySelector('[role="alert"]')?.textContent).toContain('App Secret')
-  expect(server.feishuApps.some(app => app.appId === 'cli_brandnew')).toBe(false)
-  // 补齐 ⇒ 保存、刷新清单并选用新应用
-  await type(form.querySelector<HTMLInputElement>('[data-feishu-app-secret]')!, 'SHOULD_NOT_LEAK')
-  await type(form.querySelector<HTMLInputElement>('[data-feishu-app-name]')!, '我的新应用')
-  await click(form.querySelector<HTMLButtonElement>('[data-feishu-app-save]')!)
-  await settle()
-  expect(server.feishuApps.some(app => app.appId === 'cli_brandnew')).toBe(true)
+  expect([...select.options].some(option => option.value === '__new__')).toBe(false)
+  expect([...select.options].some(option => /添加新应用/.test(option.textContent ?? ''))).toBe(false)
   expect(document.querySelector('[data-feishu-app-form]')).toBeNull()
-  expect(field<HTMLSelectElement>('飞书应用 App ID').value).toBe('cli_brandnew')
-  expect([...field<HTMLSelectElement>('飞书应用 App ID').options].some(o => o.value === 'cli_brandnew')).toBe(true)
-  expect(text()).not.toContain('SHOULD_NOT_LEAK')
+  expect(document.querySelector('[data-feishu-app-secret]')).toBeNull()
+  const appIdField = feishuKind.fields.find(spec => spec.key === 'appId')!
+  const serialized = JSON.stringify(appIdField)
+  expect(serialized).not.toContain('addNew')
+  expect(serialized).not.toContain('添加新应用')
+  expect(serialized).toContain('@deepseek-ai/dsh-feishu')
+})
+
+// ★ 2026-12-25 R1 整改 H-3：官方连接器已连接的应用没有 App Secret（凭据由官方 CLI 托管），
+// 下拉不能误标「（缺 App Secret）」；应标注「官方连接器」并保持可选。
+it('labels the official connected Feishu app without 缺 App Secret', async () => {
+  server.feishuApps = [
+    { appId: 'cli_official', name: '邱子鉴', isDefault: true, configured: true, hasSecret: false,
+      source: 'official', connected: true, phase: 'connected', userName: '邱子鉴', openId: 'ou_1' },
+    { appId: 'cli_broken', name: '损坏的应用', isDefault: false, configured: false, hasSecret: false },
+  ]
+  await mount()
+  await click(tab(zh['tab.settings']))
+  await settle()
+  const select = field<HTMLSelectElement>('飞书应用 App ID')
+  const options = [...select.options]
+  const official = options.find(option => option.value === 'cli_official')!
+  expect(official).toBeDefined()
+  expect(official.textContent).toContain('官方连接器')
+  expect(official.textContent).not.toContain('缺 App Secret')
+  expect(official.disabled).toBe(false)
+  const broken = options.find(option => option.value === 'cli_broken')!
+  expect(broken.textContent).toContain('缺 App Secret')
+})
+
+// ★ 2026-12-25 R1 整改 M-1：feishuAppMissing 文案指向官方连接器，彻底移除已删除的 Bots 渠道设置死链。
+it('★ M-1 points feishuAppMissing at the official DSH connector, not the removed Bots channel settings', () => {
+  const zhText = zh['setup.feishuAppMissing']
+  const enText = en['setup.feishuAppMissing']
+  expect(zhText).toContain('DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）')
+  expect(zhText).not.toContain('Bots 的渠道设置')
+  expect(enText).toContain('DSH Plugins -> Connectors -> Feishu (@deepseek-ai/dsh-feishu)')
+  expect(enText).not.toContain('Bots channel settings')
 })
 
 it('shows a setup problem on its Source card within one read of the settings, which the settings groups share', async () => {

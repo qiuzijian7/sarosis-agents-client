@@ -14,10 +14,12 @@
  *   · 页内脚本一处 ReferenceError 会让**整段**脚本变哑 ⇒ 由 `scripts/check-page-script.mjs` 守。
  */
 import { escapeHtml, renderShell } from './pageShell.js';
+// ★ 2026-12-25：图谱页也是 renderShell 生成的独立文档 ⇒ 注入两档主题令牌（与 sideview/doc 页同真源）。
+import { kbThemeTokensCss } from './themeTokens.js';
 
 /** 页面样式（作用域限定在 #kb-graph-root 内，不污染 shell） */
 export const GRAPH_CSS = `
-#kb-graph-root { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--vscode-editor-background, #1e1e1e); }
+#kb-graph-root { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-foreground, #ccc); }
 .kbg-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3)); font-size: 12px; }
 .kbg-count { opacity: .72; font-variant-numeric: tabular-nums; }
@@ -319,7 +321,24 @@ export const GRAPH_SCRIPT = `
     };
   }
 
+  // ★ 2026-12-25（R1 M-2）：Canvas 不是纯 CSS 层 —— 高亮边 / 描边 / 标签底 / 文字
+  //   都不能写死单档深色值（浅色主题下会白底白字 / 亮黄边看不见）。按
+  //   prefers-color-scheme 取两档高对比配色，切主题时由下面的 change 监听触发重绘。
+  var KB_THEME_MQ = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)');
+  function graphColors() {
+    var light = !!(KB_THEME_MQ && KB_THEME_MQ.matches);
+    return {
+      hot: light ? '#b45309' : '#ffd479',
+      outline: light ? 'rgba(15,17,21,.85)' : 'rgba(255,255,255,.9)',
+      labelBg: light ? 'rgba(255,255,255,.88)' : 'rgba(24,24,26,.76)',
+      labelFg: light ? 'rgba(15,17,21,.92)' : 'rgba(240,240,245,.95)',
+      idleEdge: light ? 'rgba(15,17,21,.38)' : 'rgba(150,150,160,.75)',
+      dimEdge: light ? 'rgba(15,17,21,.16)' : 'rgba(160,160,170,.35)'
+    };
+  }
+
   function draw() {
+    var colors = graphColors();
     var w = canvas.width / (window.devicePixelRatio || 1);
     var h = canvas.height / (window.devicePixelRatio || 1);
     ctx.clearRect(0, 0, w, h);
@@ -339,7 +358,7 @@ export const GRAPH_SCRIPT = `
       ctx.lineTo(edge.target.x, edge.target.y);
       ctx.globalAlpha = hot ? 1 : 0.45;
       ctx.lineWidth = hot ? 2.4 : 1.2;
-      ctx.strokeStyle = hot ? '#ffd479' : (state.hovered ? 'rgba(160,160,170,.35)' : 'rgba(150,150,160,.75)');
+      ctx.strokeStyle = hot ? colors.hot : (state.hovered ? colors.dimEdge : colors.idleEdge);
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -353,10 +372,10 @@ export const GRAPH_SCRIPT = `
       ctx.globalAlpha = dim ? 0.32 : 1;
       ctx.beginPath();
       ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-      ctx.fillStyle = nbr ? '#ffd479' : groupColor(node.group);
+      ctx.fillStyle = nbr ? colors.hot : groupColor(node.group);
       ctx.fill();
       if (node === state.selected || nbr) {
-        ctx.strokeStyle = 'rgba(255,255,255,.9)';
+        ctx.strokeStyle = colors.outline;
         ctx.lineWidth = 2;
         ctx.stroke();
       }
@@ -375,9 +394,9 @@ export const GRAPH_SCRIPT = `
       ctx.textBaseline = 'top';
       var ly = nd.y + nd.radius + 6;
       var mw = ctx.measureText(text).width;
-      ctx.fillStyle = 'rgba(20,20,22,.72)';
+      ctx.fillStyle = colors.labelBg;
       ctx.fillRect(nd.x - mw / 2 - 4, ly - 2, mw + 8, 17);
-      ctx.fillStyle = 'rgba(240,240,245,.95)';
+      ctx.fillStyle = colors.labelFg;
       ctx.fillText(text, nd.x, ly);
     }
     ctx.restore();
@@ -623,6 +642,24 @@ export const GRAPH_SCRIPT = `
 
   window.addEventListener('resize', resize);
 
+  // ★ 2026-12-25（R1 M-2）：CSS 令牌会随 prefers-color-scheme 自动重算，但 Canvas 已画出的
+  //   像素不会 ⇒ 切主题必须重绘。pagehide / unload 成对解绑（本页是独立 iframe）。
+  function onColorSchemeChange() { draw(); }
+  function cleanupGraphThemeSync() {
+    if (KB_THEME_MQ) {
+      if (KB_THEME_MQ.removeEventListener) { KB_THEME_MQ.removeEventListener('change', onColorSchemeChange); }
+      else if (KB_THEME_MQ.removeListener) { KB_THEME_MQ.removeListener(onColorSchemeChange); }
+    }
+    window.removeEventListener('pagehide', cleanupGraphThemeSync);
+    window.removeEventListener('unload', cleanupGraphThemeSync);
+  }
+  if (KB_THEME_MQ) {
+    if (KB_THEME_MQ.addEventListener) { KB_THEME_MQ.addEventListener('change', onColorSchemeChange); }
+    else if (KB_THEME_MQ.addListener) { KB_THEME_MQ.addListener(onColorSchemeChange); }
+  }
+  window.addEventListener('pagehide', cleanupGraphThemeSync);
+  window.addEventListener('unload', cleanupGraphThemeSync);
+
   // ★ 只读探针钩子（无副作用，仅读状态）：供离线验证脚本量化「节点是否重叠 / 视图是否铺满」。
   //   没有它，这类问题只能靠肉眼看截图才发现（本轮就是这么被真机截图抓到的 ✗）。
   window.__kbgSnapshot = function () {
@@ -668,7 +705,9 @@ export function renderGraphPage({ vaultId, vaultName, notesDir }) {
 		title: '关系图谱',
 		subtitle: vaultName,
 		bodyHtml: body,
-		extraCss: GRAPH_CSS,
+		// ★ 2026-12-25：图谱页也是独立 iframe ⇒ 把两档令牌拼在 SHELL_CSS 之后（见 renderShell）。
+		//   GRAPH_CSS 本身刻意保持无插值（文件头纪律：内容不许有反引号/插值）。
+		extraCss: kbThemeTokensCss() + GRAPH_CSS,
 		script: GRAPH_SCRIPT,
 	});
 }

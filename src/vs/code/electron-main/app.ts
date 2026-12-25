@@ -1020,7 +1020,7 @@ export class CodeApplication extends Disposable {
 	// 飞书 CLI（@larksuite/cli）探测 / 安装 / 升级：
 	// 逻辑在 sessions/contrib/agentStudio/electron-main/larkCliChannel.ts。
 	// 必须放主进程：探测与安装都要 child_process（渲染进程没有）。
-	this._register(new LarkCliChannel(this.logService));
+	this._register(new LarkCliChannel(this.logService, this.environmentMainService.userDataPath));
 
 	// browser_* 工具的 CDP 宿主（P1-2）：驱动用户本机真实 Chrome。
 	// 必须放主进程：renderer 的 CDP HTTP 发现会被 CORS 拦、WebSocket 握手会因 Origin 被拒
@@ -2020,6 +2020,7 @@ export class CodeApplication extends Disposable {
 			{
 				userDataPath: this.environmentMainService.userDataPath,
 				isBuilt: this.environmentMainService.isBuilt,
+				productVersion: this.productService.version,
 				// 可选组件（媒体 / Office / Whisper）的下载源与更新检查同源。
 				updateUrl: this.productService.updateUrl,
 				getAppUpdateFeedUrl: () => accessor.get(IUpdateService).getUpdateFeedUrl?.(),

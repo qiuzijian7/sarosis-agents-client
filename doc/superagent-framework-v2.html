@@ -158,7 +158,7 @@ table.dir .k { font-size: 12px; color: var(--dsw-alias-label-caption); }
 		<p class="lede">以 superagent 的工单流水线为基础框架：四个输入源进入同一条准入与评估链路；Router 在接单后组建任务团队（查找或新建 bot），<strong>用户同意后</strong>才分发；每个 worker 是一个 VsSaros bot；每个 worker 结束时把执行证据交给记忆系统沉淀技能；整个任务结束后沉淀可复用的团队工作流，并可导出到外部工作流格式。<strong>本文状态</strong>：前 14 节是 2026-11-04 的设计基线，各节末尾标注实际落地情况；<strong>15.0 是现状</strong>（逐版本增量，以此为准）；15.1–17 是 2026-11-06 对照 0.1.55 的复核，作为<strong>历史快照</strong>保留，其中已完成的遗留项已移入 15.0。</p>
 		<div class="badges">
 			<!-- 版本守卫：data-baseline 与 15.0 标题的区间终点必须等于 dsh-plugins/vssaros-superagent/package.json 的 version（dev/scripts/build.mjs --check） -->
-			<span class="tag code" data-baseline="0.1.164">代码基线 @vssaros/dsh-superagent 0.1.164（现状见 15.0；15.1–17 为 0.1.55 历史快照）</span>
+			<span class="tag code" data-baseline="0.1.167">代码基线 @vssaros/dsh-superagent 0.1.167（现状见 15.0；15.1–17 为 0.1.55 历史快照）</span>
 			<span class="tag ok">P1–P5 已落地</span>
 			<span class="tag ok">运行态 UI（方案 C）与群聊快路径已落地</span>
 			<span class="tag new">新增 15 · 实现对照</span>
@@ -818,7 +818,7 @@ T4 发版说明    role=release  phase=?        ──▶   未映射 → lossy:
 <section id="s15">
 	<h2><span class="n">15</span>实现对照（现状 0.1.95 见 15.0；15.1–15.4 为 0.1.55 历史快照）</h2>
 	<p>本节是对 <code>dsh-plugins/vssaros-superagent/</code> 的只读复核：前 14 节仍是设计基线，这里只回答「代码里到底是什么」。所有路径相对仓库根；源码在 <code>dev/src/</code>，构建产物 <code>lib/</code> 已入库。<strong>15.0 随版本更新、以它为准</strong>；15.1–15.4 写于 2026-11-06、对照 0.1.55，保留为历史快照，与 15.0 冲突时以 15.0 为准。</p>
-	<h3>15.0 · 0.1.56 – 0.1.164 增量（现状，2026-11-19）</h3>
+	<h3>15.0 · 0.1.56 – 0.1.167 增量（现状，2026-11-19）</h3>
 	<p>按方面列出 0.1.55 之后的实际做法。第 17.1 节里已兑现的设计承诺也移到了这里（标「原 17.1」）。</p>
 	<table>
 		<thead><tr><th>方面</th><th>当前做法</th><th>代码位置</th></tr></thead>

@@ -1,5 +1,7 @@
 // @vssaros/dsh-web-content-import — 多平台内容导入：一个 `content_import` 工具，把一个 URL
-// （平台文章 / 视频）抓回内容，可选写进知识库（`<vault>/库/raw/<slug>.md`）。
+// （平台文章 / 视频）抓回内容，可选写进知识库（`<vault>/数据源/raw/<slug>.md`）。
+// ★ 2026-12-25（P0-1）：落点统一读 `<数据根>/.kb-root.json`，只写 L0 原始证据层
+//   `数据源/raw/`；存量 `<vault>/库/raw/` 只读兼容，不再向它写入新文件。
 //
 // 设计（方案稿 `doc/dsh-content-import-plan.md`，2026-10-15 用户拍板：插件名 web-content-import /
 // 默认 read / 登录墙进本期 / 带 ASR）：
@@ -22,7 +24,14 @@ import { tmpdir } from 'node:os';
 
 import { dirname, join } from 'node:path';
 
-import { routeForUrl } from './core/routes.js';
+import { blockedReasonOf, canonicalizeUrl, routeForUrl } from './core/routes.js';
+// ★ 2026-12-25（P1-2，评审 §5.3）：小红书/抖音四级合规策略 L1–L4。
+import {
+	complianceStats, createSessionRelay, degradeToL4, planManualRaw,
+	precheckL1, applyVlmCaptions, findSecretLeaks,
+} from './core/compliance.js';
+// ★ ffmpeg 关键帧抽取 + ASR 时间戳对齐 + 统一 raw manifest（L3 多模态资产）。
+import { alignTimeline, asrSegmentsFromStdout, buildFfmpegKeyframeArgs, buildKeyframeRefs, buildRawManifest, keyframeOptions, parseSceneTimestamps } from './core/keyframes.js';
 // ★ 2026-10-20：URL 清单文件 → 链接列表（纯函数，见 core/urlList.js 头部的四种形态说明）
 import { extractUrlsFromText } from './core/urlList.js';
 
@@ -43,7 +52,7 @@ import { toLosslessJsonValue } from './core/lossless.js';
 
 import { acquireFileLock, lockFileFor } from './lock.js';
 
-import { dataRootOf, kbRootOf, pickVaultDir, writeRawMarkdown } from './store.js';
+import { dataRootOf, pickVaultDir, rawDirOf, resolveKbLayout, writeRawMarkdown } from './store.js';
 import { ensureWhisperModel, modelCachePath, readWhisperManifest, verifyModelFile } from './whisperModel.js';
 
 
@@ -169,6 +178,102 @@ function blockedGuidance(quality, route) {
 		+ (route.risks.length ? ' 已知坑：' + route.risks.join('；') : '');
 }
 
+/**
+ * ★ P1-2 L4：把任意抓取失败统一成**结构化 blocked/degraded**（保留 P0 的 status:'blocked' 语义，
+ * 不伪装成功 ✓），附合规级别 L4、降级原因、面向用户的操作引导；仅当用户显式 consent 才附 L3 授权审计。
+ * 绝不在这里尝试绕过验证码 / 伪造指纹 / 循环重试。
+ */
+function l4Result({ route, url, finalUrl = '', kind, detail, notes = [], precheck, authRelay, quality }) {
+	const degraded = degradeToL4({
+		reason: kind, detail, platform: route.id,
+		canonicalUrl: finalUrl || precheck?.canonical || url, notes, precheck,
+	});
+	const relay = authRelay?.consent === true
+		? createSessionRelay({ consent: true, provider: authRelay.provider || 'vssaros-browser' })
+		: undefined;
+	if (relay?.ok && authRelay?.interrupt === true) { relay.interrupt(); }
+	return {
+		...degraded,
+		platform: route.id, platformName: route.name, kind: route.type, url,
+		...(finalUrl ? { finalUrl } : {}),
+		blockedReason: { ...blockedReasonOf(quality ?? { kind, reason: detail }, route), complianceLevel: 'L4' },
+		guidance: degraded.degraded.guidance,
+		...(relay?.ok ? { l3: { level: 'L3', audit: relay.audit, interruptible: true } } : {}),
+	};
+}
+
+/**
+ * ★ P1-2 L3 装配（**可选、默认关闭**）：显式 consent 才接力登录态、挂 VLM 图注钩子、
+ * 把 ffmpeg 关键帧时间戳与 ASR 分段对齐，产出 timeline 与统一 raw manifest。
+ * 只处理引用/元信息，不落盘明文 Cookie/Token；`findSecretLeaks` 做最后一道红线自证。
+ */
+async function buildL3Artifacts({ params, precheck, route, body, notes, config }) {
+	const authRelay = params?.authRelay;
+	if (!authRelay || authRelay.consent !== true) { return undefined; }
+	const relay = createSessionRelay({ consent: true, provider: authRelay.provider || 'vssaros-browser' });
+	if (!relay.ok) { notes.push(`L3 未启用：${relay.why}`); return undefined; }
+	if (authRelay.interrupt === true) { relay.interrupt(); }
+	const leaks = findSecretLeaks(relay.audit);
+	if (leaks.length) { notes.push('L3 审计含敏感字段 ⇒ 已拒绝装配（合规红线）'); return undefined; }
+	const quota = keyframeOptions(params?.keyframeOptions);
+	const prefix = `数据源/raw/assets/keyframes/${route.id}`;
+	/* ★ R1 整改 M-3：ffmpeg 关键帧配额真正接进 L3 链路。
+	   `buildFfmpegKeyframeArgs` 由 `keyframeOptions` 的同一份 quota 生成 args（不另写一份口径）；
+	   runner 可用时真的抽帧并解析 showinfo 时间戳 ⇒ keyframe_refs / timeline 可追溯到 ffmpeg 输出；
+	   runner 不可用则如实记录并按 `params.keyframes` 引用装配，绝不静默假装抽过帧。
+	   只接受库内相对引用（拒绝对路径 / `..` / 协议），不落盘任何凭据。 */
+	const videoRef = String(params?.keyframeVideoRef ?? '').replace(/\\/g, '/');
+	const safeVideo = videoRef && !/^[a-z][a-z0-9+.-]*:/i.test(videoRef) && !videoRef.startsWith('/')
+		&& !/^[a-z]:/i.test(videoRef) && !videoRef.split('/').includes('..') ? videoRef : '';
+	const outTpl = `${prefix}/frame-%03d.jpg`;
+	const ffmpegArgs = buildFfmpegKeyframeArgs(safeVideo || `${route.id}.mp4`, outTpl, quota);
+	const injectedRunner = typeof params?.frameRunner === 'function' ? params.frameRunner : null;
+	const runner = injectedRunner ?? (safeVideo
+		? (args) => runCommand(resolveBinary(config, 'ffmpeg'), args, { timeoutMs: 60000 })
+		: null);
+	let frames = [];
+	let frameSource = 'params.keyframes';
+	if (runner) {
+		try {
+			const run = await runner(ffmpegArgs);
+			const stamps = parseSceneTimestamps(String(run?.stderr ?? run?.stdout ?? ''));
+			if (stamps.length) {
+				frames = buildKeyframeRefs(stamps, { prefix });
+				frameSource = 'ffmpeg';
+			} else {
+				notes.push(`L3 ffmpeg 未产出可解析的 showinfo 时间戳（${run?.spawnError || run?.timedOut || 'runner 无输出'}）⇒ 回退到 keyframes 引用清单`);
+			}
+		} catch (e) {
+			notes.push(`L3 ffmpeg runner 失败（${String(e?.message ?? e)}）⇒ 回退到 keyframes 引用清单`);
+		}
+	}
+	if (!frames.length) {
+		frames = buildKeyframeRefs(
+			(Array.isArray(params?.keyframes) ? params.keyframes : []).slice(0, quota.maxFrames),
+			{ prefix },
+		);
+		frameSource = 'params.keyframes';
+	}
+	const vlm = await applyVlmCaptions({ assets: frames, caption: typeof params?.vlmCaption === 'function' ? params.vlmCaption : undefined, maxCaptions: quota.maxFrames });
+	const asrSegments = asrSegmentsFromStdout(String(body ?? ''));
+	const timeline = alignTimeline({ keyframes: frames, asrSegments, vlmCaptionRefs: vlm.vlm_caption_refs });
+	const rawManifest = buildRawManifest({
+		canonicalUrl: precheck.canonical, platform: route.id, complianceLevel: 'L3',
+		authMode: 'user_session_relay', audit: relay.audit, subtitles: { chars: String(body ?? '').length },
+		asrSegments, keyframes: frames, vlmCaptionRefs: vlm.vlm_caption_refs, timeline,
+	});
+	return {
+		l3: {
+			level: 'L3', audit: relay.audit, interruptible: true, vlmDegraded: vlm.degraded,
+			ffmpeg: { args: ffmpegArgs, source: frameSource, frames: frames.length, maxFrames: quota.maxFrames },
+		},
+		vlm_caption_refs: vlm.vlm_caption_refs,
+		keyframe_refs: frames,
+		timeline,
+		rawManifest,
+	};
+}
+
 /** 视频流程：yt-dlp 元信息 → 字幕轨 → 无字幕轨 ⇒ 本地 ASR（best-effort，任何一步失败都如实记 notes）。 */
 async function fetchVideoContent(url, route, config, notes, modelOptions = {}) {
 	const signal = modelOptions.signal;
@@ -257,11 +362,12 @@ export function apply(ctx, config = {}) {
 	});
 	}
 	// ★ 审批闸：只有 mode=write 才问（read 是纯读 ✓）。写库 = 跨会话持久 ⇒ 与 skill_manage / kb_organize 同一把闸。
+	// ★ P1-2：L4 半自动 raw 落盘（manualRaw）也是**写**，与 mode=write 同一把闸（不许绕过审批）。
 	ctx.effect(() => ctx.on('tools/pre-execute', (exec, next) => {
-		if (exec && exec.name === TOOL_NAME && exec.arguments?.mode === 'write') {
+		if (exec && exec.name === TOOL_NAME && (exec.arguments?.mode === 'write' || exec.arguments?.manualRaw)) {
 			return {
 				kind: 'ask',
-				reason: `content_import 会把 ${String(exec.arguments?.url ?? '(html 输入)')} 的内容写进知识库（库/raw/）`,
+				reason: `content_import 会把 ${String(exec.arguments?.url ?? '(html 输入)')} 的内容写进知识库（数据源/raw/）`,
 				displayReason: { en: 'Allow content_import to write this page into your knowledge base?', zh: '允许 content_import 把这篇内容写进知识库？' },
 			};
 		}
@@ -275,7 +381,8 @@ export function apply(ctx, config = {}) {
 				'按 URL 读取平台文章 / 视频内容（小红书 / 抖音 / B站 / 知乎 / 公众号 / 掘金 / CSDN / YouTube / 微博 / 飞书 / 任意网页），可选写入知识库。',
 				'静态文章走 HTTP + 正文提取；视频走 yt-dlp 元信息 + 字幕轨（无字幕轨自动本地 ASR 转写口播）；',
 				'登录墙页面（小红书、知乎问答等）会如实返回 blocked：届时用 browser 工具抓到整页 HTML 后以 html 参数喂回本工具（不要再对同一 URL 重试）。',
-				'默认 mode=read（只把内容读回来给你看）；mode=write 才会写进 <vault>/库/raw/<slug>.md（需要用户确认）。',
+				'默认 mode=read（只把内容读回来给你看）；mode=write 才会写进 <vault>/数据源/raw/<slug>.md（需要用户确认，本地图片预览走同源 /x/kb/api/asset 路由）。',
+				'小红书/抖音走 L1–L4 四级合规策略：短链归一与白名单预检（L1）→ 公开内容/ASR（L2）→ 用户显式授权的登录态接力+VLM 图注+关键帧时间戳对齐（L3）→ 登录墙/验证码/条款阻断时合规降级与人工补齐（L4）；绝不绕过验证码、绝不伪造指纹。',
 			].join(' '),
 			parameters: {
 				type: 'object',
@@ -288,6 +395,24 @@ export function apply(ctx, config = {}) {
 					slug: { type: 'string', description: 'write 时的文件名（缺省从标题派生，重名自动追加 -2/-3）' },
 					images: { type: 'boolean', description: 'write 时是否把正文图片下载进 assets/（默认 true；下载失败会保留远程 URL 并说明）' },
 					maxChars: { type: 'integer', description: `返回正文 / 字幕的字符上限（默认 ${DEFAULT_MAX_CHARS}；超出截断并标注）` },
+					// ★ 2026-12-25（P1-2）：L3 必须用户**显式** consent；不导出/落盘任何 Cookie/Token，只记授权审计元信息。
+					authRelay: {
+						type: 'object',
+						description: 'L3 显式授权登录态会话接力：{ consent: true, provider: "vssaros-browser"|"dsh-ego-browser" }。缺省/无 consent ⇒ 绝不升级 L3；用户可随时中断。',
+						properties: {
+							consent: { type: 'boolean' }, provider: { type: 'string' }, interrupt: { type: 'boolean' },
+						},
+					},
+					// ★ L3 多模态资产（只接受**引用/时间戳**，不接受任意本地绝对路径）。
+					keyframes: { type: 'array', items: { type: 'object' }, description: 'L3 关键帧时间戳清单（[{tSec,ref}]），与 ASR 分段对齐输出 timeline 与 raw manifest' },
+					// ★ L4 半自动 raw 采集入口：用户手动复制正文/截图后规范落盘到 数据源/raw/ 并进入统一入库信封。
+					manualRaw: {
+						type: 'object',
+						description: 'L4 人工兜底：{ text, title?, canonicalUrl? } —— 用户手动复制的正文；不自动抓取、不绕过验证码。',
+						properties: {
+							text: { type: 'string' }, title: { type: 'string' }, canonicalUrl: { type: 'string' },
+						},
+					},
 				// ★ 2026-10-20：**批量导入**。爬虫/搜索得到一个 URL 清单后，不必逐个调 N 次 ——
 				//   一次传进来，逐篇跑（串行、单篇失败不影响其它），最后汇总。
 				//   ⚠ 与 `url` 互斥：同时给以 `urls` 为准（并把 url 也纳入队列）。
@@ -319,6 +444,10 @@ export function apply(ctx, config = {}) {
 					type: 'object',
 					properties: {
 						status: { type: 'string' }, platform: { type: 'string' }, kind: { type: 'string' },
+						canonicalUrl: { type: 'string' }, blockedReason: { type: 'object' },
+						complianceLevel: { type: 'string' }, degraded: { type: 'object' }, guidance: { type: 'array', items: { type: 'string' } },
+						compliance: { type: 'object' }, l3: { type: 'object' }, ingest: { type: 'object' },
+						timeline: { type: 'array', items: { type: 'object' } }, rawManifest: { type: 'object' },
 						title: { type: 'string' }, author: { type: 'string' }, date: { type: 'string' },
 						bodyExcerpt: { type: 'string' }, bodyChars: { type: 'integer' }, truncated: { type: 'boolean' },
 						notes: { type: 'array', items: { type: 'string' } },
@@ -334,6 +463,8 @@ export function apply(ctx, config = {}) {
 								properties: {
 									url: { type: 'string' }, ok: { type: 'boolean' }, status: { type: 'string' },
 									title: { type: 'string' }, error: { type: 'string' }, saved: { type: 'object' },
+									canonicalUrl: { type: 'string' }, blockedReason: { type: 'object' },
+									complianceLevel: { type: 'string' }, degraded: { type: 'object' }, compliance: { type: 'object' },
 								},
 							},
 						},
@@ -359,11 +490,65 @@ export function apply(ctx, config = {}) {
 				const htmlInput = typeof params?.html === 'string' && params.html.trim() ? params.html : undefined;
 				const mode = params?.mode === 'write' ? 'write' : 'read';
 				const maxChars = Number.isInteger(params?.maxChars) && params.maxChars > 0 ? Math.min(params.maxChars, 200000) : DEFAULT_MAX_CHARS;
-				if (!url) {
-					throw new Error('url 不能为空（给整页 HTML 时也要带上原 URL —— 平台识别与来源记录都靠它）');
+				const manualRaw = params?.manualRaw && typeof params.manualRaw === 'object' ? params.manualRaw : undefined;
+				// ★ R1 整改 M-4：只传 manualRaw 也能人工补齐（不强制 url、不走 L1 预检与抓取）。
+				if (!url && !manualRaw) {
+					throw new Error('url 不能为空（给整页 HTML 时也要带上原 URL —— 平台识别与来源记录都靠它；仅 manualRaw 人工补齐时可不传）');
 				}
-				const route = routeForUrl(url);
+				const canonicalInput = String(manualRaw?.canonicalUrl ?? '').trim() || url;
+				const route = routeForUrl(canonicalInput);
 				const notes = [];
+
+				// ── P1-2 L4：半自动 raw 采集入口（用户手动复制正文 ⇒ 规范落盘 + 统一入库总线）──
+				if (manualRaw) {
+					const canonicalUrl = canonicalizeUrl(canonicalInput).canonical || canonicalInput;
+					const plan = planManualRaw({
+						text: manualRaw.text, title: manualRaw.title,
+						canonicalUrl: manualRaw.canonicalUrl || canonicalUrl,
+						sourceId: url || canonicalUrl || 'manual-paste', platform: route.id, reason: 'technical',
+					});
+					if (!plan.ok) { throw new Error(plan.why); }
+					const layout = resolveKbLayout(config);
+					const picked = await pickVaultDir(layout.root, params?.vault, { singleRoot: layout.mode === 'single-root' });
+					if (picked.error) { throw new Error(picked.error); }
+					const rawDir = picked.rawDir || rawDirOf(picked.dir);
+					await mkdir(rawDir, { recursive: true });
+					const release = await acquireFileLock(lockFileFor(join(rawDir, '.content-import')), { label: '知识库素材' });
+					try {
+						const slug = `manual-${plan.envelope.content_hash.slice(0, 12)}`;
+						const file = await writeRawMarkdown(picked.dir, slug, plan.markdown);
+						const manifest = join(picked.dir, ...(plan.manifestRel || plan.rel).split('/'));
+						await mkdir(dirname(manifest), { recursive: true });
+						await writeFile(manifest, JSON.stringify({ version: 1, envelope: plan.envelope, saved: file, rel: plan.rel, level: 'L4' }, null, 2), 'utf8');
+						// ★ R1 整改 M-4：投递统一入库总线 `vssaros.kbIngest`（不再只生成信封不入库）。
+						const bus = globalThis[Symbol.for('vssaros.kbIngest')];
+						let enqueued;
+						try { enqueued = typeof bus?.enqueue === 'function' ? bus.enqueue(plan.envelope) : undefined; }
+						catch (e) { notes.push(`统一入库总线不可用：${e?.message ?? e}`); }
+						return {
+							status: 'ok', platform: route.id, platformName: route.name, kind: route.type, url,
+							canonicalUrl: plan.envelope.canonical_url, complianceLevel: 'L4',
+							degraded: { level: 'L4', status: 'degraded', kind: 'manual', manualRawAvailable: true },
+							ingest: {
+								envelope: plan.envelope, rel: plan.rel, saved: file,
+								enqueued: !!enqueued?.accepted, ...(enqueued?.duplicate ? { duplicate: true } : {}),
+							},
+							saved: { path: file, rawDir, vault: picked.id, slug, imageCount: 0 },
+							notes: [...notes, '人工补齐：用户手动复制的正文已规范落盘到 数据源/raw/，并生成统一入库信封（未自动抓取、未绕过验证码）'],
+						};
+					} finally {
+						await release();
+					}
+				}
+
+				// ── P1-2 L1：短链归一 / 白名单预检（不访问非白名单域、不自动登录）──────────
+				const precheck = precheckL1(url, { consent: params?.authRelay?.consent === true, hasHtml: !!htmlInput });
+				if (!precheck.ok) {
+					return { ...degradeToL4({
+						reason: precheck.reason === 'invalid-url' ? 'technical' : precheck.reason,
+						detail: precheck.why, platform: route.id, canonicalUrl: precheck.canonical, notes, precheck,
+					}), platform: route.id, platformName: route.name, kind: route.type, url };
+				}
 
 				// ── 抓取：html 输入优先（登录墙回路）；否则按路由分派 ────────────────────────
 				let meta = {};
@@ -371,12 +556,20 @@ export function apply(ctx, config = {}) {
 				let images = [];
 				let subtitles;
 				let finalUrl = url;
-				if (htmlInput) {
-					const extracted = extractArticle(htmlInput, url);
-					meta = extracted.meta;
-					body = extracted.body;
-					images = extracted.images;
-				} else if (route.type === 'video') {
+			if (htmlInput) {
+				const extracted = extractArticle(htmlInput, url);
+				meta = extracted.meta;
+				body = extracted.body;
+				images = extracted.images;
+				// ★ P1-2：喂回的 HTML 也可能是登录墙/拦截页（browser 接力抓到占位页）⇒ 与 HTTP 抓取
+				//   同一条质量判定，不容许把登录墙 HTML 当正文写进知识库。thin 只提示、不拦（旧行为不变）。
+				if (extracted.quality?.verdict === 'blocked') {
+					return l4Result({
+						route, url, kind: extracted.quality.kind === 'login-required' ? 'login-wall' : (extracted.quality.kind === 'interstitial' ? 'anti-bot' : 'permission'),
+						detail: extracted.quality.reason, notes, precheck, authRelay: params?.authRelay, quality: extracted.quality,
+					});
+				}
+			} else if (route.type === 'video') {
 					let lastProgress = '';
 					const video = await fetchVideoContent(url, route, config, notes, {
 						signal: exec?.signal, allowDownload: params.downloadModel !== false,
@@ -388,14 +581,14 @@ export function apply(ctx, config = {}) {
 							if (event.stage === 'ready') { notes.push('Whisper 模型已校验并缓存，后续 ASR 无需重复下载'); }
 						},
 					});
-					if (!video.ok) { return { status: 'blocked', platform: route.id, platformName: route.name, kind: route.type, url, notes: [...notes, video.reason] }; }
+					if (!video.ok) { return l4Result({ route, url, kind: 'technical', detail: video.reason, notes: [...notes, video.reason], precheck, authRelay: params?.authRelay, quality: { kind: 'video-analyze', reason: video.reason } }); }
 					meta = video.meta;
 					subtitles = video.subtitles;
 					body = subtitles?.text ?? '';
 					if (!subtitles) { notes.push('该视频没有字幕轨，且本地 ASR 没转出文本 ⇒ 只有元信息（标题/简介），口播内容拿不到'); }
 				} else {
 					const fetched = await fetchHtml(url);
-					if (!fetched.ok) { return { status: 'blocked', platform: route.id, platformName: route.name, kind: route.type, url, notes: [...notes, `页面抓取失败：${fetched.reason}`] }; }
+					if (!fetched.ok) { return l4Result({ route, url, kind: 'technical', detail: `页面抓取失败：${fetched.reason}`, notes, precheck, authRelay: params?.authRelay, quality: { kind: 'fetch-failed', reason: fetched.reason } }); }
 					finalUrl = fetched.finalUrl;
 					const extracted = extractArticle(fetched.html, finalUrl);
 					meta = extracted.meta;
@@ -403,20 +596,35 @@ export function apply(ctx, config = {}) {
 					images = extracted.images;
 					const quality = extracted.quality;
 					if (quality.verdict === 'blocked') {
-						return { status: 'blocked', platform: route.id, platformName: route.name, kind: route.type, url, finalUrl, notes: [...notes, blockedGuidance(quality, route)] };
+						const kind = quality.kind === 'login-required' ? 'login-wall'
+							: (quality.kind === 'interstitial' ? 'anti-bot' : (quality.kind === 'unavailable' ? 'permission' : 'technical'));
+						return l4Result({
+							route, url, finalUrl, kind, detail: quality.reason,
+							notes: [...notes, blockedGuidance(quality, route)], precheck, authRelay: params?.authRelay, quality,
+						});
 					}
 					if (quality.verdict === 'thin') { notes.push(`正文偏短（${quality.length} 字符），可能不完整`); }
 				}
 
 				// ── 组装 ContentRecord ───────────────────────────────────────────────────
 				const bodyChars = body.length;
+				// ★ P1-2 L3：只在用户**显式** consent 时才装配登录态审计 / VLM 图注 / 关键帧与 ASR 对齐。
+				//   缺省（无 consent）⇒ 整段不出现，L2 结果形态与 P0 完全一致（可回退 ✓）。
+				// ★ R1 整改 B-1：`buildL3Artifacts` 是 async —— 漏 await 会让 Promise 恒 truthy，
+			//   把正常 L2 抓取误标成 L3/user_session_relay，且展开 Promise 时四类 L3 产物全丢。
+			const l3 = await buildL3Artifacts({ params, precheck, route, body, notes, config });
 				const record = {
+					complianceLevel: l3 ? 'L3' : 'L2',
+					compliance: { level: l3 ? 'L3' : 'L2', precheck, ...(l3 ? { authMode: 'user_session_relay' } : {}) },
+					...(l3 ?? {}),
 					status: 'ok',
 					platform: route.id,
 					platformName: route.name,
 					kind: route.type,
 					url,
 					finalUrl,
+					// ★ P0：规范化 URL（去跟踪参数、保留 xsec_token 等时效凭证）⇒ 统一入库信封溯源用。
+					canonicalUrl: canonicalizeUrl(finalUrl).canonical || finalUrl,
 					title: meta.title,
 					author: meta.author,
 					siteName: meta.siteName,
@@ -437,9 +645,12 @@ export function apply(ctx, config = {}) {
 				// ── 落盘（mode=write）─────────────────────────────────────────────────────
 				exec?.signal?.throwIfAborted();
 				if (mode === 'write') {
-					const kbRoot = kbRootOf(config);
-					const picked = await pickVaultDir(kbRoot, params?.vault);
+					// ★ P0-1：统一根解析（.kb-root.json 单根 / ext-<hash> / 传统标识），
+					//   raw 与新图片一律落 picked.rawDir = `<vault>/数据源/raw/`。
+					const layout = resolveKbLayout(config);
+					const picked = await pickVaultDir(layout.root, params?.vault, { singleRoot: layout.mode === 'single-root' });
 					if (picked.error) { throw new Error(picked.error); }
+					const rawDir = picked.rawDir || rawDirOf(picked.dir);
 					const slug = slugifyTitle(params?.slug || meta.title, url);
 					// 图片本地化（默认开；失败保留远程 URL 并说明 ✓）
 					let coverLocalPath;
@@ -450,7 +661,7 @@ export function apply(ctx, config = {}) {
 							if (!res.ok) { throw new Error(`HTTP ${res.status}`); }
 							const buf = Buffer.from(await res.arrayBuffer());
 							const { rel } = planImagePath(slug, index, imgUrl, res.headers.get('content-type') ?? undefined);
-							const dest = join(picked.dir, '库', 'raw', rel);
+							const dest = join(rawDir, rel);
 							await mkdir(dirname(dest), { recursive: true });
 							await writeFile(dest, buf);
 							return rel;
@@ -474,13 +685,13 @@ export function apply(ctx, config = {}) {
 					const markdown = route.type === 'video'
 						? composeVideoMarkdown({ url: finalUrl, platformName: route.name, meta: { ...meta, siteName: meta.siteName ?? route.name }, downloaded: false })
 						: composeArticleMarkdown({ url: finalUrl, platformName: route.name, meta, body: rewriteMarkdownImageUrls(body, imageMap), coverLocalPath });
-					// ⚠ 锁文件的父目录可能还不存在（库里**第一次**导入时 `库/raw/` 还没建）⇒ 先建目录再抢锁 ✗
+					// ⚠ 锁文件的父目录可能还不存在（库里**第一次**导入时 `数据源/raw/` 还没建）⇒ 先建目录再抢锁 ✗
 					//   （否则 `open(lock,'wx')` 报 ENOENT —— p3-93 抓到的真缺陷 ✓）。
-					await mkdir(join(picked.dir, '库', 'raw'), { recursive: true });
-					const release = await acquireFileLock(lockFileFor(join(picked.dir, '库', 'raw', '.content-import')), { label: '知识库素材' });
+					await mkdir(rawDir, { recursive: true });
+					const release = await acquireFileLock(lockFileFor(join(rawDir, '.content-import')), { label: '知识库素材' });
 					try {
 						const file = await writeRawMarkdown(picked.dir, slug, markdown);
-						record.saved = { path: file, vault: picked.id, slug, imageCount: imageMap.size + (coverLocalPath ? 1 : 0) };
+						record.saved = { path: file, rawDir, vault: picked.id, slug, imageCount: imageMap.size + (coverLocalPath ? 1 : 0) };
 					} finally {
 						await release();
 					}
@@ -543,7 +754,19 @@ export function apply(ctx, config = {}) {
 						ok: one?.status !== 'blocked',
 						...(one?.status ? { status: String(one.status) } : {}),
 						...(one?.title ? { title: String(one.title) } : {}),
-						...(one?.saved ? { saved: one.saved } : {}),
+						...(one?.canonicalUrl ? { canonicalUrl: String(one.canonicalUrl) } : {}),
+						...(one?.blockedReason ? { blockedReason: one.blockedReason } : {}),
+						// ★ P1-2：合规字段逐篇透传 ⇒ 批量汇总才能区分抓取成功率与合规降级率。
+						...(one?.complianceLevel ? { complianceLevel: String(one.complianceLevel) } : {}),
+						...(one?.degraded ? { degraded: one.degraded } : {}),
+					...(one?.compliance ? { compliance: one.compliance } : {}),
+					...(one?.saved ? { saved: one.saved } : {}),
+					// ★ R1 整改 B-1：L3 产物不得在批量汇总里丢失（与漏 await 同类缺陷）。
+					...(one?.l3 ? { l3: one.l3 } : {}),
+					...(one?.vlm_caption_refs ? { vlm_caption_refs: one.vlm_caption_refs } : {}),
+					...(one?.keyframe_refs ? { keyframe_refs: one.keyframe_refs } : {}),
+					...(one?.timeline ? { timeline: one.timeline } : {}),
+					...(one?.rawManifest ? { rawManifest: one.rawManifest } : {}),
 						// 失败原因：优先 `status: blocked` 的 notes，其次"没有正文"
 						...((one?.status === 'blocked' || !one?.bodyChars)
 							? { error: (Array.isArray(one?.notes) ? one.notes.join('; ') : '') || '没有取到内容' }
@@ -554,11 +777,14 @@ export function apply(ctx, config = {}) {
 					results.push({ url, ok: false, error: String(e?.message ?? e) });
 				}
 			}
-			return toLosslessJsonValue({
-				count: results.length,
-				ok: results.filter(r => r.ok).length,
-				results,
-			});
+		return toLosslessJsonValue({
+			count: results.length,
+			ok: results.filter(r => r.ok).length,
+			results,
+			// ★ P1-2：区分「抓取成功率」与「合规降级率」（评审 §5.3.4 第 3 条），
+			//   降级绝不混入成功，不用规避风控换成功率。
+			compliance: complianceStats(results),
+		});
 		};
 		tools.tools.register(definition);
 	});

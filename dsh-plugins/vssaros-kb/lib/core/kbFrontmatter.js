@@ -407,6 +407,98 @@ export function readNoteFrontmatterType(raw) {
 	return value || undefined;
 }
 
+/* ──────────────────────────────────────────────────────────────────────────
+ * ★ 2026-12-25（P1-3，评审 §5.4.3 / §5.4.5）：frontmatter 有向关系字段的解析与序列化。
+ * 与上面的 `injectSources` / `setStatus` 同一条纪律：**行级操作、只改目标字段、
+ * 保留其它字段原始格式**；数组一律写块序列 ⇒ 重复 upsert 幂等（不重复追加）。
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** 有向关系字段名 → 边类型（`prerequisite` 单/复数都认）。 */
+export const RELATION_FIELD_TYPES = Object.freeze({
+	prerequisites: 'prerequisite', prerequisite: 'prerequisite',
+	extends: 'extends', upstream: 'upstream', downstream: 'downstream', compares: 'compares',
+});
+/** 序列化时使用的规范字段名（避免 `prerequisite` / `prerequisites` 两套写法漂移）。 */
+export const CANONICAL_RELATION_FIELDS = Object.freeze({
+	prerequisite: 'prerequisites', extends: 'extends', upstream: 'upstream',
+	downstream: 'downstream', compares: 'compares',
+});
+
+const listOf = (v) => Array.isArray(v) ? v : (v === undefined || v === null || v === '' ? [] : [v]);
+
+/** 解析 flat frontmatter 里的有向关系字段 ⇒ `{ prerequisite: [...], extends: [...], ... }`。 */
+export function parseRelationFields(content) {
+	const { frontmatter } = parseFrontmatter(content);
+	const out = {};
+	for (const type of Object.values(RELATION_FIELD_TYPES)) { out[type] = []; }
+	if (!frontmatter) { return out; }
+	for (const [field, type] of Object.entries(RELATION_FIELD_TYPES)) {
+		for (const v of listOf(frontmatter[field])) {
+			const target = String(v ?? '').trim().replace(/^\[\[|\]\]$/g, '').replace(/^["']|["']$/g, '');
+			if (target) { out[type].push(target); }
+		}
+	}
+	for (const type of Object.keys(out)) { out[type] = [...new Set(out[type])]; }
+	return out;
+}
+
+/** 把 `{ type: [targets] }` 序列化进 frontmatter（行级 upsert、幂等、保留其它字段）。 */
+export function serializeRelationFields(content, relations = {}) {
+	const fields = {};
+	for (const [type, targets] of Object.entries(relations ?? {})) {
+		const field = CANONICAL_RELATION_FIELDS[type];
+		if (field && Array.isArray(targets)) { fields[field] = [...new Set(targets.map(t => String(t ?? '').trim()).filter(Boolean))]; }
+	}
+	return upsertFrontmatterFields(content, fields);
+}
+
+/** 渲染单个 frontmatter 字段（标量 / 数组块序列）；含 `[` `:` `#` 的值加引号。 */
+function renderFieldLines(key, value) {
+	if (Array.isArray(value)) {
+		const items = [...new Set(value.map(v => String(v ?? '').trim()).filter(Boolean))];
+		if (!items.length) { return [`${key}: []`]; }
+		return [`${key}:`, ...items.map(v => `  - ${/[\[:#]/.test(v) ? `"${v}"` : v}`)];
+	}
+	const s = String(value ?? '').trim();
+	return [`${key}: ${/[\[:#]/.test(s) ? `"${s}"` : s}`];
+}
+
+/**
+ * 行级 upsert 多个 frontmatter 字段（标量 / 数组）。同值 ⇒ `changed:false`（幂等）；
+ * 无 frontmatter ⇒ 新建一段；其它字段的**原始格式**逐行保留。
+ * @returns `{ content, changed }`
+ */
+export function upsertFrontmatterFields(content, fields = {}) {
+	const entries = Object.entries(fields ?? {}).filter(([key, value]) => /^[A-Za-z_][\w-]*$/.test(key) && value !== undefined && value !== null);
+	if (!entries.length) { return { content, changed: false }; }
+	const located = locateFrontmatterBlock(content);
+	if (!located) {
+		const body = String(content ?? '').startsWith('\n') ? String(content ?? '') : '\n' + String(content ?? '');
+		const lines = entries.flatMap(([key, value]) => renderFieldLines(key, value));
+		return { content: `---\n${lines.join('\n')}\n---\n${body}`, changed: true };
+	}
+	const inner = extractInnerLines(located.rawBlock);
+	let changed = false;
+	for (const [key, value] of entries) {
+		const idx = inner.findIndex(l => new RegExp(`^${key}\\s*:`).test(l.trim()));
+		const lines = renderFieldLines(key, value);
+		if (idx === -1) {
+			inner.push(...lines);
+			changed = true;
+			continue;
+		}
+		let end = idx + 1;
+		while (end < inner.length && /^[\t ]+-\s+/.test(inner[end])) { end++; }
+		const old = inner.slice(idx, end);
+		if (old.join('\n') === lines.join('\n')) { continue; }
+		inner.splice(idx, end - idx, ...lines);
+		changed = true;
+	}
+	if (!changed) { return { content, changed: false }; }
+	const cleanBody = located.body.replace(/^\r?\n/, '');
+	return { content: `---\n${inner.join('\n')}\n---\n${cleanBody}`, changed };
+}
+
 /** 从 rawBlock（`---\n...\n---`）提取内部行（去首尾 fence 与空行）。 */
 function extractInnerLines(rawBlock) {
 	const lines = rawBlock.split(/\r?\n/);

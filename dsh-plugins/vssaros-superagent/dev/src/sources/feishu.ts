@@ -54,13 +54,11 @@ export const feishuKind: SourceKind<FeishuConfig> = {
          chooseFrom 让 SourceField 走 <select className="dt-select"> 分支；选项标签由
          SourceCard 从 GET /x/agents/api/bindings 的 feishuApps 注入到 labels。 */
       chooseFrom: 'feishuApps',
-      /* ★ 2026-11-11：与 Bot 设置页 Channel 绑定同款 —— 下拉末尾可就地新增应用（App ID / Secret）。 */
-      addNew: { zh: '+ 添加新应用（App ID / App Secret）', en: '+ Add a new app (App ID / App Secret)' },
-      /* ★ 2026-11-11（用户）：下拉只列凭据池里的真实应用与末尾的「+ 添加新应用」，
-         不再提供「未配置 / 请先配置」空占位项；空配置由 schema 的空默认值兜底。 */
+      /* ★ 2026-12-25 统一飞书连接器：应用凭证统一由官方连接器 @deepseek-ai/dsh-feishu 管理，
+         下拉不再提供「+ 添加新应用（App ID / App Secret）」入口；空配置由 schema 的空默认值兜底。 */
       noEmptyOption: true,
-      hint: { zh: '从 Bots 已配置的飞书应用中选择（与 Bot 设置里 Channel 绑定的应用下拉同源，显示「缺 App Secret」的项需要先在 Bot 绑定里补 Secret）。产品不再随包内置飞书应用：每人用自己的应用，避免共用同一个 app 时消息随机投递到别人的客户端。Secret 只经 stdin 交给 lark-cli，不进设置、不进日志。',
-        en: 'Pick a Feishu app configured in Bots (same list as the Bot settings channel dropdown; items marked "missing App Secret" need one there first). No Feishu app is shipped with the product: each user uses their own app so messages cannot be delivered to another client. The secret only reaches lark-cli through stdin, never settings or logs.' } },
+      hint: { zh: '飞书凭证统一由官方连接器 @deepseek-ai/dsh-feishu 管理：请到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」连接或更换应用。此处仅从现有应用列表中选择绑定的应用；产品不再随包内置飞书应用。',
+        en: 'Feishu credentials are managed by the official connector @deepseek-ai/dsh-feishu: connect or switch apps at "DSH plugin page → Connectors → Feishu (@deepseek-ai/dsh-feishu)". This field only picks an app from the configured list; no Feishu app is shipped with the product.' } },
     { key: 'chats', type: 'rows', label: { zh: '接收的群', en: 'Chats' },
       hint: { zh: '“仅 @”只接收 @ 机器人的消息和已有工单的线程；“全部消息”也接收其余消息，评估可以按规则从中推断工作，需要机器人有读取全部消息的权限。', en: '"@ only" receives messages that mention the bot and Threads that have Tickets; "All" also receives the rest, from which Eval may infer work under the rules; the bot needs permission to read all messages.' },
       columns: [

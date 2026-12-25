@@ -8,7 +8,9 @@ import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../../../base/common/path.js';
-import { managedChatSurfaceMatches, readManagedChatSurface, reconcileManagedChatSurface } from '../../electron-main/dshManagedChatSurface.js';
+import { computePluginContentHash } from '../../common/dshPluginContentHash.js';
+import { managedChatSurfaceMatches, readManagedChatSurface, reconcileManagedChatSurface, shouldPreserveManagedChatSurface } from '../../electron-main/dshManagedChatSurface.js';
+import { readPluginSourcesLedger } from '../../electron-main/dshPluginSourcesStore.js';
 
 suite('Managed chat-surface', () => {
 	const pkg = '@vssaros/dsh-chat-surface';
@@ -144,5 +146,66 @@ suite('Managed chat-surface', () => {
 		assert.strictEqual(await fs.readFile(join(profile, 'package.json'), 'utf8'), before);
 		assert.strictEqual(await fs.readFile(join(profile, 'pnpm-lock.yaml'), 'utf8'), lock(oldSpec));
 		assert.strictEqual(await fs.readFile(join(installed(profile), 'client.js'), 'utf8'), 'old');
+	});
+
+	// ── N-2：managed chat-surface 接入来源账本 ───────────────────────────────
+	async function ledger(source: 'marketplace' | 'hot-patch' | 'bundled-seed', version: string) {
+		await fs.writeFile(join(profile, '.vssaros', 'plugin-sources.json'),
+			JSON.stringify({ schemaVersion: 1, plugins: { [pkg]: { source, version, updatedAt: '2026-12-25T00:00:00.000Z' } } }, undefined, 2) + '\n');
+	}
+
+	test('N-2 marketplace / hot-patch 且已装版本不低于随包时保留，跳过对账', async () => {
+		const artifact = await readManagedChatSurface(seed);
+		assert.ok(artifact);
+		await fs.writeFile(join(installed(profile), 'client.js'), 'marketplace-build');
+		for (const [source, version] of [['hot-patch', '0.2.499'], ['marketplace', '0.2.500']] as const) {
+			await fs.writeFile(join(installed(profile), 'package.json'), JSON.stringify({ name: pkg, version }));
+			await ledger(source, version);
+			const decision = await shouldPreserveManagedChatSurface(profile, artifact);
+			assert.strictEqual(decision.preserve, true, `应保留 ${source}@${version}`);
+			assert.strictEqual(decision.source, source);
+			const logs: string[] = [];
+			assert.strictEqual(await reconcileManagedChatSurface(profile, artifact, line => logs.push(line)), false);
+			assert.match(logs.join('\n'), /跳过随包对账/);
+			assert.strictEqual(await fs.readFile(join(installed(profile), 'client.js'), 'utf8'), 'marketplace-build', '已装副本不得被覆盖');
+			assert.strictEqual(readPluginSourcesLedger(profile).ledger.plugins[pkg].source, source, '账本来源不得被改回 bundled-seed');
+		}
+	});
+
+	test('N-2 已装版本低于随包时被覆盖，并回写 bundled-seed（版本 + 全目录 contentHash）', async () => {
+		const artifact = await readManagedChatSurface(seed);
+		assert.ok(artifact);
+		await fs.writeFile(join(installed(profile), 'package.json'), JSON.stringify({ name: pkg, version: '0.2.498' }));
+		await fs.writeFile(join(installed(profile), 'client.js'), 'hotfix-old');
+		await ledger('hot-patch', '0.2.498');
+		const decision = await shouldPreserveManagedChatSurface(profile, artifact);
+		assert.strictEqual(decision.preserve, false, '随包更高必须放行升级');
+		assert.strictEqual(await reconcileManagedChatSurface(profile, artifact), true);
+		assert.strictEqual(await fs.readFile(join(installed(profile), 'client.js'), 'utf8'), 'pinned-zone');
+		const entry = readPluginSourcesLedger(profile).ledger.plugins[pkg];
+		assert.strictEqual(entry.source, 'bundled-seed');
+		assert.strictEqual(entry.version, '0.2.499');
+		assert.strictEqual(entry.contentHash, computePluginContentHash(installed(profile)));
+	});
+
+	test('N-2 账本缺失时按随包口径覆盖并回写 bundled-seed', async () => {
+		const artifact = await readManagedChatSurface(seed);
+		assert.ok(artifact);
+		await fs.writeFile(join(installed(profile), 'client.js'), 'unknown-source');
+		assert.strictEqual((await shouldPreserveManagedChatSurface(profile, artifact)).preserve, false);
+		assert.strictEqual(await reconcileManagedChatSurface(profile, artifact), true);
+		const entry = readPluginSourcesLedger(profile).ledger.plugins[pkg];
+		assert.strictEqual(entry.source, 'bundled-seed');
+		assert.strictEqual(entry.version, '0.2.499');
+	});
+
+	test('N-2 已装副本缺失时仍允许随包自愈，不受 hot-patch 账本阻断', async () => {
+		const artifact = await readManagedChatSurface(seed);
+		assert.ok(artifact);
+		await ledger('hot-patch', '0.2.500');
+		await fs.rm(installed(profile), { recursive: true, force: true });
+		assert.strictEqual((await shouldPreserveManagedChatSurface(profile, artifact)).preserve, false);
+		assert.strictEqual(await reconcileManagedChatSurface(profile, artifact), true);
+		assert.strictEqual(await fs.readFile(join(installed(profile), 'client.js'), 'utf8'), 'pinned-zone');
 	});
 });

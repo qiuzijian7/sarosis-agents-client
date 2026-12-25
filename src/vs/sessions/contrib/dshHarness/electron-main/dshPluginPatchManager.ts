@@ -28,6 +28,9 @@ import { comparePluginVersions } from './dshBundledPlugins.js';
 import { valid } from '../../../../base/common/semver/semver.js';
 import type { FetchLike } from './dshNodeInstaller.js';
 import { readOverrides, writeOverrides, type IDshPluginOverride } from './dshPluginOverrides.js';
+import { IDshPluginSourceEntry } from '../common/dshPluginSources.js';
+import { computePluginContentHash } from '../common/dshPluginContentHash.js';
+import { recordPluginSources } from './dshPluginSourcesStore.js';
 
 interface IPluginPatchEntry {
 	readonly name: string;
@@ -66,6 +69,8 @@ export interface IDshPluginPatchOptions {
 	readonly fetch: FetchLike;
 	readonly log: (line: string) => void;
 	readonly installedVersion: (name: string) => string | undefined;
+	/** 补丁成功提交后写入 `<profile>/.vssaros/plugin-sources.json`（source: hot-patch）。 */
+	readonly profileDir?: string | (() => string);
 	readonly runTransaction: (apply: (install: (name: string, spec: string) => Promise<{ ok: boolean; version?: string; error?: string }>) => Promise<IDshPluginPatchResult>) => Promise<IDshPluginPatchResult>;
 	/** 公钥 PEM；生产必须提供（内置常量或 VSSAROS_DSH_PLUGIN_PATCH_PUBLIC_KEY）。 */
 	readonly publicKeyPem?: string;
@@ -251,6 +256,36 @@ export class DshPluginPatchManager {
 			}
 			const names = new Set(applied.map(o => o.name));
 			writeOverrides(userDataPath, [...readOverrides(userDataPath).filter(o => !names.has(o.name)), ...applied]);
+			if (this._opts.profileDir) {
+				try {
+					const updatedAt = new Date().toISOString();
+					const updates: Record<string, IDshPluginSourceEntry> = {};
+					const profileDir = typeof this._opts.profileDir === 'function' ? this._opts.profileDir() : this._opts.profileDir;
+					for (const entry of applied) {
+						let contentHash: string | undefined;
+						if (profileDir) {
+							try {
+								contentHash = computePluginContentHash(join(profileDir, 'node_modules', ...entry.name.split('/')));
+							} catch {
+								contentHash = undefined;
+							}
+						}
+						updates[entry.name] = {
+							source: 'hot-patch',
+							version: entry.version,
+							// H-3：contentHash 统一为解压后插件全目录哈希；tgz 归档哈希明确命名为 archiveSha256。
+							...(contentHash ? { contentHash } : {}),
+							archiveSha256: entry.sha256,
+							updatedAt,
+						};
+					}
+					if (profileDir) {
+						recordPluginSources(profileDir, updates);
+					}
+				} catch (e) {
+					this._log(`plugin-sources ledger 写入失败（忽略）：${String((e as Error)?.message ?? e).slice(0, 160)}`);
+				}
+			}
 			this._log(`${applied.length} 个插件补丁已提交；下次启动加载新版本`);
 			return { ok: true, applied: applied.length };
 		});

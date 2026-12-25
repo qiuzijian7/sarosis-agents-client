@@ -97,11 +97,25 @@ suite('第三方插件：识别与升级判据', () => {
 		const list = fnBody(src, 'listThirdPartyPlugins(): IThirdPartyPlugin[] {');
 		assert.ok(list.includes('pickThirdPartyPlugins('), '列清单必须走纯函数（判据只留一处 ✗）');
 
-		const up = fnBody(src, 'async upgradeThirdPartyPlugin(name: string): Promise<{ ok: boolean; message: string }> {');
+		const up = fnBody(src, 'async upgradeThirdPartyPlugin(name: string): Promise<{ ok: boolean; message: string; changed: boolean }> {');
 		const iSpec = up.indexOf('upgradableSpecOf(');
 		const iInstall = up.indexOf('installPluginSpec(');
 		assert.ok(iSpec > 0, '升级前必须 `upgradableSpecOf` 判形态（直接拼 @latest 会换源 ✗✗）');
 		assert.ok(iInstall > iSpec, '必须先判形态再安装（顺序反了等于照装 ✗）');
 		assert.ok(up.includes('describeManualUpgrade('), '不可升级时必须给出"该怎么做"的说明 ✗');
+		assert.ok(up.includes('changed: r.changed'), '升级结果必须透传 installPluginSpec 的 changed 口径（N-5）');
+	});
+
+	test('⑥ N-5：UpgradeThirdPartyPlugin 成功后按 changed 立即置脏指纹缓存', () => {
+		const channel = stripComments(read('src/vs/sessions/contrib/dshHarness/electron-main/dshHarnessChannel.ts'));
+		const at = channel.indexOf('case DshHarnessChannelCommand.UpgradeThirdPartyPlugin:');
+		assert.ok(at > 0);
+		const body = channel.slice(at, channel.indexOf('case DshHarnessChannelCommand.InstallPluginSpec:', at));
+		assert.ok(body.includes('upgradeThirdPartyPlugin('), '必须调用 supervisor 升级');
+		assert.ok(/if \(upgraded\.changed\)/.test(body), '变化判定必须与相邻 InstallPluginSpec 同口径');
+		assert.ok(body.includes('_onDidChangePlugins.fire()'), '★ 升级成功且变化后必须立刻 fire（否则指纹缓存仍旧）');
+		const iFire = body.indexOf('_onDidChangePlugins.fire()');
+		const iChanged = body.indexOf('if (upgraded.changed)');
+		assert.ok(iFire > iChanged, 'fire 必须受 changed 守卫');
 	});
 });

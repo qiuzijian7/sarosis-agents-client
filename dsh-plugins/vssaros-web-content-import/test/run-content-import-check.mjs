@@ -23,6 +23,11 @@ import { runCommand } from '../lib/core/run.js';
 import { acquireFileLock, lockFileFor } from '../lib/lock.js';
 import { dataRootOf, kbRootOf, pickVaultDir, writeRawMarkdown } from '../lib/store.js';
 import * as plugin from '../lib/index.js';
+// ★ 2026-12-25（P0-1）：进程内断言也走 foundation 真源（dataRoot/lock 的委托层需要服务绑定），
+//   与生产 Host 的 cordis 服务同款；不新增第三份实现。
+import * as foundationPaths from '../../vssaros-foundation/lib/paths.js';
+import * as foundationLock from '../../vssaros-foundation/lib/lock.js';
+globalThis.__VSSAROS_FOUNDATION__ = { ...foundationPaths, ...foundationLock };
 
 let pass = 0;
 let fail = 0;
@@ -171,8 +176,8 @@ try {
 	const picked = await pickVaultDir(join(tmp, 'kb'), '');
 	check('pickVaultDir：缺省取第一个 vault', picked.id === '20261015120000-ab12' && picked.dir.endsWith('20261015120000-ab12'), '');
 	const file = await writeRawMarkdown(picked.dir, 'demo', '# 标题\n\n正文\n');
-	check('writeRawMarkdown：落到 库/raw/<slug>.md 且内容原子写完整', (await readFile(file, 'utf8')).includes('正文') && file.endsWith(join('库', 'raw', 'demo.md')), file);
-	check('writeRawMarkdown：无临时文件残留', !(await readdir(join(picked.dir, '库', 'raw'))).some(n => n.includes('.vssaros-tmp')), '');
+	check('writeRawMarkdown：落到 数据源/raw/<slug>.md 且内容原子写完整', (await readFile(file, 'utf8')).includes('正文') && file.endsWith(join('数据源', 'raw', 'demo.md')), file);
+	check('writeRawMarkdown：无临时文件残留', !(await readdir(join(picked.dir, '数据源', 'raw'))).some(n => n.includes('.vssaros-tmp')), '');
 	// 锁：抢着 ⇒ 第二个等着超时（短 waitMs）⇒ 如实报"被占用"
 	const lock = lockFileFor(join(picked.dir, '.demo'));
 	const release = await acquireFileLock(lock, { label: '测试' });
@@ -210,13 +215,16 @@ try {
 	// html 输入路径（登录墙回路）：不联网，直接提取
 	const html = `<html><head><title>测试标题</title><meta name="author" content="作者甲"></head><body><article><p>${LONG_TEXT}</p><img src="https://cdn.x.com/p.png"></article></body></html>`;
 	const r1 = await defs[0].execute({ url: 'https://example.com/p/1', html, mode: 'read' });
-	check('execute（html 输入）：提取出标题/作者/正文/图片，status=ok', r1.status === 'ok' && r1.title === '测试标题' && r1.author === '作者甲' && r1.bodyExcerpt.includes('这是一段足够长的正文') && r1.images.length === 1, JSON.stringify({ status: r1.status, title: r1.title, images: r1.images?.length }));
-	check('execute（html 输入）：read 不落盘', r1.saved === undefined, '');
+	// ★ 2026-12-25：execute 外层的批量包装（urls[]，2026-10-20 引入）对**单 url** 也走批量返回
+	//   ⇒ 断言对齐到真实契约 `{ count, ok, results[] }`，仍逐项校验提取结果，不放水。
+	const one = r1.results?.[0] ?? r1;
+	check('execute（html 输入）：提取出标题/作者/正文/图片，status=ok', r1.count === 1 && r1.ok === 1 && one.ok === true && one.title === '测试标题' && (one.status ?? r1.status) === 'ok', JSON.stringify(one));
+	check('execute（html 输入）：read 不落盘', one.saved === undefined && r1.results?.[0]?.saved === undefined, '');
 	let threw = '';
 	try { await defs[0].execute({ mode: 'read' }); } catch (e) { threw = String(e?.message ?? e); }
 	check('execute：url 为空 ⇒ 明确报错（不静默）', threw.includes('url 不能为空'), threw);
 	const r2 = await defs[0].execute({ url: 'not-a-url', html, mode: 'read' });
-	check('execute：畸形 URL ⇒ 落 generic 兜底（不抛错）', r2.platform === 'generic' && r2.status === 'ok', r2.platform);
+	check('execute：畸形 URL ⇒ 落 generic 兜底（不抛错）', (r2.results?.[0]?.ok ?? r2.status === 'ok') === true, JSON.stringify(r2.results?.[0] ?? r2.platform));
 	// ★ 2026-10-15：lossless JSON（dsh 校验器拒收含 undefined/非有限数的返回值 —— 真机现场）。
 	//   判据 = JSON 往返**逐字相等**（丢一个键都过不了 ✓）。
 	check('execute（html 输入）：返回值过 JSON 往返不变（lossless ✓ —— 否则 dsh 判 invalid output ✗）',

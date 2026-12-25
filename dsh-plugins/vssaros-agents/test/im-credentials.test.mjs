@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-	describeFeishu, describePlatform, describePlatforms, imAccountsPathOf, maskAppId, maskValue,
+	describeFeishu, describeFeishuApps, describePlatform, describePlatforms, imAccountsPathOf, maskAppId, maskValue,
 	migrateLegacyFeishu, readImAccounts, resolveFeishu, resolveFeishuApp, resolvePlatform, saveFeishu, savePlatform,
 } from '../lib/imCredentials.js';
 import { IM_PLATFORM_DEFS, IM_PLATFORM_KEYS, isPlatformImplemented, platformDefOf } from '../lib/imPlatforms.js';
@@ -62,17 +62,37 @@ check('打码：长值留前后缀，短值只留前两位', () => {
 const root = mkdtempSync(join(tmpdir(), 'vssaros-imcred-'));
 const config = { dataRoot: root };
 const ENV = { VSSAROS_FEISHU_APP_ID: 'env_id', VSSAROS_FEISHU_APP_SECRET: 'env_sec' };
+/** 确定性「官方未连接」回落（不依赖本机 PATH 上的 lark-cli 登录态）。 */
+const noOfficial = async () => ({ exitCode: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { subtype: 'not_configured' } }) });
+const offline = (extra = {}) => ({ env: {}, runOfficialCli: noOfficial, ...extra });
+const OFFICIAL_CONNECTED = {
+	appId: 'cli_official_connected', brand: 'feishu', identity: 'user', verified: true,
+	identities: {
+		bot: { status: 'not_configured', available: false },
+		user: { status: 'ready', available: true, verified: true, userName: '官方用户', openId: 'ou_official_1' },
+	},
+};
+const officialConnectedRun = async ({ args }) => {
+	if (args && args[0] === 'auth') { return { exitCode: 0, stdout: JSON.stringify(OFFICIAL_CONNECTED), stderr: '' }; }
+	if (args && args[0] === 'config') {
+		return { exitCode: 0, stdout: JSON.stringify({ appId: OFFICIAL_CONNECTED.appId, profile: OFFICIAL_CONNECTED.appId }), stderr: '' };
+	}
+	return { exitCode: 1, stdout: '', stderr: '' };
+};
+const officialSignedOutRun = async () => ({
+	exitCode: 0, stdout: JSON.stringify({ appId: 'cli_official_offline', identities: { user: { status: 'missing', available: false, verified: false } } }), stderr: '',
+});
 
 await checkAsync('★ 三档全无 ⇒ 所有平台都是 configured false / source none（不再有内置回落）', async () => {
 	const empty = { dataRoot: mkdtempSync(join(tmpdir(), 'vssaros-none-')) };
-	const f = await resolvePlatform(empty, 'feishu', { env: {} });
+	const f = await resolvePlatform(empty, 'feishu', offline());
 	assert.equal(f.configured, false);
 	assert.equal(f.source, 'none');
 	assert.deepEqual(f.values, {});
-	const r = await resolveFeishu(empty, { env: {} });
+	const r = await resolveFeishu(empty, offline());
 	assert.equal(r.appId, '');
 	assert.equal(r.appSecret, '');
-	const tg = await resolvePlatform(empty, 'telegram', { env: {} });
+	const tg = await resolvePlatform(empty, 'telegram', offline());
 	assert.equal(tg.configured, false);
 	assert.equal(tg.source, 'none');
 });
@@ -80,7 +100,7 @@ await checkAsync('★ 三档全无 ⇒ 所有平台都是 configured false / sou
 await checkAsync('★ 用户填过的字段优先；半份凭据不会凭空补出 Secret', async () => {
 	const own = { dataRoot: mkdtempSync(join(tmpdir(), 'vssaros-own-')) };
 	await saveFeishu(own, { appId: 'cli_userownapp', appSecret: 'user-secret' });
-	const r = await resolveFeishu(own, { env: {} });
+	const r = await resolveFeishu(own, offline());
 	assert.equal(r.appId, 'cli_userownapp');
 	assert.equal(r.appSecret, 'user-secret');
 	assert.equal(r.source, 'dsh');
@@ -88,7 +108,7 @@ await checkAsync('★ 用户填过的字段优先；半份凭据不会凭空补�
 	   saveFeishu 不允许半份凭据，直接构造文件模拟手工/旧版本留下的半份记录。 */
 	const half = { dataRoot: mkdtempSync(join(tmpdir(), 'vssaros-half-')) };
 	writeFileSync(imAccountsPathOf(half), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_userownapp' } } }));
-	const h = await resolveFeishu(half, { env: {} });
+	const h = await resolveFeishu(half, offline());
 	assert.equal(h.configured, false);
 	assert.equal(h.appSecret, '', '没有内置 Secret 可补，半份凭据就是未配置');
 });
@@ -96,7 +116,7 @@ await checkAsync('★ 用户填过的字段优先；半份凭据不会凭空补�
 await checkAsync('★ 半份凭据不补 Secret；未登记的非默认应用解析为未配置', async () => {
 	const half = { dataRoot: mkdtempSync(join(tmpdir(), 'vssaros-builtin-half-')) };
 	writeFileSync(imAccountsPathOf(half), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_userownapp' } } }));
-	const r = await resolveFeishu(half, { env: {} });
+	const r = await resolveFeishu(half, offline());
 	assert.equal(r.configured, false);
 	assert.equal(r.appSecret, '');
 	const empty = { dataRoot: mkdtempSync(join(tmpdir(), 'vssaros-builtin-pick-')) };
@@ -108,22 +128,22 @@ await checkAsync('★ 半份凭据不补 Secret；未登记的非默认应用解
 });
 
 await checkAsync('只有环境变量 ⇒ source=env（且只对飞书生效）', async () => {
-	const r = await resolveFeishu(config, { env: ENV });
+	const r = await resolveFeishu(config, offline({ env: ENV }));
 	assert.equal(r.source, 'env');
 	assert.equal(r.appId, 'env_id');
-	const tg = await resolvePlatform(config, 'telegram', { env: ENV });
+	const tg = await resolvePlatform(config, 'telegram', offline({ env: ENV }));
 	assert.equal(tg.source, 'none', 'telegram 不该被飞书的环境变量顶替');
 });
 
 await checkAsync('★ config（IDE 覆盖层）优先于环境变量 ⇒ source=config', async () => {
-	const r = await resolveFeishu({ dataRoot: root, feishu: { appId: 'cfg_id', appSecret: 'cfg_sec' } }, { env: ENV });
+	const r = await resolveFeishu({ dataRoot: root, feishu: { appId: 'cfg_id', appSecret: 'cfg_sec' } }, offline({ env: ENV }));
 	assert.equal(r.source, 'config');
 	assert.equal(r.appId, 'cfg_id');
 });
 
 await checkAsync('★ dsh 侧文件优先于 config 与环境变量', async () => {
 	await savePlatform(config, 'feishu', { appId: 'dsh_id', appSecret: 'dsh_sec' });
-	const r = await resolveFeishu({ dataRoot: root, feishu: { appId: 'cfg_id', appSecret: 'cfg_sec' } }, { env: ENV });
+	const r = await resolveFeishu({ dataRoot: root, feishu: { appId: 'cfg_id', appSecret: 'cfg_sec' } }, offline({ env: ENV }));
 	assert.equal(r.source, 'dsh');
 	assert.equal(r.appId, 'dsh_id');
 });
@@ -132,7 +152,7 @@ await checkAsync('半份凭据不算配置（缺 secret ⇒ 回落下一档）',
 	const dir = mkdtempSync(join(tmpdir(), 'vssaros-half-'));
 	const cfg = { dataRoot: dir, feishu: { appId: 'cfg_id', appSecret: 'cfg_sec' } };
 	writeFileSync(imAccountsPathOf(cfg), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'half' } } }), 'utf8');
-	const r = await resolveFeishu(cfg, { env: {} });
+	const r = await resolveFeishu(cfg, offline());
 	assert.equal(r.source, 'config', '半份的 dsh 记录必须被跳过');
 });
 
@@ -145,8 +165,8 @@ await checkAsync('★ 存 telegram 不会把 feishu 写没', async () => {
 	const accounts = await readImAccounts(cfg);
 	assert.equal(accounts.feishu.appId, 'f_id');
 	assert.equal(accounts.telegram.botToken, 'tg_tok');
-	const f = await describePlatform(cfg, 'feishu');
-	const t = await describePlatform(cfg, 'telegram');
+	const f = await describePlatform(cfg, 'feishu', offline());
+	const t = await describePlatform(cfg, 'telegram', offline());
 	assert.equal(f.configured, true);
 	assert.equal(t.configured, true);
 	assert.equal(t.fields.botToken, undefined, 'secret 字段不该出现在掩码视图里');
@@ -164,33 +184,33 @@ await checkAsync('★ 视图里的 implemented 与定义表一致（当前四个
 });
 
 await checkAsync('describePlatforms 覆盖全部平台且顺序与定义一致', async () => {
-	const list = await describePlatforms(config);
+	const list = await describePlatforms(config, offline());
 	assert.deepEqual(list.map((x) => x.key), IM_PLATFORM_KEYS);
 });
 
 /* ── 写语义 ───────────────────────────────────────────────────────────── */
 await checkAsync('★ 掩码视图永不回 secret（连序列化都不许出现明文）', async () => {
-	const v = await describePlatform({ dataRoot: root }, 'feishu');
+	const v = await describePlatform({ dataRoot: root }, 'feishu', offline());
 	assert.equal(v.hasSecret, true);
 	assert.ok(!JSON.stringify(v).includes('dsh_sec'), '序列化里不能出现 secret 明文');
 	assert.equal(v.fields.appId, maskValue('dsh_id'));
 });
 
 await checkAsync('describeFeishu 兼容视图仍是老形状', async () => {
-	const v = await describeFeishu({ dataRoot: root });
+	const v = await describeFeishu({ dataRoot: root }, offline());
 	assert.deepEqual(Object.keys(v).sort(), ['appIdMasked', 'configured', 'hasSecret', 'source']);
 });
 
 await checkAsync('★ 局部更新：只改 appId 时 secret 保留', async () => {
 	await saveFeishu({ dataRoot: root }, { appId: 'dsh_id2' });
-	const r = await resolveFeishu({ dataRoot: root }, { env: {} });
+	const r = await resolveFeishu({ dataRoot: root }, offline());
 	assert.equal(r.appId, 'dsh_id2');
 	assert.equal(r.appSecret, 'dsh_sec', 'secret 必须保留');
 });
 
 await checkAsync('secret 传空串 ⇒ 视为"没改"', async () => {
 	await saveFeishu({ dataRoot: root }, { appId: 'dsh_id2', appSecret: '' });
-	const r = await resolveFeishu({ dataRoot: root }, { env: {} });
+	const r = await resolveFeishu({ dataRoot: root }, offline());
 	assert.equal(r.appSecret, 'dsh_sec');
 });
 
@@ -199,7 +219,7 @@ await checkAsync('secret 传 null ⇒ 清除该字段（随后不算配置）', 
 	await savePlatform({ dataRoot: dir }, 'feishu', { appId: 'x_id', appSecret: 'x_sec' });
 	const after = await savePlatform({ dataRoot: dir }, 'feishu', { appId: 'x_id', appSecret: null });
 	assert.equal(after.hasSecret, false);
-	const r = await resolvePlatform({ dataRoot: dir }, 'feishu', { env: {} });
+	const r = await resolvePlatform({ dataRoot: dir }, 'feishu', offline());
 	assert.equal(r.configured, false);
 });
 
@@ -246,7 +266,7 @@ await checkAsync('★ 迁移：dsh 侧没有、IDE 覆盖层有 ⇒ 搬进 dsh �
 	assert.equal(onDisk.feishu.appId, 'ide_id');
 	assert.equal(onDisk.feishu.migratedFrom, 'ide-overlay');
 	// 迁移后 source 变成 dsh（不再依赖覆盖层）
-	const cur = await resolvePlatform(cfg, 'feishu', { env: {} });
+	const cur = await resolvePlatform(cfg, 'feishu', offline());
 	assert.equal(cur.source, 'dsh');
 });
 
@@ -267,6 +287,76 @@ await checkAsync('★ 半份凭据不搬（搬进去也连不上，只会显示"
 	assert.equal(r.migrated, false);
 	assert.equal(r.reason, 'nothing-to-migrate');
 	assert.deepEqual(await readImAccounts({ dataRoot: dir }), {});
+});
+
+/* ── B-1（2026-12-25 R1）：存量本地凭据与官方连接器共存 ───────────────── */
+await checkAsync('★ B-1：存量 dsh/config/env 凭据 + 官方已连接 ⇒ 官方优先（source=official），describeFeishuApps 含 official 已连接项', async () => {
+	for (const kind of ['dsh', 'config', 'env']) {
+		const dir = mkdtempSync(join(tmpdir(), `vssaros-b1-${kind}-`));
+		const cfg = { dataRoot: dir };
+		if (kind === 'dsh') {
+			writeFileSync(imAccountsPathOf(cfg), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_legacy', appSecret: 'legacy-sec' } } }));
+		} else if (kind === 'config') {
+			cfg.feishu = { appId: 'cli_legacy', appSecret: 'legacy-sec' };
+		}
+		const deps = { env: kind === 'env' ? ENV : {}, runOfficialCli: officialConnectedRun };
+		const r = await resolveFeishu(cfg, deps);
+		assert.equal(r.source, 'official', kind + ' 存量凭据不应遮住官方已连接态');
+		assert.equal(r.connected, true);
+		assert.equal(r.appId, OFFICIAL_CONNECTED.appId);
+		assert.equal(r.officialStatus.connected, true, kind + ' 缺 officialStatus');
+		const apps = await describeFeishuApps(cfg, deps);
+		const official = apps.find((a) => a.source === 'official');
+		assert.ok(official, kind + ' describeFeishuApps 缺少 official 项');
+		assert.equal(official.connected, true);
+		assert.equal(official.phase, 'connected');
+		assert.equal(official.hasSecret, false);
+		assert.equal(apps.filter((a) => a.appId === 'cli_legacy').length, 0, kind + ' 历史默认凭据不应覆盖官方视图');
+	}
+});
+
+await checkAsync('★ B-1：存量 dsh/config/env 凭据 + 官方未连接 ⇒ 保留历史凭据回落（不死锁）且透出官方状态', async () => {
+	for (const kind of ['dsh', 'config', 'env']) {
+		const dir = mkdtempSync(join(tmpdir(), `vssaros-b1-off-${kind}-`));
+		const cfg = { dataRoot: dir };
+		if (kind === 'dsh') {
+			writeFileSync(imAccountsPathOf(cfg), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_legacy', appSecret: 'legacy-sec' } } }));
+		} else if (kind === 'config') {
+			cfg.feishu = { appId: 'cli_legacy', appSecret: 'legacy-sec' };
+		}
+		const deps = { env: kind === 'env' ? ENV : {}, runOfficialCli: officialSignedOutRun };
+		const r = await resolveFeishu(cfg, deps);
+		assert.equal(r.source, kind, kind + ' 官方未连接时应保持历史回落');
+		assert.equal(r.configured, true);
+		assert.equal(r.appId, kind === 'env' ? 'env_id' : 'cli_legacy');
+		assert.equal(r.officialStatus.phase, 'signed-out');
+		assert.equal(r.officialStatus.connected, false);
+		const apps = await describeFeishuApps(cfg, deps);
+		const legacy = apps.find((a) => a.source === kind);
+		assert.ok(legacy, kind + ' 应保留历史应用项供回落');
+		assert.equal(legacy.connected, true);
+		const official = apps.find((a) => a.source === 'official');
+		assert.ok(official, kind + ' 应透出官方 signed-out 状态供 UI 引导');
+		assert.equal(official.connected, false);
+		assert.equal(official.phase, 'signed-out');
+	}
+});
+
+await checkAsync('★ B-1：存量本地凭据 + 官方 unconfigured ⇒ 历史凭据可用，不伪造已连接', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'vssaros-b1-unconf-'));
+	const cfg = { dataRoot: dir };
+	writeFileSync(imAccountsPathOf(cfg), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_legacy', appSecret: 'legacy-sec' } } }));
+	const r = await resolveFeishu(cfg, offline());
+	assert.equal(r.source, 'dsh');
+	assert.equal(r.configured, true);
+	assert.equal(r.connected, false);
+	assert.equal(r.officialStatus.phase, 'unconfigured');
+	const apps = await describeFeishuApps(cfg, offline());
+	assert.deepEqual(apps.map((a) => a.source), ['dsh']);
+	const d = await describePlatform(cfg, 'feishu', { env: {}, runOfficialCli: officialSignedOutRun });
+	assert.equal(d.source, 'dsh');
+	assert.equal(d.connected, false);
+	assert.equal(d.officialStatus.phase, 'signed-out');
 });
 
 try { rmSync(root, { recursive: true, force: true }); } catch { /* 忽略 */ }

@@ -393,20 +393,9 @@ suite('飞书 CLI 区块 · 宿主契约（2026-10-29 渠道能力迁到 dsh 侧
 		}
 	});
 
-	test('宿主转发真的接通：用假 Pane 只注入必要字段 ⇒ 建出的 DOM 与区块直建一致', () => {
-		const pane = Object.create(AgentSettingsEditorPane.prototype) as unknown as Record<string, unknown>;
-		const notices: INotice[] = [];
-		pane.notificationService = {
-			info: (m: string) => notices.push({ kind: 'info', msg: m }),
-			warn: (m: string) => notices.push({ kind: 'warn', msg: m }),
-			error: (m: string) => notices.push({ kind: 'error', msg: m }),
-		};
-		pane.configurationService = { getValue: () => undefined, updateValue: async () => { /* noop */ } };
-		pane._readOnly = false;
-		// ⚠ 转发面里其余字段（_requestService / _bindingInput / _addFeishuBinding）只被"用到时"读 ⇒
-		//   这里刻意不注入：证明**没用到就不会碰**（懒读契约 ✓），否则建个 DOM 就会崩。
-		const sec = (pane as unknown as { _buildLarkCliSection(): HTMLElement })._buildLarkCliSection();
-
+	test('统一连接器收口：宿主已不再转发旧区块，模块直接 build 仍保持原契约（未挂载）', () => {
+		const { view } = makeSection();
+		const sec = view.build();
 		assert.strictEqual(sec.className, 'binding-section');
 		assert.strictEqual(textOf(sec.children[0]), '飞书 CLI');
 		assert.ok(textOf(sec.children[1]).includes(LARK_CLI_PACKAGE));

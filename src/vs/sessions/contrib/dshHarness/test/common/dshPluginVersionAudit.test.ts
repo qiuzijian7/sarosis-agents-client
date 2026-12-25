@@ -89,6 +89,54 @@ suite('dsh 插件版本错配审计', () => {
 		assert.equal(isVersionNewer(undefined, '1.0.0'), false);
 	});
 
+	test('版本相同但内容哈希不同 ⇒ contentMismatched 且日志含短 hash（P0-3）', () => {
+		const audit = auditBundledPluginVersions([
+			{
+				name: '@vssaros/dsh-memory', label: '记忆模块', installed: '0.3.83', bundled: '0.3.83',
+				installedHash: 'aaaaaaaa1111', bundledHash: 'bbbbbbbb2222', source: 'bundled-seed',
+			},
+		]);
+		assert.equal(audit.mismatched.length, 0);
+		assert.equal(audit.contentMismatched.length, 1);
+		const text = renderBundledVersionAudit(audit);
+		assert.ok(text.includes('hash 不一致: installed=aaaaaaaa / bundled=bbbbbbbb'), '必须给出短 hash 便于定位');
+		assert.ok(text.includes('[source=bundled-seed]'));
+	});
+
+	test('版本与哈希都一致 ⇒ 不产出内容不一致告警', () => {
+		const audit = auditBundledPluginVersions([
+			{
+				name: '@vssaros/dsh-memory', label: '记忆模块', installed: '0.3.83', bundled: '0.3.83',
+				installedHash: 'samehash', bundledHash: 'samehash',
+			},
+		]);
+		assert.equal(audit.contentMismatched.length, 0);
+		assert.equal(renderBundledVersionAudit(audit), '');
+	});
+
+	test('版本相同但已装入口缺失/不可读（installedHash undefined）⇒ 必须判 contentMismatched（M-3）', () => {
+		const audit = auditBundledPluginVersions([
+			{
+				name: '@vssaros/dsh-memory', label: '记忆模块', installed: '0.3.83', bundled: '0.3.83',
+				installedHash: undefined, bundledHash: 'bbbbbbbb2222',
+			},
+		]);
+		assert.equal(audit.mismatched.length, 0);
+		assert.equal(audit.contentMismatched.length, 1);
+		const text = renderBundledVersionAudit(audit);
+		assert.ok(text.includes('hash 不一致'), '缺失入口必须输出诊断行');
+		assert.ok(text.includes('installed=（无）'), '缺失时短 hash 显示（无）');
+		assert.ok(text.includes('bundled=bbbbbbbb'));
+	});
+
+	test('已装更新时日志保留来源标记 source', () => {
+		const audit = auditBundledPluginVersions([
+			{ name: '@vssaros/dsh-memory', label: '记忆模块', installed: '0.4.0', bundled: '0.3.83', source: 'hot-patch' },
+		]);
+		assert.equal(audit.newer.length, 1);
+		assert.ok(renderBundledVersionAudit(audit).includes('[source=hot-patch]'));
+	});
+
 	test('反向突变：把"缺失"当一致 ⇒ 必须变红（这是本守卫要抓的回归）', () => {
 		const entries = [{ name: '@vssaros/dsh-kb', label: '知识库模块', installed: undefined, bundled: '0.5.38' }];
 		// 突变：缺失直接 filter 掉（漏掉"没装"这一类）

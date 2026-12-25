@@ -41,6 +41,15 @@ export function profileArgsOf(appId) {
 	return isValidAppId(id) && id ? ['--profile', id] : [];
 }
 
+/**
+ * ★ 2026-12-25 R1 整改 H-2：官方连接器已连接时，KB 执行路径统一走官方默认账号
+ * （忽略 .kb-settings.json 里残留的旧 KB_FEISHU_APP_ID / --profile）；仅在官方未连接时
+ * 才把旧 appId 作为兼容回落。与 checkOfficialFeishuStatus() 的 UI 绿灯口径保持一致。
+ */
+export function effectiveKbProfile(officialConnected, legacyAppId) {
+	return officialConnected === true ? '' : sanitizeAppId(legacyAppId);
+}
+
 /** 建 profile 的参数；**secret 不在 argv 里**，由调用方写 stdin。 */
 export function profileAddArgs(appId) {
 	const id = sanitizeAppId(appId);

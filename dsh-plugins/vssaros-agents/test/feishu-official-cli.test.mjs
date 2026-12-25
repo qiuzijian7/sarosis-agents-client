@@ -4,16 +4,17 @@
 // 覆盖三类静默错：官方 NDJSON 是扁平结构而 parseFeishuEvent 要 v2 事件包；
 // 官方账号回落不能破坏 dsh/config/env 三档优先级；出站回落不能把 secret 明文打进日志。
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, linkSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-	FEISHU_EVENT_KEY, normalizeOfficialEvent, officialCliPathFrom, oneLine, resolveOfficialCli, runOfficialCli,
+	FEISHU_EVENT_KEY, checkOfficialAccount, createOfficialCliTransport, normalizeOfficialEvent, officialCliPathCandidatesFrom,
+	officialCliPathFrom, oneLine, parseLarkAuthStatus, resolveOfficialAccount, resolveOfficialCli, runOfficialCli,
 } from '../lib/adapters/feishuCliTransport.js';
 import { parseFeishuEvent } from '../lib/adapters/feishuInbound.js';
 import { createFeishuAdapter } from '../lib/adapters/feishu.js';
-import { imAccountsPathOf, resolveFeishu } from '../lib/imCredentials.js';
+import { describeFeishuApps, imAccountsPathOf, resolveFeishu } from '../lib/imCredentials.js';
 import { officialLarkCliPath } from '../../vssaros-kb/lib/core/feishuSpaces.js';
 
 let pass = 0;
@@ -90,22 +91,170 @@ await checkAsync('注入路径存在 ⇒ 优先；找不到 ⇒ 回落裸名', a
 	assert.equal(fallback, 'lark-cli');
 });
 
+await checkAsync('★ M-2：官方 CLI 候选覆盖 .ignored / 嵌套 dsh-feishu / 顶层三种 pnpm 落点', async () => {
+	const self = join('C:', 'profile', 'node_modules', '@vssaros', 'dsh-agents', 'lib', 'adapters', 'feishuCliTransport.js');
+	const list = officialCliPathCandidatesFrom(self);
+	assert.equal(list.length, 3);
+	assert.ok(list[0].includes(join('node_modules', '.ignored', '@larksuite', 'cli', 'bin', 'lark-cli')), list[0]);
+	assert.ok(list[1].includes(join('node_modules', '@deepseek-ai', 'dsh-feishu', 'node_modules', '@larksuite', 'cli', 'bin', 'lark-cli')), list[1]);
+	assert.ok(list[2].includes(join('node_modules', '@larksuite', 'cli', 'bin', 'lark-cli')), list[2]);
+	const nested = await resolveOfficialCli('', { env: {}, selfPath: self, exists: async (p) => p === list[1] });
+	assert.equal(nested, list[1]);
+	const first = await resolveOfficialCli('', { env: {}, selfPath: self, exists: async (p) => p === list[0] || p === list[2] });
+	assert.equal(first, list[0], '.ignored 应优先于顶层');
+});
+
+await checkAsync('★ M-3：PATH 上的 lark-cli 解析为真实绝对路径，状态检查与事件流准入一致', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'vssaros-path-cli-'));
+	const exeName = process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli';
+	const target = join(dir, exeName);
+	try { linkSync(process.execPath, target); } catch { copyFileSync(process.execPath, target); }
+	try { chmodSync(target, 0o755); } catch { /* Windows 上 chmod 无意义，忽略 */ }
+	const resolved = await resolveOfficialCli('', {
+		env: { PATH: dir }, selfPath: '/no/such/file.js', platform: process.platform,
+		exists: async (p) => p === target,
+	});
+	assert.equal(resolved, target);
+	assert.notEqual(resolved, 'lark-cli');
+	assert.equal(resolved.includes('lark-cli'), true);
+	/* 同一路径传入事件流 transport：不再被「找不到官方 lark-cli」拒绝（与 state 检查同口径）。 */
+	const transport = createOfficialCliTransport({ executable: resolved });
+	const handle = await transport.start({ onEvent() {}, onError() {}, note() {} });
+	assert.ok(handle && typeof handle.close === 'function');
+	handle.close();
+	await new Promise((r) => setTimeout(r, 100));
+	rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
 /* ── 凭据回落：官方账号（用假 CLI 验证，不联网）────────────────────── */
 const root = mkdtempSync(join(tmpdir(), 'vssaros-official-'));
 const fakeCli = join(root, process.platform === 'win32' ? 'fake-lark-cli.cmd' : 'fake-lark-cli');
+const noOfficialRun = async () => ({ exitCode: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { subtype: 'not_configured' } }) });
 /* runOfficialCli 用 spawn 直接执行；Windows 无 shell 时不跑 .cmd ⇒ 这里只测「官方回落不覆盖用户自填」。 */
-await checkAsync('★ 用户自填 dsh 凭据仍优先，source 保持 dsh', async () => {
+await checkAsync('★ 官方未连接时，用户自填 dsh 凭据仍优先，source 保持 dsh', async () => {
 	writeFileSync(imAccountsPathOf({ dataRoot: root }), JSON.stringify({ version: 1, accounts: { feishu: { appId: 'cli_user', appSecret: 'sec' } } }));
-	const r = await resolveFeishu({ dataRoot: root }, { env: {}, larkCliPath: 'C:\\nonexistent\\lark-cli.exe' });
+	const r = await resolveFeishu({ dataRoot: root }, { env: {}, larkCliPath: 'C:\\nonexistent\\lark-cli.exe', runOfficialCli: noOfficialRun });
 	assert.equal(r.source, 'dsh');
 	assert.equal(r.appId, 'cli_user');
 	assert.equal(r.appSecret, 'sec');
 });
 await checkAsync('三档皆空且官方 CLI 不可用 ⇒ 保持 none（不假装已配置）', async () => {
 	const empty = mkdtempSync(join(tmpdir(), 'vssaros-official-empty-'));
-	const r = await resolveFeishu({ dataRoot: empty }, { env: {}, larkCliPath: 'C:\\nonexistent\\lark-cli.exe' });
+	const r = await resolveFeishu({ dataRoot: empty }, { env: {}, larkCliPath: 'C:\\nonexistent\\lark-cli.exe', runOfficialCli: noOfficialRun });
 	assert.equal(r.configured, false);
 	assert.equal(r.source, 'none');
+});
+
+/* ── auth status --verify --json 四态解析（2026-12-25 统一连接器）───────── */
+const CONNECTED_STATUS = {
+	appId: 'cli_aa8b38921fa35bb4', brand: 'feishu', identity: 'user', verified: true,
+	identities: {
+		bot: { status: 'not_configured', available: false },
+		user: { status: 'ready', available: true, verified: true, userName: '测试用户', openId: 'ou_test_user' },
+	},
+};
+check('parseLarkAuthStatus：connected ⇔ user.available && user.verified === true', () => {
+	const s = parseLarkAuthStatus(JSON.stringify(CONNECTED_STATUS));
+	assert.equal(s.connected, true);
+	assert.equal(s.configured, true);
+	assert.equal(s.phase, 'connected');
+	assert.equal(s.appId, 'cli_aa8b38921fa35bb4');
+	assert.equal(s.userName, '测试用户');
+	assert.equal(s.openId, 'ou_test_user');
+	/* 只要 verified 不是严格 true，就不能算 connected */
+	const loose = parseLarkAuthStatus(JSON.stringify({
+		appId: 'cli_x', identities: { user: { status: 'ready', available: true, verified: 'true' } },
+	}));
+	assert.equal(loose.connected, false);
+	assert.equal(loose.phase, 'unverified');
+});
+check('parseLarkAuthStatus：signed-out（missing / not_configured / needs_refresh）', () => {
+	for (const status of ['missing', 'not_configured', 'needs_refresh']) {
+		const s = parseLarkAuthStatus(JSON.stringify({
+			appId: 'cli_x', identities: { user: { status, available: false, verified: false } },
+		}));
+		assert.equal(s.connected, false, status);
+		assert.equal(s.phase, 'signed-out', status);
+		assert.equal(s.appId, 'cli_x');
+	}
+});
+check('parseLarkAuthStatus：unverified（user 可用但未通过服务端校验）', () => {
+	const s = parseLarkAuthStatus(JSON.stringify({
+		appId: 'cli_x', identities: { user: { status: 'ready', available: true, verified: false, userName: 'U', openId: 'ou_1' } },
+	}));
+	assert.equal(s.connected, false);
+	assert.equal(s.phase, 'unverified');
+	assert.equal(s.userName, 'U');
+	assert.equal(s.openId, 'ou_1');
+});
+check('parseLarkAuthStatus：unconfigured（not_configured 错误 JSON / 空 appId）', () => {
+	const err = parseLarkAuthStatus(JSON.stringify({ ok: false, error: { subtype: 'not_configured', message: 'no app' } }));
+	assert.equal(err.connected, false);
+	assert.equal(err.phase, 'unconfigured');
+	assert.equal(parseLarkAuthStatus(JSON.stringify({ ok: true })).phase, 'unconfigured');
+});
+check('parseLarkAuthStatus：invalid json 不抛，按 unconfigured 处理', () => {
+	for (const bad of ['not json', '', 'null', '[]']) {
+		const s = parseLarkAuthStatus(bad);
+		assert.equal(s.connected, false, String(bad));
+		assert.equal(s.phase, 'unconfigured', String(bad));
+		assert.equal(s.error, 'invalid-json', String(bad));
+	}
+});
+
+/* ── resolve/check 官方账号：注入假 CLI 验证（不联网、不依赖 PATH）──────── */
+const fakeConnectedRun = async ({ args }) => {
+	if (args && args[0] === 'auth') { return { exitCode: 0, stdout: JSON.stringify(CONNECTED_STATUS), stderr: '' }; }
+	if (args && args[0] === 'config') {
+		return { exitCode: 0, stdout: JSON.stringify({ appId: 'cli_aa8b38921fa35bb4', profile: 'cli_aa8b38921fa35bb4' }), stderr: '' };
+	}
+	return { exitCode: 1, stdout: '', stderr: '' };
+};
+await checkAsync('★ B-1：官方已连接时，存量 dsh 凭据不遮住官方（source=official, connected=true）', async () => {
+	const r = await resolveFeishu({ dataRoot: root }, { env: {}, runOfficialCli: fakeConnectedRun });
+	assert.equal(r.source, 'official');
+	assert.equal(r.connected, true);
+	assert.equal(r.appId, 'cli_aa8b38921fa35bb4');
+});
+await checkAsync('checkOfficialAccount / resolveOfficialAccount 走 auth status 并用 config show 补 profile', async () => {
+	const c = await checkOfficialAccount({ executable: 'fake-lark-cli', run: fakeConnectedRun });
+	assert.equal(c.connected, true);
+	assert.equal(c.configured, true);
+	assert.equal(c.phase, 'connected');
+	assert.equal(c.userName, '测试用户');
+	const r = await resolveOfficialAccount({ executable: 'fake-lark-cli', run: fakeConnectedRun });
+	assert.equal(r.configured, true);
+	assert.equal(r.connected, true);
+	assert.equal(r.source, 'official');
+	assert.equal(r.appId, 'cli_aa8b38921fa35bb4');
+	assert.equal(r.profile, 'cli_aa8b38921fa35bb4');
+	assert.equal(r.userName, '测试用户');
+});
+await checkAsync('resolveOfficialAccount：signed-out/unverified 不假装已配置', async () => {
+	const unverified = async ({ args }) => (args?.[0] === 'auth'
+		? { exitCode: 0, stdout: JSON.stringify({ appId: 'cli_x', identities: { user: { status: 'ready', available: true, verified: false } } }), stderr: '' }
+		: { exitCode: 0, stdout: '{}', stderr: '' });
+	const r = await resolveOfficialAccount({ executable: 'fake', run: unverified });
+	assert.equal(r.configured, false);
+	assert.equal(r.connected, false);
+	assert.equal(r.phase, 'unverified');
+	/* lark-cli 的 not_configured 错误 JSON 在 stderr 时也能识别 */
+	const unconfigured = async () => ({ exitCode: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { subtype: 'not_configured' } }) });
+	const r2 = await resolveOfficialAccount({ executable: 'fake', run: unconfigured });
+	assert.equal(r2.configured, false);
+	assert.equal(r2.phase, 'unconfigured');
+});
+await checkAsync('describeFeishuApps：官方已连接 ⇒ 含 source:official / connected / phase 项', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'vssaros-official-apps-'));
+	const apps = await describeFeishuApps({ dataRoot: dir }, { env: {}, runOfficialCli: fakeConnectedRun });
+	const hit = apps.find((a) => a.source === 'official');
+	assert.ok(hit, '缺少官方应用项');
+	assert.equal(hit.connected, true);
+	assert.equal(hit.phase, 'connected');
+	assert.equal(hit.appId, 'cli_aa8b38921fa35bb4');
+	assert.equal(hit.userName, '测试用户');
+	assert.equal(hit.hasSecret, false, '官方连接器不暴露 secret');
+	rmSync(dir, { recursive: true, force: true });
 });
 
 /* ── 出站回落：无 secret 时走官方 CLI（注入假 CLI 不可用时如实抛） ─── */

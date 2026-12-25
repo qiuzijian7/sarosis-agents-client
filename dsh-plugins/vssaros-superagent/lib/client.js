@@ -2247,8 +2247,6 @@ window.__ModuleLoader__.load({
 		/** Shared settings context, block draft hook, form controls, Source schema field renderer, and configuration history. */
 		/** Parse a numeric input string, returning `null` when empty so the server rejects blank required numbers instead of coercing to 0. */
 		const numberOf = (text) => text.trim() ? Number(text) : null;
-		/** ★ 2026-11-11: sentinel for a `chooseFrom` dropdown's "add new" option. Never written into the Source config. */
-		const ADD_NEW_VALUE = "__new__";
 		const SettingsContext = (0, react.createContext)(void 0);
 		function useSettings() {
 			const value = (0, react.useContext)(SettingsContext);
@@ -2723,7 +2721,7 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
-		function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, action, detail, onAddNew, addNewOpen }) {
+		function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, action, detail }) {
 			const { t, navigate } = usePanel();
 			const label = localized(t, field.label), hint = localized(t, field.hint);
 			switch (field.type) {
@@ -2760,7 +2758,7 @@ window.__ModuleLoader__.load({
 					})
 				});
 				case "text": {
-					const selected = addNewOpen ? ADD_NEW_VALUE : String(value ?? "") || String(field.defaultValue ?? "");
+					const selected = String(value ?? "") || String(field.defaultValue ?? "");
 					return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Field, {
 						label,
 						hint,
@@ -2769,24 +2767,20 @@ window.__ModuleLoader__.load({
 						children: field.chooseFrom ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
 							className: "dt-select",
 							value: selected,
-							onChange: (event) => event.target.value === "__new__" ? onAddNew?.() : onChange(event.target.value),
+							onChange: (event) => onChange(event.target.value),
 							children: [
 								!field.noEmptyOption && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
 									value: "",
 									children: field.choose ? localized(t, field.choose) : localized(t, field.label)
 								}),
-								selected && selected !== "__new__" && !labels[`${field.chooseFrom}:${selected}`] ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+								selected && !labels[`${field.chooseFrom}:${selected}`] ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
 									value: selected,
 									children: selected
 								}) : null,
 								Object.entries(labels).filter(([option]) => option.startsWith(field.chooseFrom + ":")).sort(byName).map(([option, name]) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
 									value: option.slice(field.chooseFrom.length + 1),
 									children: name
-								}, option)),
-								field.addNew && onAddNew ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
-									value: ADD_NEW_VALUE,
-									children: localized(t, field.addNew)
-								}) : null
+								}, option))
 							]
 						}) : field.choose && Object.keys(labels).length ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
 							className: "dt-select",
@@ -6205,165 +6199,6 @@ window.__ModuleLoader__.load({
 						}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Hint, { children: t("rulesNone") }))
 					]
 				})
-			});
-		}
-		//#endregion
-		//#region src/client/feishu-app-form.tsx
-		/**
-		* VsSaros addition (2026-11-11): inline "add a new Feishu app" form on the Feishu Source card.
-		*
-		* Same closed loop as the Bots' Channel binding dropdown: the secret goes straight to
-		* POST /x/agents/api/bindings (`action: 'feishu-app'`), which writes it to
-		* `<dataRoot>/agent-im-accounts.json` (0600) and returns a masked app list. It never enters the
-		* Source draft, the settings store, a URL or a log — only this component's state until the POST resolves.
-		*/
-		const L = {
-			title: {
-				zh: "添加飞书应用",
-				en: "Add a Feishu app"
-			},
-			appId: {
-				zh: "新应用 App ID",
-				en: "New app ID"
-			},
-			secret: {
-				zh: "App Secret（只写不读）",
-				en: "App secret (write only)"
-			},
-			name: {
-				zh: "名称（可选）",
-				en: "Name (optional)"
-			},
-			save: {
-				zh: "保存应用并选用",
-				en: "Save app and select"
-			},
-			saving: {
-				zh: "保存中…",
-				en: "Saving…"
-			},
-			cancel: {
-				zh: "取消",
-				en: "Cancel"
-			},
-			invalid: {
-				zh: "请填合法 App ID（cli_…）与 App Secret",
-				en: "Enter a valid app ID (cli_…) and app secret"
-			},
-			secretHint: {
-				zh: "密钥只提交给本机 Host 保存，不写入 SuperAgent 设置、不回显。",
-				en: "The secret is sent only to the local Host; it is never stored in SuperAgent settings or shown back."
-			}
-		};
-		/** Enter in these inputs must not submit the Source card's form, which would save the Source draft instead. */
-		const keepEnter$1 = (event) => {
-			if (event.key === "Enter") event.preventDefault();
-		};
-		function FeishuAppForm({ onSaved, onCancel }) {
-			const { t } = usePanel();
-			const [appId, setAppId] = (0, react.useState)("");
-			const [secret, setSecret] = (0, react.useState)("");
-			const [name, setName] = (0, react.useState)("");
-			const [busy, setBusy] = (0, react.useState)(false);
-			const [error, setError] = (0, react.useState)("");
-			const save = async () => {
-				const id = appId.trim(), value = secret.trim();
-				if (!/^cli_[A-Za-z0-9]{4,64}$/.test(id) || !value) {
-					setError(localized(t, L.invalid));
-					return;
-				}
-				setBusy(true);
-				setError("");
-				try {
-					const response = await fetch("/x/agents/api/bindings", {
-						method: "POST",
-						credentials: "same-origin",
-						headers: {
-							"content-type": "application/json",
-							accept: "application/json"
-						},
-						body: JSON.stringify({
-							actor: { kind: "human" },
-							action: "feishu-app",
-							appId: id,
-							appSecret: value,
-							name: name.trim()
-						})
-					});
-					const data = await response.json().catch(() => void 0);
-					if (!response.ok || data?.error) throw new Error(data?.error || `HTTP ${response.status}`);
-					setSecret("");
-					onSaved(id);
-				} catch (e) {
-					setError(errorText(e));
-				} finally {
-					setBusy(false);
-				}
-			};
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-				className: "dt-field",
-				"data-feishu-app-form": "",
-				children: [
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-						className: "dt-field-head",
-						children: localized(t, L.title)
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Field, {
-						label: localized(t, L.appId),
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Input, {
-							value: appId,
-							placeholder: "cli_…",
-							spellCheck: false,
-							"data-feishu-app-id": "",
-							onKeyDown: keepEnter$1,
-							onChange: (event) => setAppId(event.target.value)
-						})
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Field, {
-						label: localized(t, L.secret),
-						hint: localized(t, L.secretHint),
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Input, {
-							type: "password",
-							value: secret,
-							autoComplete: "off",
-							"data-feishu-app-secret": "",
-							onKeyDown: keepEnter$1,
-							onChange: (event) => setSecret(event.target.value)
-						})
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Field, {
-						label: localized(t, L.name),
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Input, {
-							value: name,
-							"data-feishu-app-name": "",
-							onKeyDown: keepEnter$1,
-							onChange: (event) => setName(event.target.value)
-						})
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-						className: "dt-row-buttons",
-						children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Button, {
-								variant: "primary",
-								disabled: busy,
-								"data-feishu-app-save": "",
-								onClick: () => void save(),
-								children: localized(t, busy ? L.saving : L.save)
-							}),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Button, {
-								disabled: busy,
-								"data-feishu-app-cancel": "",
-								onClick: onCancel,
-								children: localized(t, L.cancel)
-							}),
-							error && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-								className: "dt-error",
-								role: "alert",
-								children: error
-							})
-						]
-					})
-				]
 			});
 		}
 		//#endregion
@@ -11919,7 +11754,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			const { reload } = useSettings();
 			const [advancedOpen, setAdvancedOpen] = (0, react.useState)(false);
 			const [feishuAppLabels, setFeishuAppLabels] = (0, react.useState)({});
-			const [newAppOpen, setNewAppOpen] = (0, react.useState)(false);
 			const loadFeishuApps = async (isAlive = () => true) => {
 				const response = await fetch("/x/agents/api/bindings", {
 					credentials: "same-origin",
@@ -11933,7 +11767,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 					if (!id) continue;
 					const name = String(app.name ?? "").trim();
 					const label = (name ? name + " · " : "") + id;
-					options["feishuApps:" + id] = label + (app.hasSecret ? "" : "（缺 App Secret）");
+					const suffix = String(app.source ?? "") === "official" ? app.connected === true ? "（官方连接器）" : "（官方连接器未连接）" : app.hasSecret ? "" : "（缺 App Secret）";
+					options["feishuApps:" + id] = label + suffix;
 				}
 				setFeishuAppLabels(options);
 			};
@@ -11972,24 +11807,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 					labels: isAppId ? appLabels : source.labels,
 					refreshLabels,
 					fact: spec.type === "fact" || !changed(spec.key) ? source.facts[spec.key] : void 0,
-					onAddNew: isAppId ? () => setNewAppOpen(true) : void 0,
-					addNewOpen: isAppId && newAppOpen,
-					detail: isAppId && newAppOpen ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(FeishuAppForm, {
-						onCancel: () => setNewAppOpen(false),
-						onSaved: (id) => {
-							loadFeishuApps().catch(() => {});
-							setNewAppOpen(false);
-							draft.edit({
-								...value,
-								config: {
-									...value.config,
-									appId: id
-								}
-							});
-						}
-					}) : void 0,
 					onChange: (next) => {
-						if (isAppId && newAppOpen) setNewAppOpen(false);
 						draft.edit({
 							...value,
 							config: {
@@ -12958,7 +12776,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			feishuBotNotReady: ["feishu", "The bot identity of app {app} is {status}; configure the app secret with lark-cli."],
 			feishuUserIdentity: ["feishu", "The bot lark-cli allows user identities (strict mode {mode}); give the bot its own lark-cli configuration in strict mode bot, as docs/006-deployment.md describes."],
 			feishuNoBot: ["feishu", "The Feishu bot API did not return the bot's open_id."],
-			feishuAppMissing: ["feishu", "lark-cli has no profile for Feishu app {app}, and the VsSaros Bots do not keep its secret; add the app in the Bots channel settings, or run lark-cli profile add --name {app} --app-id {app} --app-secret-stdin."],
+			feishuAppMissing: ["feishu", "lark-cli has no profile for Feishu app {app}, and the VsSaros Bots do not keep its secret; connect the app at \"DSH Plugins -> Connectors -> Feishu (@deepseek-ai/dsh-feishu)\" in the DSH plugin page, or run lark-cli profile add --name {app} --app-id {app} --app-secret-stdin."],
 			feishuProfileFailed: ["feishu", "lark-cli could not add a bot-only profile for Feishu app {app}: {output}"],
 			feishuAppMismatch: ["feishu", "lark-cli profile {profile} belongs to app {actual}, not {app}."]
 		};
@@ -13960,7 +13778,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			"setup.feishuBotNotReady": ["应用 {app} 的机器人身份状态是 {status}；用 lark-cli 配置应用密钥。", SETUP_PROBLEMS.feishuBotNotReady[1]],
 			"setup.feishuUserIdentity": ["机器人的 lark-cli 允许用户身份（strict mode 为 {mode}）；按 docs/006-deployment.md 给机器人一份 strict mode 为 bot 的单独配置。", SETUP_PROBLEMS.feishuUserIdentity[1]],
 			"setup.feishuNoBot": ["飞书机器人接口没有返回机器人的 open_id。", SETUP_PROBLEMS.feishuNoBot[1]],
-			"setup.feishuAppMissing": ["lark-cli 里没有飞书应用 {app} 的 profile，VsSaros Bots 也没有它的 App Secret；先在 Bots 的渠道设置里添加这个应用，或执行 lark-cli profile add --name {app} --app-id {app} --app-secret-stdin。", SETUP_PROBLEMS.feishuAppMissing[1]],
+			"setup.feishuAppMissing": ["lark-cli 里没有飞书应用 {app} 的 profile，VsSaros Bots 也没有它的 App Secret；请先在「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」连接该应用，或执行 lark-cli profile add --name {app} --app-id {app} --app-secret-stdin。", SETUP_PROBLEMS.feishuAppMissing[1]],
 			"setup.feishuProfileFailed": ["lark-cli 没能为飞书应用 {app} 添加只允许机器人身份的 profile：{output}", SETUP_PROBLEMS.feishuProfileFailed[1]],
 			"setup.feishuAppMismatch": ["lark-cli 的 profile {profile} 属于应用 {actual}，不是 {app}。", SETUP_PROBLEMS.feishuAppMismatch[1]],
 			"healthCode.setupPending": ["等待部署检查", HEALTH_TEXT.setupPending],

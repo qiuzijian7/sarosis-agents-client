@@ -893,10 +893,10 @@ truthy('④ 取消隐藏后刷新 ⇒ 群行回来', !!row());
 				&& !!(rows[0] && rows[0].querySelector('[data-vssaros-botbind-delete]')));
 			truthy('④-d 新建绑定默认折叠',
 				!!card.querySelector('[data-vssaros-botbind-new-toggle]')
-				&& !card.querySelector('[data-vssaros-botbind-chatId]'));
+				&& !card.querySelector('[data-vssaros-botbind-chatid]'));
 			await act(async () => { card.querySelector('[data-vssaros-botbind-new-toggle]').click(); await tick(20); });
 			truthy('④-d 展开后字段在、字段说明走短 ⓘ（超长 placeholder 不再承载文档）',
-				!!card.querySelector('[data-vssaros-botbind-chatId]')
+				!!card.querySelector('[data-vssaros-botbind-chatid]')
 				&& card.querySelectorAll('[data-vssaros-botbind-tip]').length >= 3
 				&& !/入站白名单（逗号分隔 userId；留空 = 拒绝所有入站）/.test(String(card.innerHTML)),
 				String(card.innerHTML).slice(0, 200));
@@ -910,7 +910,7 @@ truthy('④ 取消隐藏后刷新 ⇒ 群行回来', !!row());
 			if (editToggle && rid) {
 				await act(async () => { editToggle.click(); await tick(20); });
 				const panel = card.querySelector('[data-vssaros-botbind-edit="' + rid + '"]');
-				const edChat = panel && panel.querySelector('[data-vssaros-botbind-edit-chatId]');
+				const edChat = panel && panel.querySelector('[data-vssaros-botbind-edit-chatid]');
 				const edDir = panel && panel.querySelector('[data-vssaros-botbind-edit-direction]');
 				truthy('④-e 点开 ⇒ 面板出现并回填该条现值（chat_id / 方向 / 群策略 / 白名单）',
 					!!panel && !!edChat && edChat.value === 'cc_aa77fd3d7ade60ae25a42d1c47fb'

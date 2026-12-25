@@ -97,14 +97,54 @@
       "evidence": "vssaros-kb/lib/store.js:602-603; core/kbIngest.js:19"
     },
     {
-      "path": "<数据根>/knowledge-base/<vault>/库/raw/<slug>.md",
+      "path": "<数据根>/knowledge-base/<vault>/数据源/raw/<slug>.md",
       "writer": "@vssaros/dsh-web-content-import",
       "readers": [
         "@vssaros/dsh-kb"
       ],
       "ownsDeclared": false,
-      "concurrency": "跨进程锁 .content-import；契约与 IDE kbUrlScraper 逐字对齐",
-      "evidence": "vssaros-web-content-import/lib/index.js:338-339; lib/store.js:23-25"
+      "concurrency": "★ P0-1 统一根 <数据根>/.kb-root.json（单根 / ext-<hash> / 传统标识）；跨进程锁 数据源/raw/.content-import + 原子写；新写入只落 数据源/raw，存量 <vault>/库/raw/ 只读兼容（listLegacyRawFiles 迁移辅助，不删不写）",
+      "evidence": "vssaros-web-content-import/lib/store.js:resolveKbLayout/pickVaultDir/writeRawMarkdown; lib/index.js:447-495"
+    },
+    {
+      "path": "<数据根>/knowledge-base/<vault>/知识库列表/<note>.md",
+      "writer": "@vssaros/dsh-kb",
+      "readers": [],
+      "ownsDeclared": false,
+      "concurrency": "★ P0-3 POST /api/doc 经 core/kbWriteGateway.js：按规范化路径的进程内串行写锁（排队超时/异常释放）+ 同目录临时文件原子 rename（EPERM/EBUSY/EACCES 重试、异常清理）+ 规范化/realpath(含父目录)/Windows 大小写不敏感/段边界围栏 + 笔记区 .md 约束；写成功后触发 refreshDerived（导航/门控/FTS 内核缓存）",
+      "evidence": "vssaros-kb/lib/core/kbWriteGateway.js; lib/index.js:POST /api/doc"
+    },
+    {
+      "path": "<数据根>/knowledge-base/<vault>/数据源/raw/.ingest/<source_type>/<job>.json",
+      "writer": "@vssaros/dsh-kb",
+      "readers": [],
+      "ownsDeclared": false,
+      "concurrency": "★ P0-4 统一入库队列 core/kbIngestQueue.js：有界队列 + 背压 + (source_type,source_id,revision)+content_hash 双层幂等 + 指数退避/最大重试/死信可观测；raw 只追加、内容哈希去重、完整溯源元数据（脱敏，绝不记明文 Cookie/Token/Secret）；会话归档与飞书 IM 入站共用同一入口",
+      "evidence": "vssaros-kb/lib/core/kbIngestQueue.js; lib/index.js:installSessionArchiveHost"
+    },
+    {
+      "path": "<数据根>/knowledge-base/<vault>/.kb/framework/framework-graph.json",
+      "writer": "@vssaros/dsh-kb",
+      "readers": [],
+      "ownsDeclared": false,
+      "concurrency": "★ R1 整改 M-3：refreshDerived 末尾由 buildFrameworkGraph + persistFrameworkGraph 经 core/kbFrameworkGraph.js 的框架写锁 + kbWriteGateway.atomicReplace 原子写；写结果不 ok 一律回执报错",
+      "evidence": "vssaros-kb/lib/core/kbFrameworkGraph.js; lib/index.js:refreshFrameworkDerived"
+    },
+    {
+      "path": "<数据根>/knowledge-base/<vault>/.kb/framework/review-queue.json",
+      "writer": "@vssaros/dsh-kb",
+      "readers": [],
+      "ownsDeclared": false,
+      "concurrency": "与 framework-graph.json 同一把框架锁 + 原子写；由 createReviewQueue 确定性派生",
+      "evidence": "vssaros-kb/lib/core/kbFrameworkGraph.js; lib/index.js:refreshFrameworkDerived"
+    },
+    {
+      "path": "<数据根>/knowledge-base/<vault>/知识库列表/知识体系.md",
+      "writer": "@vssaros/dsh-kb",
+      "readers": [],
+      "ownsDeclared": false,
+      "concurrency": "★ R1 整改 M-2/M-3：MOC 由框架图确定性 renderMoc 生成并经 writeMocFile 的框架锁 + atomicReplace 原子替换，保留用户自定义区块；写结果纳入 persistFrameworkGraph 的 ok 检查",
+      "evidence": "vssaros-kb/lib/core/kbFrameworkGraph.js:writeMocFile; lib/index.js:refreshFrameworkDerived"
     },
     {
       "path": "外部网关 http://127.0.0.1:3111（安装版）/3112（dev）",

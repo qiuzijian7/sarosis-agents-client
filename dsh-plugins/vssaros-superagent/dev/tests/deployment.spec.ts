@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, type Machine, type Probe } from '../src/deployment.ts'
+import { Config, executable, machineOf, officialLarkCliCandidates, resolveDeployment, resolveFeishuBot, type Machine, type Probe } from '../src/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 const exec = promisify(execFile)
@@ -57,6 +57,38 @@ describe('configuration schema', () => {
   it('names keys the configuration does not define, and where the values of older keys live now', () => {
     const raw = minimal({ repository: 'acme/widgets', repositoryPath: '/srv/widgets', blockedCommands: [], author: { name: 'Alice' }, extra: 1 })
     expect(() => machineOf(Config(raw))).toThrow('keys it does not use: repository (now on the GitHub Source), repositoryPath (now in the prepare command of the Execution settings), blockedCommands (now in the Execution settings), author (now prompt text), extra;')
+  })
+})
+
+describe('official lark-cli resolution (H-3 / M-2)', () => {
+  it('lists the three pnpm layouts, prefers the official DSH profile copy, then falls back to PATH', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'sa-official-cli-'))
+    try {
+      const profile = join(tmp, 'profile')
+      const selfFile = join(profile, 'node_modules', '@vssaros', 'dsh-superagent', 'lib', 'environment-test.js')
+      const exeName = process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'
+      const candidates = officialLarkCliCandidates(selfFile, process.platform)
+      expect(candidates).toEqual([
+        join(profile, 'node_modules', '.ignored', '@larksuite', 'cli', 'bin', exeName),
+        join(profile, 'node_modules', '@deepseek-ai', 'dsh-feishu', 'node_modules', '@larksuite', 'cli', 'bin', exeName),
+        join(profile, 'node_modules', '@larksuite', 'cli', 'bin', exeName),
+      ])
+      const put = (file: string) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, ''); chmodSync(file, 0o755) }
+      const pathDir = join(tmp, 'bin'); mkdirSync(pathDir, { recursive: true })
+      const pathExe = join(pathDir, exeName)
+      put(pathExe)
+      const windows = process.platform === 'win32'
+      // 只有 PATH 有 ⇒ 回落 PATH
+      expect(executable('lark-cli', pathDir, undefined, windows, candidates)).toBe(pathExe)
+      // 嵌套 dsh-feishu 落点存在 ⇒ 优先于 PATH
+      put(candidates[1])
+      expect(executable('lark-cli', pathDir, undefined, windows, candidates)).toBe(candidates[1])
+      // .ignored 落点存在 ⇒ 又优先于嵌套与顶层
+      put(candidates[0])
+      expect(executable('lark-cli', pathDir, undefined, windows, candidates)).toBe(candidates[0])
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })
 

@@ -70,14 +70,39 @@ function highlightCode(code) {
  * @param {string} text 原文（**含 frontmatter**，行号要与磁盘一致）
  * @param {object} [ctx]
  * @param {(target: string) => string|undefined} [ctx.resolveWiki] `[[双链]]` 解析器
+ * @param {(target: string, meta?: object) => string|undefined} [ctx.assetUrl]
+ *   ★ 2026-12-25（P0-2）：把文档内本地相对图片引用改写为**同源** `/x/kb/api/asset?…` URL。
+ *   只接受同源 URL（不放宽 CSP）；缺省不注册改写规则 ⇒ 行为与旧版逐字一致。
  * @returns {{ html: string, frontmatter: string, math: boolean }}
  *   `math=true` 表示包含公式 ⇒ 视图需要引入 katex 样式（由 vendor 路由提供）
  */
 export function renderMarkdownHtml(text, ctx = {}) {
 	const src = String(text ?? '').replace(/\r\n?/g, '\n');
 	const resolveWiki = typeof ctx.resolveWiki === 'function' ? ctx.resolveWiki : () => undefined;
+	const assetUrl = typeof ctx.assetUrl === 'function' ? ctx.assetUrl : null;
 	let frontmatter = '';
 	let hasMath = false;
+
+	/** .canvas / .drawio 等本地嵌入式引用：无法在浏览器里安全渲染 ⇒ 明确的降级卡片（不裂图）。 */
+	const EMBED_ONLY_EXT = /\.(canvas|drawio|excalidraw)$/i;
+	const embedCard = (name) => `<div class="kb-embed-fallback" data-embed="${escapeHtml(name)}">`
+		+ `<span class="kb-embed-name">${escapeHtml(name)}</span>`
+		+ '<span class="kb-embed-note">本地嵌入文件（canvas / drawio）暂不支持内联预览，请下载或在应用内打开</span></div>';
+	/**
+	 * 只把**本地相对**引用交给 assetUrl；站外 / data: / javascript: / 协议 / 根绝对一律不碰。
+	 * 返回值必须是同源 `/x/kb/api/asset?` URL（防回调把页面引到外源）。
+	 */
+	const safeAsset = (raw, kind) => {
+		if (!assetUrl) { return undefined; }
+		let decoded;
+		try { decoded = decodeURIComponent(String(raw ?? '').trim()); } catch { decoded = String(raw ?? '').trim(); }
+		if (!decoded || /^[a-z][a-z0-9+.-]*:/i.test(decoded) || decoded.startsWith('//') || decoded.startsWith('/')) {
+			return undefined;
+		}
+		let url;
+		try { url = assetUrl(decoded, { kind }); } catch { return undefined; }
+		return typeof url === 'string' && url.startsWith('/x/kb/api/asset?') ? url : undefined;
+	};
 
 	const mdit = new MarkdownIt({
 		html: false,        // 原始 HTML 转义（安全基线，见文件头）
@@ -88,6 +113,39 @@ export function renderMarkdownHtml(text, ctx = {}) {
 
 	// ── frontmatter：交给插件吃掉，内容留给调用方（标题/别名可用） ──────────
 	mdit.use(frontMatter, (fm) => { frontmatter = String(fm ?? ''); });
+
+	// ── ★ P0-2 ③ Obsidian Wikilink 图片 `![[image.png]]` / `![[dir/image.png|300]]` ──
+	//   ⚠ 必须 `before('text')`：`![` 会被标准 image 规则 + text 规则先啃掉，放后面永远匹配不到。
+	//   只在宿主提供了 assetUrl 时注册（否则 `![[…]]` 仍走旧的双链规则，行为不变）。
+	if (assetUrl) {
+		mdit.inline.ruler.before('text', 'kb_wiki_embed', (state, silent) => {
+			const s = state.src;
+			const pos = state.pos;
+			if (s.charCodeAt(pos) !== 0x21 || s.charCodeAt(pos + 1) !== 0x5B || s.charCodeAt(pos + 2) !== 0x5B) { return false; }
+			const end = s.indexOf(']]', pos + 3);
+			if (end < 0) { return false; }
+			const inner = s.slice(pos + 3, end);
+			if (!inner || inner.includes('\n')) { return false; }
+			if (!silent) {
+				const parts = inner.split('|');
+				const target = parts[0].trim();
+				const name = target.split('/').pop() || target;
+				const width = Number.parseInt(String(parts[1] ?? '').trim(), 10);
+				const size = Number.isFinite(width) && width > 0 && width <= 4096 ? ` width="${width}"` : '';
+				const token = state.push('html_inline', '', 0);
+				if (EMBED_ONLY_EXT.test(target)) {
+					token.content = embedCard(name);
+				} else {
+					const url = safeAsset(target, 'wikilink-image');
+					token.content = url
+						? `<img class="kb-local-asset" src="${escapeHtml(url)}" alt="${escapeHtml(name)}"${size}>`
+						: `<span class="kb-wiki-missing" data-wiki-missing="${escapeHtml(name)}">${escapeHtml(name)}</span>`;
+				}
+			}
+			state.pos = end + 2;
+			return true;
+		});
+	}
 
 	// ── `[[双链]]`（真机 790 处）───────────────────────────────────────
 	mdit.inline.ruler.before('link', 'kb_wikilink', (state, silent) => {
@@ -216,6 +274,56 @@ export function renderMarkdownHtml(text, ctx = {}) {
 			open.attrSet('data-callout', type);
 			open.attrSet('data-callout-title', title);
 			i += 2;
+		}
+	});
+
+	// ── ★ P0-2 ④ HTML `<img src="./img.png">` ─────────────────────────────
+	//   `html:false` 会把原始 HTML 转义成文本 ⇒ 在 inline 解析**之前**把 inline.content 里的
+	//   `<img …>` 换成标准 Markdown 图片语法（同一行内替换，不改变行号）。fence / code_block
+	//   不是 inline token ⇒ 代码块里的 `<img>` 不受影响 ✓。
+	if (assetUrl) {
+		mdit.core.ruler.after('block', 'kb_html_img', (state) => {
+			for (const token of state.tokens) {
+				if (token.type !== 'inline') { continue; }
+				token.content = token.content.replace(/<img\b([^>]*)>/gi, (whole, attrs) => {
+					const m = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+					const raw = m ? (m[1] ?? m[2] ?? m[3] ?? '') : '';
+					const url = safeAsset(raw, 'html-img');
+					if (!url) { return whole; }
+					const alt = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+					const label = alt ? (alt[1] ?? alt[2] ?? '') : '';
+					return `![${label}](${url})`;
+				});
+			}
+		});
+	}
+
+	// ── ★ P0-2 ①②⑤⑥ 标准/空格中文/引用式/上级相对路径 Markdown 图片 ──────
+	//   markdown-it 把 4 类都解析成同一个 `image` token（引用式在 linkify 阶段已把 src 填好，
+	//   URL 编码与 `<…>` 尖括号形态由 normalizeLink 归一）⇒ 只改一次 src 就全覆盖。
+	//   越界/`..`/扩展名/symlink 的**围栏**在同源资产路由（`kbAssetGateway`）里，渲染侧只负责改写。
+	mdit.core.ruler.after('inline', 'kb_local_image', (state) => {
+		for (const token of state.tokens) {
+			if (token.type !== 'inline' || !Array.isArray(token.children)) { continue; }
+			const next = [];
+			for (const child of token.children) {
+				if (child.type !== 'image') { next.push(child); continue; }
+				const src = String(child.attrGet('src') ?? '');
+				if (EMBED_ONLY_EXT.test(src)) {
+					const card = state.Token ? new state.Token('html_inline', '', 0) : { type: 'html_inline', content: '' };
+					card.content = embedCard(src.split('/').pop() || src);
+					next.push(card);
+					continue;
+				}
+				// 已是同源资产 URL（如 HTML <img> 预替换产物）⇒ 不再二次改写。
+				const url = src.startsWith('/x/kb/api/asset?') ? src : safeAsset(src, 'markdown-image');
+				if (url) {
+					child.attrSet('src', url);
+					child.attrJoin('class', 'kb-local-asset');
+				}
+				next.push(child);
+			}
+			token.children = next;
 		}
 	});
 

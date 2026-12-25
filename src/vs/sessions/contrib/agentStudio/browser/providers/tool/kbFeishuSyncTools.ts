@@ -179,6 +179,11 @@ export function registerKbFeishuSyncTools(ctx: KbFeishuSyncToolContext): void {
 				mode,
 			});
 			if (cliPath && cliPath !== DEFAULT_LARK_CLI) { syncArgs.push('--cli', cliPath); }
+			else {
+				/* 统一连接器：cliPath 留空时 detectLarkCli 已解析出官方 DSH profile 里的真实路径 ⇒ 显式传给同步脚本。 */
+				const resolvedCli = String(cli.executable ?? '').trim();
+				if (resolvedCli && resolvedCli !== DEFAULT_LARK_CLI) { syncArgs.push('--cli', resolvedCli); }
+			}
 
 			// ⑤ 图表准备（★ 2026-09-24 补齐）：飞书**不渲染图表源码**、图片也**不支持 SVG**
 			//   ⇒ 同步前不转换的话，飞书里只会看到一堆 ```mermaid 源码。此前该步骤只长在

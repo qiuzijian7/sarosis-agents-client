@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 //   （10-28 的守卫把"不许有 libreoffice 内核"硬编码，11-02 Office 路线把清单置空后守卫没跟上
 //    ⇒ CI 全新构建会误报拦出包）。详见 build/saros/prune-list.mjs。
 import { PRUNE_LIST, VIRTUAL_STORE_HEAVY_RE } from './saros/prune-list.mjs';
-import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, leaveSeedImagesGenInactive, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
+import { CHAT_SURFACE_SEED_PACKAGE, SEED_GENERATOR_REVISION, UNSCOPED_SEED_PLUGINS, archiveChatSurfaceSeedPlugin, archiveSeedPlugin, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, computePluginContentHash, isRepoSeedPlugin, leaveSeedImagesGenInactive, matchesSeedPluginEntry, pluginEntryFingerprint, relativizeSeedPaths, validateChatSurfaceSeed } from './saros/seed-package.mjs';
 import { patchPiAiUsage } from './saros/patch-pi-ai-usage.mjs';
 import { patchDshProfileMoves } from './saros/patch-dsh-profile-moves.mjs';
 import { patchDshMultiRootAcl } from './saros/patch-dsh-multi-root-acl.mjs';
@@ -582,12 +582,14 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	].filter(p => existsSync(join(p, 'package.json')));
 	const wantPlugins = {};
 	const wantFingerprints = {};
+	const wantContentHashes = {};
 	const repoEntries = [];
 	let chatSurfaceSource;
 	for (const src of pluginSources) {
 		const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8'));
 		wantPlugins[pkg.name] = pkg.version;
 		wantFingerprints[pkg.name] = pluginEntryFingerprint(src);
+		wantContentHashes[pkg.name] = computePluginContentHash(src);
 		if (isRepoSeedPlugin(pkg.name)) {
 			repoEntries.push([pkg.name, src]);
 		}
@@ -595,17 +597,22 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	}
 	if (!chatSurfaceSource) { throw new Error('Missing chat-surface source for profile seed'); }
 	const entryGaps = () => repoEntries.filter(([name, src]) => !matchesSeedPluginEntry(src, join(profileDir, 'node_modules', ...name.split('/')), wantFingerprints[name])).map(([name]) => `${name}（入口内容不同）`);
+	const contentGaps = () => Object.entries(wantContentHashes).filter(([name, hash]) => {
+		const installed = join(profileDir, 'node_modules', ...name.split('/'));
+		try { return computePluginContentHash(installed) !== hash; } catch { return true; }
+	}).map(([name]) => `${name}（完整内容不同）`);
 	if (existsSync(markerPath)) {
 		const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
 		// ★ 2026-11-30：版本相同但入口 JS 改了也必须重建 —— 否则安装包带着旧种子，
 		//   用户更新后首启又要刷新一批插件（实测 11 个、约 12.5s）。
-		if (marker.generatorRevision === SEED_GENERATOR_REVISION && marker.dsh === dshVersion && JSON.stringify(marker.plugins) === JSON.stringify(wantPlugins) && JSON.stringify(marker.fingerprints) === JSON.stringify(wantFingerprints) && existsSync(join(profileDir, 'package.json'))) {
+		// ★ P0-2：完整内容（skills/locale/assets/cordis.*.yml 等）也要进 marker，不能只看入口 JS。
+		if (marker.generatorRevision === SEED_GENERATOR_REVISION && marker.dsh === dshVersion && JSON.stringify(marker.plugins) === JSON.stringify(wantPlugins) && JSON.stringify(marker.fingerprints) === JSON.stringify(wantFingerprints) && JSON.stringify(marker.pluginContentHashes) === JSON.stringify(wantContentHashes) && existsSync(join(profileDir, 'package.json'))) {
 			// ★ 2026-10-28：marker 只说明"上次建的时候清单是这个"，**不说明磁盘上真有**。
 			//   实测（本机 0.2.1-rc.1 种子）：marker 26 个插件、仓库已 33 个，两个插件目录曾被删空过，
 			//   而 marker 与清单恰好一致 ⇒ 永不自愈 ⇒ 装机后首启还要 `dsh plugin add`（需 pnpm）✗。
 			//   ⇒ 命中 marker 之后**仍要按磁盘对账**，缺一个/版本不符就重建（而不是"已是最新"）。
 			const gaps = seedPluginGaps(profileDir, wantPlugins);
-			gaps.push(...entryGaps());
+			gaps.push(...entryGaps(), ...contentGaps());
 			try {
 				assertSeedComputerUsePolicy(profileDir, marker.plugins);
 				assertSeedImagesGenInactive(profileDir);
@@ -619,7 +626,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 				//   ⇒ 幂等跳过之前也补跑一次断链清理（和 prune 一样是幂等自愈，秒级）。
 				relativizeSeedPaths(profileDir);
 				prune(profileDir, 'profile seed');
-				const afterPruneGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps()];
+				const afterPruneGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps(), ...contentGaps()];
 				if (afterPruneGaps.length) {
 					throw new Error(`cached profile seed lost required plugins after prune: ${afterPruneGaps.join(', ')}`);
 				}
@@ -842,7 +849,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	// ★ 2026-10-28：**先对账再写 marker** —— 写早了等于给一个残缺种子盖章"已是最新"。
 	//   装不上的插件上面已经 throw；这里挡的是"装上了但数量/版本对不上清单"的那类（例如清单在
 	//   构建中途变化、或 pnpm 把某个 file: 依赖当成没变化而跳过替换）。
-	const seedGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps()];
+	const seedGaps = [...seedPluginGaps(profileDir, wantPlugins), ...entryGaps(), ...contentGaps()];
 	if (seedGaps.length) {
 		throw new Error(`profile seed 不完整（${seedGaps.length}/${Object.keys(wantPlugins).length} 个插件没到位）：${seedGaps.join(', ')}`);
 	}
@@ -870,7 +877,7 @@ async function buildProfileSeed(runtimeDir, dshBin, dshVersion) {
 	assertSeedImagesGenInactive(profileDir);
 	await validateChatSurfaceSeed(profileDir, chatSurfaceSource);
 	scrubSeedSessions(seed);
-	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, createdAt: new Date().toISOString() }, undefined, 2));
+	writeFileSync(markerPath, JSON.stringify({ generatorRevision: SEED_GENERATOR_REVISION, dsh: dshVersion, plugins: wantPlugins, fingerprints: wantFingerprints, pluginContentHashes: wantContentHashes, createdAt: new Date().toISOString() }, undefined, 2));
 	console.log(`[prepack-dsh] profile seed ready (${Math.round(dirSize(seed) / 1024 / 1024)} MB)；覆盖全部 ${Object.keys(wantPlugins).length} 个随包插件 ✓`);
 	if (acceptedVersionGates.size) {
 		// 这些豁免**落在 profile 里**（DSH_HOME=seed）⇒ 随种子带到用户机器，用户首启不再撞版本闸门。

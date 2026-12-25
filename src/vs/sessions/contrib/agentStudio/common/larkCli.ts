@@ -24,6 +24,39 @@ export const LARK_CLI_INSTALL_COMMAND = `npx ${LARK_CLI_PACKAGE}@latest install`
 /** 可执行文件名（安装后由 npm 放到全局 bin）。 */
 export const LARK_CLI_BIN = 'lark-cli';
 
+/** 统一飞书连接器的官方 DSH 插件包名（凭据与登录均由它托管）。 */
+export const LARK_CLI_OFFICIAL_PLUGIN = '@deepseek-ai/dsh-feishu';
+
+/** DSH 默认 profile 名（与 dshHarness 的 `DSH_DEFAULT_PROFILE` 同一口径；此处不反向 import）。 */
+export const LARK_CLI_DSH_DEFAULT_PROFILE = 'vssaros';
+
+/** PATH 查找之外，官方 CLI 在 DSH profile 里的相对位置（`@deepseek-ai/dsh-feishu` 的依赖）。 */
+export const LARK_CLI_PACKAGE_SEGMENTS = ['node_modules', '@larksuite', 'cli', 'bin'] as const;
+
+/**
+ * 官方 @larksuite/cli 在 DSH profile 下的三种 pnpm 落点（顺序与 agents / kb / superagent 统一）：
+ *   ① `node_modules/.ignored/@larksuite/cli/bin`
+ *   ② `node_modules/@deepseek-ai/dsh-feishu/node_modules/@larksuite/cli/bin`
+ *   ③ `node_modules/@larksuite/cli/bin`
+ */
+export const LARK_CLI_PROFILE_LAYOUTS: readonly (readonly string[])[] = [
+	['node_modules', '.ignored', '@larksuite', 'cli', 'bin'],
+	['node_modules', '@deepseek-ai', 'dsh-feishu', 'node_modules', '@larksuite', 'cli', 'bin'],
+	['node_modules', '@larksuite', 'cli', 'bin'],
+];
+
+/** CLI 可执行文件来源（供 UI 展示 / 诊断）。 */
+export type LarkCliResolveSource = 'env' | 'official-profile' | 'path';
+
+/** 解析结果（路径 + 来源）。 */
+export interface ILarkCliResolvedPath {
+	readonly path: string;
+	readonly pathSource: LarkCliResolveSource;
+}
+
+/** 探测 CLI 路径解析结果的 IPC 通道（只做本地候选探测，不联网查 npm 最新版）。 */
+export const LARK_CLI_RESOLVE_CHANNEL = 'vscode:larkCliResolve';
+
 /** CLI 运行时状态（渲染层展示用）。 */
 export interface ILarkCliStatus {
 	/** 能否向主进程询问：非 Electron 宿主 / preload 未注入时为 false。 */
@@ -31,11 +64,137 @@ export interface ILarkCliStatus {
 	readonly installed: boolean;
 	/** 已安装版本（`lark-cli --version` 解析结果）。 */
 	readonly version?: string;
-	/** 可执行文件路径（`where` / `which` 结果）。 */
+	/** 可执行文件路径（优先官方 DSH profile，找不到才回落 `where` / `which`）。 */
 	readonly path?: string;
+	/** 路径来源（env / 官方 profile / PATH）。 */
+	readonly pathSource?: LarkCliResolveSource;
 	/** npm registry 上的最新版本（best-effort，取不到为 undefined ⇒ 不误报「可升级」）。 */
 	readonly latestVersion?: string;
 	readonly error?: string;
+}
+
+/** 解析 CLI 路径的输入（全部可注入，便于纯函数单测）。 */
+export interface ILarkCliCandidateOptions {
+	readonly env?: Readonly<Record<string, string | undefined>>;
+	/** 显式配置的 `$DSH_HOME`（`sessions.dshHarness.dshHome`）。 */
+	readonly dshHome?: string;
+	/** VsSaros 数据根 / userDataPath（打包版 ~/.vssaros、开发版 ~/.vssaros-dev）；其下 `dsh-home`。 */
+	readonly dataRoot?: string;
+	/** 用户主目录（打包版回落 `~/.dsh`）。 */
+	readonly userHome?: string;
+	/** 单个 profile 名（缺省 = `vssaros`）。 */
+	readonly profile?: string;
+	/** 已发现的 profile 名列表（主进程可扫 `<DSH_HOME>/profiles/*` 传入；优先于 profile）。 */
+	readonly profiles?: readonly string[];
+	readonly platform?: string;
+}
+
+/** 平台对应的官方 CLI 可执行文件名（Windows 是 `lark-cli.exe`，其余 `lark-cli`）。 */
+export function larkCliBinName(platform?: string): string {
+	const p = platform ?? (typeof process !== 'undefined' ? process.platform : 'linux');
+	return p === 'win32' ? 'lark-cli.exe' : 'lark-cli';
+}
+
+/** 按基址分隔符拼路径（Windows 基址上不混入正斜杠，与 dshPluginSkillRoots 同一口径）。
+ *  ★ 2026-12-25 R1 整改 H-1：只去尾部斜杠，严格保留 POSIX 前导 `/` 与 UNC 前导 `\\`。 */
+function joinLarkCliPath(base: string, ...segments: readonly string[]): string {
+	const raw = String(base ?? '');
+	const sep = raw.includes('\\') ? '\\' : '/';
+	const normalize = (s: string) => s.replace(/[\\/]+/g, sep);
+	const trimTail = (s: string) => s.replace(/[\\/]+$/, '');
+	const trimSeg = (s: string) => s.replace(/^[\\/]+/, '').replace(/[\\/]+$/, '');
+	let head = normalize(raw);
+	// normalize 会把 UNC 前导 `\\` 压成单个 `\`，这里补回来（`\\server\share` 不能退化成根相对路径）。
+	if (sep === '\\' && /^\\\\/.test(raw)) { head = '\\' + head; }
+	head = trimTail(head);
+	const tail = segments.filter(Boolean).map(s => trimSeg(normalize(s))).filter(Boolean).join(sep);
+	return tail ? `${head}${sep}${tail}` : head;
+}
+
+function dedupeLarkCliPaths(paths: readonly string[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of paths) {
+		const s = String(raw ?? '').trim();
+		if (!s) { continue; }
+		const trimmed = s.replace(/[\\/]+$/, '');
+		const key = /^[a-zA-Z]:[\\/]/.test(trimmed) ? trimmed.replace(/[\\/]+/g, '/').toLowerCase() : trimmed;
+		if (seen.has(key)) { continue; }
+		seen.add(key);
+		out.push(s);
+	}
+	return out;
+}
+
+/**
+ * 统一飞书连接器的 lark-cli 候选路径（按优先级，**纯函数**）：
+ *   ① 环境变量 `LARK_CLI_PATH` / `VSSAROS_LARK_CLI_PATH`
+ *   ② 显式 dshHome / `$DSH_HOME` / `<dataRoot>/dsh-home` / `<userHome>/.dsh` 下的
+ *      `profiles/<profile>/<三种 pnpm 落点>/lark-cli(.exe)`
+ *      （`@deepseek-ai/dsh-feishu` 安装官方 CLI 的位置；不依赖 PATH）
+ *   ③ 兜底 PATH 上的 `lark-cli`（裸名，由调用方用 `where` / `which` 解析）
+ */
+export function resolveOfficialLarkCliCandidates(opts: ILarkCliCandidateOptions = {}): string[] {
+	const env = opts.env ?? {};
+	const platform = opts.platform ?? (typeof process !== 'undefined' ? process.platform : 'linux');
+	const exe = larkCliBinName(platform);
+	const out: string[] = [];
+	const envPath = (key: string): string => String(env[key] ?? '').trim();
+	out.push(envPath('LARK_CLI_PATH'));
+	out.push(envPath('VSSAROS_LARK_CLI_PATH'));
+	const profileNames = (opts.profiles && opts.profiles.length > 0
+		? opts.profiles
+		: [opts.profile?.trim() || LARK_CLI_DSH_DEFAULT_PROFILE])
+		.map(p => String(p ?? '').trim())
+		.filter(Boolean);
+	const homes: string[] = [];
+	const pushHome = (h?: string): void => {
+		const s = String(h ?? '').trim();
+		if (s) { homes.push(s); }
+	};
+	pushHome(opts.dshHome);
+	pushHome(env['DSH_HOME']);
+	if (opts.dataRoot?.trim()) { pushHome(joinLarkCliPath(opts.dataRoot.trim(), 'dsh-home')); }
+	if (opts.userHome?.trim()) { pushHome(joinLarkCliPath(opts.userHome.trim(), '.dsh')); }
+	for (const home of dedupeLarkCliPaths(homes)) {
+		for (const profile of profileNames) {
+			for (const layout of LARK_CLI_PROFILE_LAYOUTS) {
+				out.push(joinLarkCliPath(home, 'profiles', profile, ...layout, exe));
+			}
+		}
+	}
+	/* ④ 兜底：PATH 上的 lark-cli 裸名（存在性由运行侧 where/which 判）。 */
+	out.push(LARK_CLI_BIN);
+	return dedupeLarkCliPaths(out);
+}
+
+/**
+ * 在候选里找第一个真实存在的官方 lark-cli（纯逻辑 + 可注入 `exists`）。
+ * 裸名 `lark-cli`（PATH 兜底）不在这里做文件存在性判断；`includePathFallback=true` 时原样返回它。
+ */
+export function findOfficialLarkCliPath(
+	opts: ILarkCliCandidateOptions & { readonly exists?: (path: string) => boolean; readonly includePathFallback?: boolean } = {},
+): string | undefined {
+	const isBare = (p: string): boolean => !/[\\/]/.test(p);
+	const exists = opts.exists ?? defaultExistsSync();
+	for (const candidate of resolveOfficialLarkCliCandidates(opts)) {
+		if (isBare(candidate)) {
+			if (opts.includePathFallback) { return candidate; }
+			continue;
+		}
+		if (exists && exists(candidate)) { return candidate; }
+	}
+	return opts.includePathFallback ? LARK_CLI_BIN : undefined;
+}
+
+/** 默认存在性检查：Node 环境取 `fs.existsSync`（浏览器渲染进程没有则返回 undefined）。 */
+function defaultExistsSync(): ((path: string) => boolean) | undefined {
+	try {
+		const proc = typeof process !== 'undefined' ? process as unknown as { getBuiltinModule?: (id: string) => unknown; versions?: { node?: string } } : undefined;
+		const fs = proc?.getBuiltinModule?.('node:fs') as { existsSync?: (p: string) => boolean } | undefined;
+		if (fs?.existsSync) { return fs.existsSync; }
+	} catch { /* 忽略：调用方未注入 exists 时按「找不到」处理 */ }
+	return undefined;
 }
 
 /** 一次 CLI 动作（安装/升级）的结果。 */

@@ -6,7 +6,6 @@ import { DisclosureRow, Dot, Icon, InfoTip, Switch, Tag } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
-import { FeishuAppForm } from './feishu-app-form.tsx'
 import { TapdCredentials } from './tapd-credentials.tsx'
 import { TapdFilterSchemes } from './tapd-filter-schemes.tsx'
 import type { TapdFilterPool, TapdFilterScheme } from '../sources/tapd-filter-schemes.ts'
@@ -28,10 +27,9 @@ export function SourceCard({ source, title }: { source: SourceView; title?: stri
   /* ★ 2026-11-10：飞书 App ID 改下拉，选项与 Bot 设置里的 Channel 绑定同源
      （Bots 的 GET /x/agents/api/bindings → feishuApps 掩码视图，不含 Secret 明文）。
      取不到时保持空 labels：SourceField 仍渲染下拉并保留当前已保存的值，不假装成功。
-     ★ 2026-11-11：抽成函数，新增应用保存成功后立刻重拉一次，让下拉能选到刚加的应用。 */
+     ★ 2026-12-25 统一飞书连接器：凭证统一由官方 @deepseek-ai/dsh-feishu 管理，移除「+ 添加新应用」表单。 */
   const [feishuAppLabels, setFeishuAppLabels] = useState<Record<string, string>>({})
-  const [newAppOpen, setNewAppOpen] = useState(false)
-  type FeishuAppRow = { appId?: string; name?: string; isDefault?: boolean; hasSecret?: boolean }
+  type FeishuAppRow = { appId?: string; name?: string; isDefault?: boolean; hasSecret?: boolean; source?: string; connected?: boolean; phase?: string }
   const loadFeishuApps = async (isAlive: () => boolean = () => true) => {
     const response = await fetch('/x/agents/api/bindings', { credentials: 'same-origin', headers: { accept: 'application/json' } })
     const data = await (response.ok ? response.json() : Promise.resolve({ feishuApps: [] })) as { feishuApps?: FeishuAppRow[] }
@@ -41,9 +39,15 @@ export function SourceCard({ source, title }: { source: SourceView; title?: stri
       const id = String(app.appId ?? '').trim()
       if (!id) continue
       const name = String(app.name ?? '').trim()
-      /* ★ 2026-11-11：下拉里不再出现废弃的内置应用名；所有应用统一显示「名称 · appId」。 */
+      /* ★ 2026-11-11：下拉里不再出现废弃的内置应用名；所有应用统一显示「名称 · appId」。
+         ★ 2026-12-25 R1 整改 H-3：官方连接器已连接的应用没有 App Secret（凭据由官方 CLI 托管），
+         不能误标「（缺 App Secret）」；应正常放行并标注「官方连接器」。 */
       const label = (name ? name + ' · ' : '') + id
-      options['feishuApps:' + id] = label + (app.hasSecret ? '' : '（缺 App Secret）')
+      const official = String(app.source ?? '') === 'official'
+      const suffix = official
+        ? (app.connected === true ? '（官方连接器）' : '（官方连接器未连接）')
+        : (app.hasSecret ? '' : '（缺 App Secret）')
+      options['feishuApps:' + id] = label + suffix
     }
     setFeishuAppLabels(options)
   }
@@ -75,24 +79,12 @@ export function SourceCard({ source, title }: { source: SourceView; title?: stri
   // VsSaros addition: the Feishu card's lark-cli option and its local diagnostics were removed; the CLI
   // command is now a schema default. Hide derived facts until the new value is saved.
   const field = (spec: FieldSpec) => {
-    /* ★ 2026-11-11：飞书 App ID 下拉末尾的「+ 添加新应用」展开内联表单。
-       哨兵值由 SourceField 拦下，只有保存成功后的真实 appId 才进 draft。 */
     const isAppId = source.id === 'feishu' && spec.key === 'appId'
     return <SourceField key={spec.key} field={spec} value={value.config[spec.key]}
       saved={saved.config[spec.key]} labels={isAppId ? appLabels : source.labels}
       refreshLabels={refreshLabels}
       fact={spec.type === 'fact' || !changed(spec.key) ? source.facts[spec.key] : undefined}
-      onAddNew={isAppId ? () => setNewAppOpen(true) : undefined}
-      addNewOpen={isAppId && newAppOpen}
-      detail={isAppId && newAppOpen
-        ? <FeishuAppForm onCancel={() => setNewAppOpen(false)} onSaved={id => {
-          void loadFeishuApps().catch(() => {})
-          setNewAppOpen(false)
-          draft.edit({ ...value, config: { ...value.config, appId: id } })
-        }} />
-        : undefined}
       onChange={next => {
-        if (isAppId && newAppOpen) setNewAppOpen(false)
         draft.edit({ ...value, config: { ...value.config, [spec.key]: next } })
       }} />
   }

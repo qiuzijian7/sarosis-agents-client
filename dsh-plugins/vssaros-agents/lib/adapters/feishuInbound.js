@@ -15,6 +15,7 @@
 //
 // 幂等不在这里做 —— 它在 `imSeen.js`（跨重启），因为飞书会重投事件。
 
+import { createHash } from 'node:crypto';
 import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -137,6 +138,176 @@ export function parseFeishuEvent(payload) {
 	};
 }
 
+/* ────────────────────────────────────────────────────────────────────────────
+ * ★ 2026-12-25（P0-4，评审 §5.2.3）：飞书 IM 入站**多类型**解析 + KB 统一入库桥接。
+ *
+ * 与 `parseFeishuEvent` 分工（不破坏 Bot 会话逻辑与 VSA-10 统一飞书连接器约束）：
+ *   · `parseFeishuEvent` 仍是 **Bot 会话**的唯一入口（只收 text）⇒ 一行未改；
+ *   · `parseFeishuInboundMessage` 是 **KB raw 入库**的旁路解析（text/post/image/file/interactive…），
+ *     保留 message_id / chat_id / thread_id / actor / 时间；解析失败不丢消息，留原文与原因。
+ *   · `feishuIngestEnvelopeOf` 产出统一 Ingest Envelope 的**普通对象**（不 import kb 侧模块，
+ *     插件间不能互相 import）；由队列的 `createEnvelope` 再校验，落盘 `数据源/raw/`。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** 把 post（富文本）的段落矩阵压成纯文本，并把链接登记成附件。 */
+function postParts(obj, attachments) {
+	const lines = [];
+	if (typeof obj?.title === 'string' && obj.title.trim()) { lines.push(obj.title.trim()); }
+	for (const block of Array.isArray(obj?.content) ? obj.content : []) {
+		const parts = Array.isArray(block) ? block : [block];
+		let line = '';
+		for (const el of parts) {
+			if (!el || typeof el !== 'object') { continue; }
+			const text = String(el.text ?? el.content ?? '');
+			if (el.tag === 'a' || el.href) {
+				const url = String(el.href ?? el.url ?? '');
+				if (url) { attachments.push({ kind: 'link', url, text }); }
+				line += text + (url && !text.includes(url) ? `（${url}）` : '');
+			} else {
+				line += text;
+			}
+		}
+		if (line.trim()) { lines.push(line.trim()); }
+	}
+	return lines.join('\n');
+}
+
+/** 各消息类型的正文 + 附件清单（**绝不丢消息**：拿不到正文也留占位与原始类型）。 */
+function inboundBody(msgType, obj, raw) {
+	const attachments = [];
+	let content = '';
+	if (msgType === 'text') {
+		content = stripAtPlaceholders(typeof obj?.text === 'string' ? obj.text : raw);
+	} else if (msgType === 'post') {
+		content = postParts(obj, attachments);
+	} else if (msgType === 'image' || msgType === 'sticker') {
+		attachments.push({ kind: 'image', key: String(obj?.image_key ?? ''), name: String(obj?.file_name ?? '') });
+		content = msgType === 'sticker' ? '[表情贴纸]' : '[图片]';
+	} else if (msgType === 'file' || msgType === 'audio' || msgType === 'video' || msgType === 'media') {
+		attachments.push({ kind: msgType, key: String(obj?.file_key ?? obj?.image_key ?? ''), name: String(obj?.file_name ?? obj?.file_name ?? '') });
+		content = String(obj?.file_name ?? `[飞书${msgType}消息]`);
+	} else if (msgType === 'interactive') {
+		const elements = Array.isArray(obj?.elements) ? obj.elements : [];
+		content = [String(obj?.title ?? ''), ...elements.map(el => typeof el?.text?.content === 'string' ? el.text.content : '')].filter(Boolean).join('\n');
+		if (obj?.action) { attachments.push({ kind: 'action', name: String(obj.action) }); }
+	} else {
+		content = stripAtPlaceholders(typeof obj?.text === 'string' ? obj.text : raw);
+	}
+	return { content: content.trim() || `[飞书${msgType}消息]`, attachments };
+}
+
+/** 飞书 `content` 是 JSON 字符串；解析失败按原样文本处理（不丢消息）。 */
+function contentObject(content) {
+	const raw = String(content ?? '');
+	try {
+		const parsed = JSON.parse(raw);
+		return { obj: parsed && typeof parsed === 'object' ? parsed : {}, raw };
+	} catch { return { obj: {}, raw: stripAtPlaceholders(raw) }; }
+}
+
+/**
+ * 飞书事件 → **KB 入库用**的完整消息（纯函数）。
+ * 保留 message_id / chat_id / chat_type / thread_id / root_id / 发送者 / 时间 / mentions。
+ * @returns `{ kind:'message', msg }` / `{ kind:'challenge', challenge }` / `{ kind:'ignore', reason }`
+ */
+export function parseFeishuInboundMessage(payload) {
+	const p = payload && typeof payload === 'object' ? payload : {};
+	if (p.type === 'url_verification' || p.challenge) {
+		return { kind: 'challenge', challenge: String(p.challenge ?? '') };
+	}
+	const eventType = String(p?.header?.event_type ?? p?.event?.type ?? '');
+	const ev = p?.event ?? p;
+	if (!eventType) { return { kind: 'ignore', reason: 'no-event-type' }; }
+	if (eventType !== 'im.message.receive_v1') { return { kind: 'ignore', reason: 'unsupported-event:' + eventType }; }
+	const message = ev?.message ?? {};
+	const senderType = String(ev?.sender?.sender_type ?? message?.sender_type ?? '');
+	if (senderType === 'app') { return { kind: 'ignore', reason: 'from-app' }; }
+	const chatId = String(message.chat_id ?? ev?.chat_id ?? '').trim();
+	const messageId = String(message.message_id ?? '').trim();
+	if (!chatId || !messageId) { return { kind: 'ignore', reason: 'missing-chat-or-message-id' }; }
+	const msgType = String(message.message_type ?? 'text').toLowerCase();
+	const parsed = contentObject(message.content);
+	const body = inboundBody(msgType, parsed.obj, parsed.raw);
+	const mentions = Array.isArray(message.mentions) ? message.mentions : [];
+	const openId = String(ev?.sender?.sender_id?.open_id ?? ev?.sender?.sender_id?.user_id ?? '').trim();
+	const userName = String(ev?.sender?.sender_id?.union_id ?? '').trim();
+	const stamp = Number(message.create_time ?? ev?.create_time ?? 0);
+	const capturedAt = Number.isFinite(stamp) && stamp > 0 ? new Date(stamp).toISOString() : new Date().toISOString();
+	return {
+		kind: 'message',
+		msg: {
+			platform: 'feishu',
+			msgType,
+			chatId,
+			chatType: String(message.chat_type ?? 'p2p') === 'group' ? 'group' : 'p2p',
+			messageId,
+			threadId: String(message.thread_id ?? message.root_id ?? ''),
+			rootId: String(message.root_id ?? ''),
+			userId: openId,
+			userName: userName || openId,
+			content: body.content,
+			attachments: body.attachments,
+			mentionsBot: mentions.length > 0,
+			mentions: mentions.map(m => ({ key: String(m?.key ?? ''), name: String(m?.name ?? ''), openId: String(m?.id?.open_id ?? '') })),
+			capturedAt,
+			createTime: Number.isFinite(stamp) && stamp > 0 ? stamp : 0,
+			updateTime: String(message.update_time ?? ''),
+			revision: String(message.update_time ?? message.create_time ?? p?.header?.event_id ?? '1'),
+			captureMethod: 'feishu_im_event',
+		},
+	};
+}
+
+/**
+ * 飞书消息 → 统一 Ingest Envelope（**普通对象**，不依赖 kb 侧模块）。
+ * 幂等键：`(feishu_im, message_id, revision)` + 内容哈希；会话保持 local-only、带保留期元数据；
+ * 绝不写明文 Cookie/Token/Secret（内容只含消息正文与附件引用）。
+ */
+export function feishuIngestEnvelopeOf(msg) {
+	const m = msg && typeof msg === 'object' ? msg : {};
+	const content_hash = createHash('sha256').update(JSON.stringify({
+		messageId: String(m.messageId ?? ''), msgType: String(m.msgType ?? ''),
+		content: String(m.content ?? ''), attachments: Array.isArray(m.attachments) ? m.attachments : [],
+		revision: String(m.revision ?? '1'),
+	})).digest('hex');
+	return {
+		source_type: 'feishu_im',
+		source_id: String(m.messageId ?? ''),
+		revision: String(m.revision ?? '1'),
+		content_hash,
+		canonical_url: '',
+		captured_at: String(m.capturedAt ?? new Date().toISOString()),
+		actor: String(m.userId ?? ''),
+		thread_id: String(m.threadId || m.rootId || m.chatId || ''),
+		target_kb: '',
+		visibility: 'local-only',
+		status: 'received',
+		message_id: String(m.messageId ?? ''),
+		chat_id: String(m.chatId ?? ''),
+		capture_method: 'feishu_im_event',
+		policy_tag: 'local-only',
+		retention_days: 90,
+		raw_artifact_refs: (Array.isArray(m.attachments) ? m.attachments : []).map(a => ({
+			kind: String(a?.kind ?? ''), key: String(a?.key ?? ''), name: String(a?.name ?? ''), url: String(a?.url ?? ''),
+		})),
+		content: String(m.content ?? ''),
+	};
+}
+
+/**
+ * 向 KB 侧**统一入库队列**投递信封（跨插件不 import：globalThis 总线契约，
+ * 与 `feishuEventBus` 同款）。总线未装（kb 插件未激活）⇒ 如实回 `kb-ingest-unavailable`，
+ * 不影响 Bot 会话主链路、不缓存、不重试撞墙。
+ */
+export function publishIngestEnvelope(envelope) {
+	const bus = globalThis[Symbol.for('vssaros.kbIngest')];
+	if (!bus || bus.version !== 1 || typeof bus.enqueue !== 'function') {
+		return { accepted: false, reason: 'kb-ingest-unavailable' };
+	}
+	try { return bus.enqueue(envelope); }
+	catch (e) { return { accepted: false, reason: 'kb-ingest-error', error: String(e?.message ?? e) }; }
+}
+
 /**
  * 建入站网关。
  *
@@ -195,7 +366,7 @@ export function isUnrecoverableError(e) {
 	return msg.startsWith('unavailable') || /未安装|缺少 app_id|缺少 app_secret|缺少 Bot Token/.test(msg);
 }
 
-export function createFeishuGateway({ transport, onMessage, onRaw, log, baseDelayMs = 1000, maxDelayMs = 30_000 } = {}) {
+export function createFeishuGateway({ transport, onMessage, onRaw, onIngest, log, baseDelayMs = 1000, maxDelayMs = 30_000 } = {}) {
 	let handle = null;
 	let stopped = false;
 	let attempt = 0;
@@ -241,6 +412,18 @@ export function createFeishuGateway({ transport, onMessage, onRaw, log, baseDela
 					/* ★ 2026-11-04：原始事件先扇出给同进程的其它订阅者（feishuEventBus.js）——
 					   同一应用只能有一条连接，别的插件只能从这里拿到消息。出错不影响 Bots 自己的处理。 */
 					try { onRaw?.(payload); } catch (e) { note('warn', `事件扇出失败：${String(e?.message ?? e)}`); }
+					/* ★ 2026-12-25（P0-4）：KB 统一入库旁路 —— 多类型入站消息都能进
+					   `数据源/raw/`。只投递信封，不碰 Bot 会话；失败只记日志，不影响 onMessage。 */
+					if (onIngest) {
+						try {
+							const ingest = parseFeishuInboundMessage(payload);
+							if (ingest.kind === 'message') {
+								Promise.resolve(onIngest(feishuIngestEnvelopeOf(ingest.msg), ingest.msg)).catch((e) => {
+									note('warn', `KB 入库投递失败：${String(e?.message ?? e)}`);
+								});
+							}
+						} catch (e) { note('warn', `KB 入库解析失败：${String(e?.message ?? e)}`); }
+					}
 					const parsed = parseFeishuEvent(payload);
 					if (parsed.kind === 'message') {
 						state.status = 'ready';

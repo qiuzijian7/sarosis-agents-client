@@ -31,6 +31,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDshRuntime } from './check-dsh-runtime.mjs';
 import { MAX_INSTALLED_PATH, INSTALL_ROOT_BUDGET, WIN_APP_SUB } from './installed-path-budget.mjs';
+import { comparePluginContentHashes } from './seed-package.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '../..');
@@ -329,6 +330,37 @@ for (const item of fromEnsure) {
 for (const item of REQUIRED_EXTRA) {
 	if (!existsSync(join(buildDir, toStagingRel(item.rel)))) {
 		problems.push(`${item.label}：${item.rel} 缺失`);
+	}
+}
+
+// ②-b 随包 dsh-plugins 完整内容校验（P0-2）：不只查文件在不在，还要逐插件比对
+//     repository dsh-plugins 与 staging resources/app/dsh-plugins 的 contentHash，
+//     这样 skills / locale / assets / cordis.*.yml / JS 的静默改动或缺件都能在出包前拦住。
+{
+	const repoPlugins = join(ROOT, 'dsh-plugins');
+	const stagedPlugins = join(buildDir, toStagingRel('resources/app/dsh-plugins'));
+	if (!existsSync(repoPlugins)) {
+		problems.push(`仓库 dsh-plugins 不存在，无法校验随包插件内容：${repoPlugins}`);
+	} else if (!existsSync(stagedPlugins)) {
+		problems.push(`随包 dsh-plugins 目录缺失：${toStagingRel('resources/app/dsh-plugins')}`);
+	} else {
+		// L-2：损坏的 package.json 等异常不得中断后续汇总（改为记入 problems）。
+		try {
+			const result = comparePluginContentHashes(repoPlugins, stagedPlugins);
+			for (const mismatch of result.mismatches) {
+				const reason = mismatch.reason === 'missing-in-target' ? '缺失'
+					: mismatch.reason === 'extra-in-target' ? '多余'
+					: mismatch.reason === 'content-mismatch' ? '内容不一致'
+					: mismatch.reason;
+				problems.push(`随包 dsh-plugins 与仓库不一致：${mismatch.name}（${reason}；`
+					+ `source=${mismatch.sourceHash ?? '无'} target=${mismatch.targetHash ?? '无'}）`);
+			}
+			if (result.ok) {
+				console.log(`  · 随包 dsh-plugins 内容校验通过：${result.checked} 个插件 contentHash 与仓库一致`);
+			}
+		} catch (error) {
+			problems.push(`随包 dsh-plugins 内容校验失败：${String((error && error.message) || error)}`);
+		}
 	}
 }
 

@@ -137,3 +137,45 @@ export function buildGraphData(notes) {
 		},
 	};
 }
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * ★ 2026-12-25（P1-3，评审 §5.4.1 / §5.4.5）：在**保留原有无向视图**的同时暴露
+ *   有向类型边层。上面的 `buildGraphData` 一行未动（页面图谱继续用无向 [[双链]] 视图 ✓），
+ *   这里从 frontmatter 的 `relations` / 平面有向字段派生 typed directed edges。
+ * ────────────────────────────────────────────────────────────────────────── */
+import { parseNoteFramework, edgeKeyOf } from './kbFrameworkGraph.js';
+
+/**
+ * 有向类型边层。
+ * @param {{ rel: string, content: string }[]} notes
+ * @returns {{ nodes: {id,rel,title,status}[], directedEdges: Edge[], byType: Record<string, Edge[]>, stats }}
+ */
+export function buildDirectedEdgeLayer(notes = []) {
+	const list = Array.isArray(notes) ? notes : [];
+	const nodes = [];
+	const edges = [];
+	const seen = new Set();
+	for (const note of list) {
+		const rel = String(note?.rel ?? '').replace(/\\/g, '/');
+		const fw = parseNoteFramework(String(note?.content ?? ''), rel);
+		nodes.push({ id: fw.concept_id, rel, title: fw.title, status: fw.status });
+		for (const edge of fw.relations) {
+			const key = edgeKeyOf(edge);
+			if (seen.has(key)) { continue; }
+			seen.add(key);
+			edges.push({ ...edge, originRel: rel });
+		}
+	}
+	edges.sort((a, b) => edgeKeyOf(a).localeCompare(edgeKeyOf(b)));
+	const byType = {};
+	for (const edge of edges) {
+		if (!byType[edge.type]) { byType[edge.type] = []; }
+		byType[edge.type].push(edge);
+	}
+	return {
+		nodes,
+		directedEdges: edges,
+		byType,
+		stats: { notes: nodes.length, directedEdges: edges.length, types: Object.keys(byType).sort() },
+	};
+}

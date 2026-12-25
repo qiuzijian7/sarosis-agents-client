@@ -33,13 +33,17 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { localize } from '../../../../nls.js';
 import { assertIdleForUpdate, prepareDshHostForUpdate } from '../common/dshUpdatePreparation.js';
 import { DSH_PLUGIN_PATCH_LOCK, runPluginPatchTransaction } from './dshPluginPatchTransaction.js';
-import { managedChatSurfaceMatches, readManagedChatSurface, reconcileManagedChatSurface } from './dshManagedChatSurface.js';
+import { managedChatSurfaceMatches, readManagedChatSurface, reconcileManagedChatSurface, shouldPreserveManagedChatSurface } from './dshManagedChatSurface.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { basename, delimiter, dirname, join, resolve } from '../../../../base/common/path.js';
 import { DshBridgeMethod, IBridgeHello, IBridgePluginRow, IBridgeReverseRequest, IBridgeWorkspaceContextArgs, IBridgeWorkspaceContextResult } from '../common/dshBridgeProtocol.js';
 import { bridgePipePath, buildHostArgs, buildPluginAddArgs, buildPluginAddArgsMany, buildProfileInitArgs, DSH_SHARED_INSTANCE_PACKAGES, parseAuthUrl, parseWelcomeNoticeVersion, resolveSiblingPackage, toFileSpec } from '../common/dshCli.js';
 import { isDshRowsBundleRegistered, isMcpRuntimeMountEnabled, parseMcpServers, renderMcpOverlay } from '../common/dshMcpConfig.js';
 import { auditBundledPluginVersions, isVersionNewer, renderBundledVersionAudit } from '../common/dshPluginVersionAudit.js';
+import { IDshPluginSourceEntry, shouldPreserveNewerInstalled } from '../common/dshPluginSources.js';
+import { computePluginContentHash } from '../common/dshPluginContentHash.js';
+import { protectPreservedPluginLayer } from './dshPluginLayerPreserve.js';
+import { readPluginSourcesLedger, recordPluginSources } from './dshPluginSourcesStore.js';
 import { describeManualUpgrade, IThirdPartyPlugin, pickThirdPartyPlugins, upgradableSpecOf } from '../common/dshPluginUpgrade.js';
 import { DSH_HOST_IDLE_TTL_MS, DshHostOverlayKind, hostOverlayFileName, IDshHostConfig, mergeHostOverlayTexts, renderHostOverlays } from '../common/dshHostConfig.js';
 import { HOST_RUN_OWNERSHIP_HEARTBEAT_MS, type IHostRunOwnership, hostRunOwnershipFileName, mayStopHostForAppUpdate, parseHostRunOwnership, runIdOfHostRunOwnershipFile } from '../common/dshHostRunOwnership.js';
@@ -954,6 +958,9 @@ export class DshHostSupervisor extends Disposable {
 			}
 			const ok = !!bundledVersion && after === bundledVersion;
 			const changed = ok && previousVersion !== bundledVersion;
+			if (ok && label === 'bundled plugin' && isBundledRepoPluginName(name)) {
+				this._recordBundledPluginSources(profileDir, [name], 'bundled-seed');
+			}
 			// ★ 版本真变了 ⇒ 任何**已经在跑**的 Host（含 `host.json` 里那个由别的实例拉起的）内存里都是旧代码，
 			//   而页面 chunk 由它从磁盘现读 ⇒ "前端新、后端旧"。标记一下：下一次 `start()` **既不原样复用、
 			//   也不接管**旧进程，而是起一个读磁盘新代码的 Host（见 `_pluginsStale` 的注释）。
@@ -1260,25 +1267,27 @@ export class DshHostSupervisor extends Disposable {
 	 * 成功后置 `_pluginsStale` ⇒ 下一次 `start()` 换 Host 进程（否则内存里还是旧插件代码，
 	 * 又是一次"前端新、后端旧"✗）。
 	 */
-	async upgradeThirdPartyPlugin(name: string): Promise<{ ok: boolean; message: string }> {
+	async upgradeThirdPartyPlugin(name: string): Promise<{ ok: boolean; message: string; changed: boolean }> {
 		const target = this.listThirdPartyPlugins().find(p => p.name === name);
 		if (!target) {
-			return { ok: false, message: `profile 里没有 ${name}（可能已被移除或改名）` };
+			return { ok: false, message: `profile 里没有 ${name}（可能已被移除或改名）`, changed: false };
 		}
 		const spec = upgradableSpecOf(target);
 		if (!spec) {
-			return { ok: false, message: describeManualUpgrade(target.kind, name) };
+			return { ok: false, message: describeManualUpgrade(target.kind, name), changed: false };
 		}
 		// 复用既有 spec 安装路径：它已经带齐「profile 初始化 → 暂存元数据修复 → 装完按包名核对版本 →
 		// 置 `_pluginsStale`（下次 start 换 Host 进程）」⇒ 少一份会漂移的实现 ✓。
 		const r = await this.installPluginSpec(spec, name);
 		if (!r.ok) {
 			this._appendLog(`第三方插件升级失败：${name}（${spec}）：${r.error ?? '未知原因'}`);
-			return { ok: false, message: `${name} 升级失败：${r.error ?? '未知原因'}` };
+			return { ok: false, message: `${name} 升级失败：${r.error ?? '未知原因'}`, changed: false };
 		}
 		const after = r.version ?? r.bundledVersion ?? this.listThirdPartyPlugins().find(p => p.name === name)?.installedVersion;
 		this._appendLog(`第三方插件已升级：${name} → ${after ?? '(版本读不到)'}（${spec}）；需重启 Host 生效`);
-		return { ok: true, message: `${name} 已升级到 ${after ?? '最新版'}；重启 Host 后生效` };
+		// N-5：与相邻 InstallPluginSpec 的 changed 判断口径一致（装前后版本不同才算实际变化），
+		// 供 channel 在升级成功且确实变化时立刻把 pluginsFingerprint 缓存置脏。
+		return { ok: true, message: `${name} 已升级到 ${after ?? '最新版'}；重启 Host 后生效`, changed: r.changed };
 	}
 
 	/**
@@ -1709,7 +1718,17 @@ export class DshHostSupervisor extends Disposable {
 			const pluginProfileDir = this._profileDir(profile, env);
 			const profileSeedDir = this._profileSeedDir(profile, dsh);
 			const managedChatSurface = await readManagedChatSurface(profileSeedDir);
+			// N-2：chat-surface 走 managed 归档通道时不能绕过来源账本 —— 与 `_planPluginInstall` 同一
+			// shouldPreserveNewerInstalled 口径判定应保留的 marketplace / hot-patch 副本。
+			const managedChatSurfacePreserved = managedChatSurface
+				? await shouldPreserveManagedChatSurface(pluginProfileDir, managedChatSurface)
+				: undefined;
+			if (managedChatSurfacePreserved?.preserve) {
+				this._appendLog(`managed chat-surface: 保留已装 ${DSH_CHAT_SURFACE_PLUGIN_NAME}@${managedChatSurfacePreserved.installedVersion ?? '?'}`
+					+ `（source=${managedChatSurfacePreserved.source}）⇒ 跳过随包对账 — ${managedChatSurfacePreserved.reason}`);
+			}
 			const managedChatSurfaceNeedsInstall = managedChatSurface !== undefined
+				&& !managedChatSurfacePreserved?.preserve
 				&& !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface);
 			const wants: { name: string; dir: string; label: string; bundled: string; installed?: string; fingerprint?: string }[] = [];
 			let lastPlanProgressAt = 0;
@@ -1760,7 +1779,7 @@ export class DshHostSupervisor extends Disposable {
 						delete env.VSSAROS_PROFILE_SHARED;
 						delete env.VSSAROS_PROFILE_DIR;
 						const changed = await trace.measure('chat-surface-reconcile', () => reconcileManagedChatSurface(
-							pluginProfileDir, managedChatSurface,
+							pluginProfileDir, managedChatSurface, line => this._appendLog(line),
 						));
 						if (changed) {
 							this._pluginsStale = true;
@@ -1783,6 +1802,8 @@ export class DshHostSupervisor extends Disposable {
 								if (upgraded) {
 									this._pluginsStale = true;
 									this._appendLog(`bundled seed: refreshed ${want.name}@${want.bundled} with existing resolutions`);
+									// B-1：随包升级成功后账本回写 bundled-seed，避免旧的热补丁/商城记录继续影响判定。
+									this._recordBundledPluginSources(pluginProfileDir, [want.name], 'bundled-seed', () => want.bundled);
 								}
 							} catch (error) {
 								if (existsSync(join(pluginProfileDir, DSH_PLUGIN_PATCH_LOCK))) { throw error; }
@@ -1901,6 +1922,13 @@ export class DshHostSupervisor extends Disposable {
 					const localFailed = await trace.measure('plugin-local-install-verify', () => localWants.filter(w => !matchesInstalled(w)));
 					if (localFailed.length) { throw new Error(`plugin-local-install-failed: ${localFailed.map(w => w.name).join(', ')}；直接安装后校验未通过`); }
 				}
+				// B-1：本批次成功升级/补齐的随包插件统一回写 bundled-seed（覆盖旧 hot-patch / marketplace 记录）。
+				const refreshedSeedNames = wants
+					.filter(w => installedVersionOf(w.name) === w.bundled && this._installedEntryMatches(w.dir, installedDirOf(w.name)))
+					.map(w => w.name);
+				if (refreshedSeedNames.length) {
+					this._recordBundledPluginSources(pluginProfileDir, refreshedSeedNames, 'bundled-seed', name => wants.find(w => w.name === name)?.bundled);
+				}
 				const restored = await trace.measure('bundled-source-sync-after-install', () => this._syncBundledPluginDirs(
 					managedChatSurface ? plugins.filter(([name]) => name !== DSH_CHAT_SURFACE_PLUGIN_NAME) : plugins, pluginProfileDir));
 				if (restored.changed) {
@@ -1910,7 +1938,9 @@ export class DshHostSupervisor extends Disposable {
 				this._auditBundledVersions(plugins, pluginProfileDir);
 				trace.mark('plugin-install.end');
 			}
-			if (managedChatSurface && !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface)) {
+			// N-2：被来源账本保留的已装副本本来就不等于随包载荷，不能用随包匹配结果判漂移失败。
+			if (managedChatSurface && !managedChatSurfacePreserved?.preserve
+				&& !await managedChatSurfaceMatches(pluginProfileDir, managedChatSurface)) {
 				throw new Error('Managed chat-surface drifted after installing companion plugins');
 			}
 			// 收敛结果：谁最终没到位就记一笔（交给启动失败文案，见 `_startupPluginProblems`）。
@@ -2922,18 +2952,33 @@ export class DshHostSupervisor extends Disposable {
 		});
 		// 共享态先摘掉依赖树联接：否则就地复制会顺着 junction 写回安装目录。
 		await unlinkSharedNodeModules(dir);
-		const { restoredUserData } = await syncProfilePluginLayer(seedDir, dir);
-		// 就地覆盖不会删除旧 runtime / 旧 pnpm 版本留下的 `.pnpm` 目录；只诊断，不自动删用户数据。
-		const pnpmEntries = await fsp.readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[]);
-		if (pnpmEntries.length > 1000) {
-			this._appendLog(`⚠ profile .pnpm has ${pnpmEntries.length} entries after runtime sync；dev profile 已膨胀，建议在关闭全部 VsSaros/Host 后重建 profile 以缩短后续 pnpm/文件扫描`);
+		// N-1：整层同步（keep 分支归档不收敛 / rebuild 版本升级）会覆盖种子顶层全部条目。
+		// 先按来源账本快照应保留的 marketplace / hot-patch 插件，同步与 bundled-seed 记账后恢复其
+		// 已装副本、账本条目、package.json dependency spec 与 pnpm-lock 记录；失败只记日志不阻断启动。
+		// rebuild 同样保护：runtime 升级的语义是刷新随包插件层与官方依赖树，用户从商城 / 热补丁装的
+		// 更新版本不属于该层；且随包版本更高时按统一口径不保留，应用升级不会因此被挡住。
+		const ledgerState = readPluginSourcesLedger(dir);
+		const preservation = await protectPreservedPluginLayer(
+			dir, seedDir, ledgerState.ledger, ledgerState.missingOrCorrupt, line => this._appendLog(line));
+		try {
+			const { restoredUserData } = await syncProfilePluginLayer(seedDir, dir);
+			// 就地覆盖不会删除旧 runtime / 旧 pnpm 版本留下的 `.pnpm` 目录；只诊断，不自动删用户数据。
+			const pnpmEntries = await fsp.readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[]);
+			if (pnpmEntries.length > 1000) {
+				this._appendLog(`⚠ profile .pnpm has ${pnpmEntries.length} entries after runtime sync；dev profile 已膨胀，建议在关闭全部 VsSaros/Host 后重建 profile 以缩短后续 pnpm/文件扫描`);
+			}
+			if (!existsSync(manifest)) {
+				throw new Error('profile 插件层同步后缺 package.json');
+			}
+			await writeProfileRuntimeMarker(dir, dshVersion, fingerprint);
+			// P1-1：同步自种子后登记这批插件来源 = bundled-seed（后续对账不再依赖版本猜测来源）。
+			// N-1：应保留的插件不参与该批记账，账本条目由 protection.restore() 原样恢复。
+			this._recordSeedPluginSources(dir, seedDir, preservation.names);
+			this._pluginsStale = true;
+			this._appendLog(`profile plugin layer synced to ${dshVersion}；保留的用户数据条目：${restoredUserData.join(', ') || '(无)'}`);
+		} finally {
+			await preservation.restore();
 		}
-		if (!existsSync(manifest)) {
-			throw new Error('profile 插件层同步后缺 package.json');
-		}
-		await writeProfileRuntimeMarker(dir, dshVersion, fingerprint);
-		this._pluginsStale = true;
-		this._appendLog(`profile plugin layer synced to ${dshVersion}；保留的用户数据条目：${restoredUserData.join(', ') || '(无)'}`);
 	}
 	private async _ensureProfile(node: IResolvedNode, dsh: IResolvedDsh, profile: string, env: NodeJS.ProcessEnv): Promise<void> {
 		const dir = this._profileDir(profile, env);
@@ -2943,6 +2988,8 @@ export class DshHostSupervisor extends Disposable {
 		const manifest = this._profileManifest(profile, env);
 		const exists = existsSync(manifest);
 		const seedDir = this._profileSeedDir(profile, dsh);
+		const pluginSourcesState = readPluginSourcesLedger(dir);
+		const pluginSources = { ledger: pluginSourcesState.ledger, missingOrCorrupt: pluginSourcesState.missingOrCorrupt, log: (line: string) => this._appendLog(line) };
 		// ★ 2026-12-12：同 dsh 版本内换了随包归档也要让插件层跟上（种子指纹，不只是 runtime 版本）。
 		const reconcile = await readBundledArchiveReconcile(seedDir, dsh.version);
 		const markerVersion = readProfileRuntimeVersion(dir);
@@ -2959,7 +3006,7 @@ export class DshHostSupervisor extends Disposable {
 		if (plan.kind === 'keep') {
 			// ★ 2026-12-13：状态收敛取代「只比指纹」。老 marker 没有指纹也能在第一次启动收敛到种子。
 			if (reconcile) {
-				const state = await bundledArchiveConverged(dir, reconcile);
+				const state = await bundledArchiveConverged(dir, reconcile, pluginSources);
 				const text = bundledArchiveDriftText(state.drifts);
 				if (text) { this._appendLog(text); }
 				if (!state.converged && seedDir) {
@@ -2975,7 +3022,8 @@ export class DshHostSupervisor extends Disposable {
 						});
 						await this._materializeIfShared(dir);
 						await this._syncProfilePluginLayerFromSeed(seedDir, dir, manifest, dsh.version, reconcile.fingerprint, `归档状态收敛（${state.drifts.length} 项）`);
-						const after = await bundledArchiveConverged(dir, reconcile);
+						const afterState = readPluginSourcesLedger(dir);
+						const after = await bundledArchiveConverged(dir, reconcile, { ledger: afterState.ledger, missingOrCorrupt: afterState.missingOrCorrupt, log: line => this._appendLog(line) });
 						if (!after.converged) { this._appendLog(bundledArchiveDriftText(after.drifts)); }
 					} finally { await leases.releaseStartLock(); }
 				} else if (state.converged && marker?.seedFingerprint !== reconcile.fingerprint) {
@@ -3019,6 +3067,9 @@ export class DshHostSupervisor extends Disposable {
 				try {
 					await createSharedProfile(plan.seedDir, dir);
 					if (existsSync(manifest)) {
+						// N-3：首启共享 profile 落初始来源账本（种子内随包仓库插件 = bundled-seed）。
+						// 若种子自带 plugin-sources.json，这里也会把随包条目校准为 bundled-seed。
+						this._recordSeedPluginSources(dir, plan.seedDir);
 						await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 						this._appendLog(`profile seeded as SHARED (read-only node_modules junction) in ${Date.now() - t0} ms (${plan.seedDir})`);
 						return;
@@ -3035,6 +3086,8 @@ export class DshHostSupervisor extends Disposable {
 				//   裸 fsp.cp 在 Windows 非管理员下会 EPERM ⇒ 首启崩溃（2026-11-09 真机）。
 				await copyProfileSeed(plan.seedDir, dir);
 				if (existsSync(manifest)) {
+					// N-3：完整复制种子后同样落初始来源账本；复制若自带账本文件，随包条目会被校准为 bundled-seed。
+					this._recordSeedPluginSources(dir, plan.seedDir);
 					await writeProfileRuntimeMarker(dir, dsh.version, reconcile?.fingerprint);
 					this._appendLog(`profile seeded from bundled copy in ${Date.now() - t0} ms (${plan.seedDir})`);
 					return;
@@ -3531,8 +3584,19 @@ export class DshHostSupervisor extends Disposable {
 		assertCurrent: () => void = () => undefined,
 	): Promise<IBundledPluginSyncResult> {
 		const empty: IBundledPluginSyncResult = { scanned: 0, synced: [], skipped: [], errors: [], changed: false };
+		const ledgerState = readPluginSourcesLedger(profileDir);
 		const sources = plugins
 			.filter(([name, dir]) => typeof dir === 'string' && isBundledRepoPluginName(name))
+			.filter(([name, dir]) => {
+				const installed = this._readPkgVersion(join(profileDir, 'node_modules', ...name.split('/'), 'package.json'));
+				const bundled = this._readPkgVersion(join(dir as string, 'package.json'));
+				const decision = shouldPreserveNewerInstalled(name, ledgerState.ledger, ledgerState.missingOrCorrupt, installed, bundled);
+				if (decision.preserve) {
+					this._appendLog(`bundled plugin sync: 保留已装 ${name}@${installed ?? '?'}（source=${decision.source}）⇒ 不随包覆盖 — ${decision.reason}`);
+					return false;
+				}
+				return true;
+			})
 			.map(([name, dir]) => ({ name, sourceDir: dir as string }));
 		if (sources.length === 0) {
 			return empty;
@@ -3554,7 +3618,10 @@ export class DshHostSupervisor extends Disposable {
 			});
 			assertCurrent();
 			const verifiedSources = sources.filter(item => result.synced.includes(item.name));
-			if (verifiedSources.length) { await this._writeBundledPluginDeps(profileDir, verifiedSources); }
+			if (verifiedSources.length) {
+				await this._writeBundledPluginDeps(profileDir, verifiedSources);
+				this._recordBundledPluginSources(profileDir, verifiedSources.map(item => item.name), 'bundled-seed');
+			}
 			return result;
 		} catch (e) {
 			this._appendLog(`bundled plugin sync failed, local replacement will be verified before continuing: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
@@ -3650,6 +3717,16 @@ export class DshHostSupervisor extends Disposable {
 			this._appendLog(`⚠ ${label} 随包源码缺入口文件（package.json 的 main 指向的文件不存在）⇒ 跳过安装（修好源码后自动恢复）— ${name}`);
 			return undefined;
 		}
+		if (installed) {
+			// P1-1 / B-1：来源为 marketplace / hot-patch 且已装版本不低于随包版本时保留已装；
+			// 已装缺失 / 随包更高时放行升级或自愈（升级完成后账本回写 bundled-seed）。
+			const ledgerState = readPluginSourcesLedger(this._profileDir(profile, env));
+			const decision = shouldPreserveNewerInstalled(name, ledgerState.ledger, ledgerState.missingOrCorrupt, installed, bundled);
+			if (decision.preserve) {
+				this._appendLog(`${label} 已装来源为 ${decision.source} ⇒ 保留已装版本、不随包覆盖 — ${name}（${decision.reason}）`);
+				return undefined;
+			}
+		}
 		if (installed === bundled) {
 			// ★ 2026-10-13：版本相同**不足以说明已装副本是好的** —— 必须比对入口文件内容，见
 			// `_installedEntryMatches` 的注释（本仓实测：源码被修好但没 bump 版本 ⇒ 安装判据放过了一份
@@ -3693,15 +3770,27 @@ export class DshHostSupervisor extends Disposable {
 	 *   （口径有单测守着：`test/common/dshPluginVersionAudit.test.ts` ✓）。
 	 */
 	private _auditBundledVersions(plugins: readonly (readonly [string, string | undefined, string])[], pluginProfileDir: string): void {
-		const entries = plugins.map(([name, dir, label]) => ({
-			name,
-			label,
-			installed: this._readPkgVersion(join(pluginProfileDir, 'node_modules', ...name.split('/'), 'package.json')),
-			bundled: dir ? this._readPkgVersion(join(dir, 'package.json')) : undefined,
-		}));
-		const text = renderBundledVersionAudit(auditBundledPluginVersions(entries));
-		if (text) {
-			this._appendLog(text);
+		try {
+			const ledgerState = readPluginSourcesLedger(pluginProfileDir);
+			const entries = plugins.map(([name, dir, label]) => {
+				const installedDir = join(pluginProfileDir, 'node_modules', ...name.split('/'));
+				return {
+					name,
+					label,
+					installed: this._readPkgVersion(join(installedDir, 'package.json')),
+					bundled: dir ? this._readPkgVersion(join(dir, 'package.json')) : undefined,
+					installedHash: this._pluginContentHash(installedDir),
+					bundledHash: dir ? this._pluginContentHash(dir) : undefined,
+					source: ledgerState.ledger.plugins[name]?.source,
+				};
+			});
+			const text = renderBundledVersionAudit(auditBundledPluginVersions(entries));
+			if (text) {
+				this._appendLog(text);
+			}
+		} catch (e) {
+			// L-3：审计永远非阻塞；任何 I/O / 结构异常只记日志，不影响启动。
+			this._appendLog(`插件版本内容审计失败（忽略，不阻断启动）：${String((e as Error)?.message ?? e).slice(0, 160)}`);
 		}
 	}
 
@@ -3756,7 +3845,14 @@ export class DshHostSupervisor extends Disposable {
 		}
 		assertCurrent();
 		const completed = wants.map((w, i) => verified.includes(w.name) ? i : -1).filter(i => i >= 0);
-		if (completed.length) { await this._writeProfileDeps(pluginProfileDir, completed.map(i => wants[i]), completed.map(i => stagedDirs[i]), verified); }
+		if (completed.length) {
+			await this._writeProfileDeps(pluginProfileDir, completed.map(i => wants[i]), completed.map(i => stagedDirs[i]), verified);
+			// P1-1：直装成功的插件来源登记为 bundled-seed（带版本与入口内容哈希）。
+			this._recordBundledPluginSources(pluginProfileDir, verified, 'bundled-seed', name => {
+				const idx = wants.findIndex(w => w.name === name);
+				return idx >= 0 ? wants[idx].bundled : undefined;
+			});
+		}
 		// ★ 2026-10-29：失败必须**进启动失败文案**（`_startupPluginProblems` ⇒ status.pluginProblems）
 		//   ⇒ 渲染侧能看到（真机：35 个插件全没装上 ⇒ 界面只剩 dsh 官方页、且一句提示都没有
 		//   ⇒ 用户以为产品坏了 ✗✗）。⚠ 复用既有通道，不另开一套（两套并行只会各说各话）。
@@ -4874,6 +4970,66 @@ export class DshHostSupervisor extends Disposable {
 	private _entryFingerprint(dir: string): string | undefined {
 		const text = this._readEntryFile(dir);
 		return text === undefined ? undefined : createHash('sha1').update(text).digest('hex').slice(0, 8);
+	}
+
+	/** 插件全目录内容哈希（sha256 hex，P0-3 / P1-1 统一口径，与种子 `computePluginContentHash` 一致；读不到 ⇒ undefined）。 */
+	private _pluginContentHash(dir: string): string | undefined {
+		try {
+			return computePluginContentHash(dir);
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** 写入插件来源账本（失败只记日志，绝不阻断启动/安装）。 */
+	private _recordBundledPluginSources(
+		profileDir: string,
+		names: readonly string[],
+		source: IDshPluginSourceEntry['source'],
+		fallbackVersion?: (name: string) => string | undefined,
+	): void {
+		try {
+			const updates: Record<string, IDshPluginSourceEntry> = {};
+			const updatedAt = new Date().toISOString();
+			for (const name of names) {
+				if (!isBundledRepoPluginName(name)) {
+					continue;
+				}
+				const installedDir = join(profileDir, 'node_modules', ...name.split('/'));
+				const version = this._readPkgVersion(join(installedDir, 'package.json')) ?? fallbackVersion?.(name);
+				if (!version) {
+					continue;
+				}
+				const contentHash = this._pluginContentHash(installedDir);
+				updates[name] = {
+					source,
+					version,
+					...(contentHash ? { contentHash } : {}),
+					updatedAt,
+				};
+			}
+			if (Object.keys(updates).length) {
+				recordPluginSources(profileDir, updates);
+			}
+		} catch (e) {
+			this._appendLog(`plugin-sources ledger 写入失败（忽略）：${String((e as Error)?.message ?? e).slice(0, 160)}`);
+		}
+	}
+
+	/** 种子插件清单（`seedDir/package.json` 的 dependencies 中属于随包仓库插件的条目）。 */
+	private _seedPluginNames(seedDir: string): string[] {
+		try {
+			const manifest = JSON.parse(readFileSync(join(seedDir, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+			return Object.keys(manifest.dependencies ?? {}).filter(name => isBundledRepoPluginName(name));
+		} catch {
+			return [];
+		}
+	}
+
+	/** 从种子同步插件层后，把这批插件来源登记为 bundled-seed（N-1 / N-3：可排除应保留的已装插件）。 */
+	private _recordSeedPluginSources(profileDir: string, seedDir: string, exclude?: ReadonlySet<string>): void {
+		const names = this._seedPluginNames(seedDir).filter(name => !exclude?.has(name));
+		this._recordBundledPluginSources(profileDir, names, 'bundled-seed');
 	}
 
 	private _runDshChecked(node: IResolvedNode, args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<string> {

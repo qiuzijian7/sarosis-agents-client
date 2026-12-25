@@ -1006,7 +1006,7 @@ const TEXT = {
   'setup.feishuBotNotReady': ['应用 {app} 的机器人身份状态是 {status}；用 lark-cli 配置应用密钥。', SETUP_PROBLEMS.feishuBotNotReady[1]],
   'setup.feishuUserIdentity': ['机器人的 lark-cli 允许用户身份（strict mode 为 {mode}）；按 docs/006-deployment.md 给机器人一份 strict mode 为 bot 的单独配置。', SETUP_PROBLEMS.feishuUserIdentity[1]],
   'setup.feishuNoBot': ['飞书机器人接口没有返回机器人的 open_id。', SETUP_PROBLEMS.feishuNoBot[1]],
-  'setup.feishuAppMissing': ['lark-cli 里没有飞书应用 {app} 的 profile，VsSaros Bots 也没有它的 App Secret；先在 Bots 的渠道设置里添加这个应用，或执行 lark-cli profile add --name {app} --app-id {app} --app-secret-stdin。', SETUP_PROBLEMS.feishuAppMissing[1]],
+  'setup.feishuAppMissing': ['lark-cli 里没有飞书应用 {app} 的 profile，VsSaros Bots 也没有它的 App Secret；请先在「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」连接该应用，或执行 lark-cli profile add --name {app} --app-id {app} --app-secret-stdin。', SETUP_PROBLEMS.feishuAppMissing[1]],
   'setup.feishuProfileFailed': ['lark-cli 没能为飞书应用 {app} 添加只允许机器人身份的 profile：{output}', SETUP_PROBLEMS.feishuProfileFailed[1]],
   'setup.feishuAppMismatch': ['lark-cli 的 profile {profile} 属于应用 {actual}，不是 {app}。', SETUP_PROBLEMS.feishuAppMismatch[1]],
   'healthCode.setupPending': ['等待部署检查', HEALTH_TEXT.setupPending],

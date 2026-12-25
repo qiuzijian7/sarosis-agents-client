@@ -1,7 +1,7 @@
 import { isAbsolute, join } from 'node:path';
 import { acquireFileLock, lockFileFor } from '../lock.js';
-import { collectArchiveCandidates } from './kbSessionArchiveCandidates.js';
-import { MAX_ARCHIVE_ITEMS, MAX_ARCHIVE_TURN_BYTES, prepareArchiveItem, publishArchiveItem } from './kbSessionArchiveWriter.js';
+import { collectArchiveCandidates, collectSessionTranscript } from './kbSessionArchiveCandidates.js';
+import { MAX_ARCHIVE_ITEMS, MAX_ARCHIVE_TURN_BYTES, prepareArchiveItem, publishArchiveItem, sessionIngestEnvelopeOf } from './kbSessionArchiveWriter.js';
 
 export const ARCHIVE_RECORD = 'plugin:vssaros/session-archive';
 export const ARCHIVE_PROJECTION = 'vssaros-session-archive';
@@ -33,7 +33,7 @@ function failedItem(error, allowSkip = false) {
 }
 
 /** Single lifecycle observer; the notification itself never waits for filesystem or vault work. */
-export function installSessionArchiveHost(ctx, { archiveState, resolveVault, refreshDerived = async () => {}, python, report = async () => {}, log = () => {} }) {
+export function installSessionArchiveHost(ctx, { archiveState, resolveVault, refreshDerived = async () => {}, enqueueIngest = null, python, report = async () => {}, log = () => {} }) {
 	const sessions = ctx.get('sessions');
 	const persistence = ctx.get('sessionPersistence');
 	const seenStarts = new WeakMap();
@@ -77,6 +77,9 @@ export function installSessionArchiveHost(ctx, { archiveState, resolveVault, ref
 		if (!rootSession(header) || events[0]?.seq !== entry.from || events.at(-1)?.seq !== entry.to) { await archiveState.finish(entry); return; }
 		const candidates = collectArchiveCandidates({ turn: entry.turn, events, directory });
 		const items = [];
+		// ★ P0-4 双轨归档：既有「交付物 → 知识库列表/会话交付」笔记轨一行不改，
+		//   另把「原始轮次 + 交付物原件引用」投给统一幂等异步入库队列（数据源/raw/）。
+		const published = [];
 		const seen = new Set();
 		let remainingBytes = MAX_ARCHIVE_TURN_BYTES;
 		// Include the explicit chat draft when the current turn also contains many files.
@@ -110,9 +113,23 @@ export function installSessionArchiveHost(ctx, { archiveState, resolveVault, ref
 					} finally { await release(); }
 				} catch { indexPending = true; }
 				items.push({ status: 'archived', note: result.note, vaultId: result.vaultId, ...(indexPending ? { indexPending: true } : {}) });
+				published.push({ result, prepared });
 			} catch (error) { items.push(failedItem(error)); }
 		}
 		if (candidates.length > MAX_ARCHIVE_ITEMS) { items.push({ status: 'skipped', reason: 'item-limit' }); }
+		/* ★ P0-4：投递统一入库信封（只追加、幂等、异步、local-only）。
+		   普通问答（无交付物）也由 collectSessionTranscript 采到原始轮次 ⇒ 至少投一份。
+		   失败只记日志，绝不阻断既有会话交付流程。 */
+		const transcript = enqueueIngest ? collectSessionTranscript({ turn: entry.turn, events }) : null;
+		if (enqueueIngest && (published.length || transcript)) {
+			try {
+				const targets = published.length ? published : [{ result: {}, prepared: { key: '' } }];
+				for (const { result, prepared } of targets) {
+					const envelope = sessionIngestEnvelopeOf({ record: entry, item: prepared, result, transcript: transcript?.text || '' });
+					void Promise.resolve(enqueueIngest(envelope)).catch(() => log('archive-unavailable'));
+				}
+			} catch { log('archive-unavailable'); }
+		}
 		if (!active) { return; }
 		await archiveState.finish(entry, items);
 		const attached = sessions?.get?.(entry.sessionId);

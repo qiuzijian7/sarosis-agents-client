@@ -15,10 +15,13 @@
 
 import { nativeIpcBridge } from '../common/nativeBridge.js';
 import {
+	LARK_CLI_BIN,
 	LARK_CLI_INSTALL_CHANNEL,
+	LARK_CLI_RESOLVE_CHANNEL,
 	LARK_CLI_RUN_CHANNEL,
 	LARK_CLI_STATUS_CHANNEL,
 	type ILarkCliExecResult,
+	type ILarkCliResolvedPath,
 	type ILarkCliRunResult,
 	type ILarkCliStatus,
 } from '../common/larkCli.js';
@@ -41,12 +44,41 @@ export async function getLarkCliStatus(): Promise<ILarkCliStatus> {
 			installed: !!r?.installed,
 			version: r?.version,
 			path: r?.path,
+			pathSource: r?.pathSource,
 			latestVersion: r?.latestVersion,
 			error: r?.error,
 		};
 	} catch (err) {
 		return { available: true, installed: false, error: err instanceof Error ? err.message : String(err) };
 	}
+}
+
+/**
+ * 解析主进程实际会用的 lark-cli 路径（官方 DSH profile 优先，找不到才 PATH）。
+ * 永不抛；桥不可用 / 失败返回 undefined，由调用方回落裸名。
+ */
+export async function resolveLarkCliPath(): Promise<Partial<ILarkCliResolvedPath>> {
+	const bridge = nativeIpcBridge();
+	if (!bridge?.ipcRenderer?.invoke) { return {}; }
+	try {
+		const r = await bridge.ipcRenderer.invoke(LARK_CLI_RESOLVE_CHANNEL) as
+			{ ok?: boolean; path?: string; pathSource?: ILarkCliResolvedPath['pathSource'] } | undefined;
+		return r?.ok && r.path ? { path: r.path, pathSource: r.pathSource } : {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * 渲染层统一入口：配置留空/默认 `lark-cli` 时自动解析成官方 profile 里的真实路径；
+ * 用户显式填了自定义路径/文件名则原样尊重。永不抛。
+ */
+export async function resolveLarkCliExecutable(configuredPath?: string): Promise<string> {
+	const given = String(configuredPath ?? '').trim();
+	const isDefault = !given || given === LARK_CLI_BIN;
+	if (!isDefault) { return given; }
+	const resolved = await resolveLarkCliPath();
+	return resolved.path || given || LARK_CLI_BIN;
 }
 
 /**

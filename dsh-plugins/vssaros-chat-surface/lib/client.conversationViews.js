@@ -2115,7 +2115,7 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			"把 IM 会话绑定到这个 Bot；一条绑定 = 一个应用 + 一个 chat_id。",
 			"只有人能创建 / 修改 / 删除，模型不能代劳。",
 			"入站白名单留空 = 拒绝所有入站（fail-closed）。",
-			"飞书可在此选应用或添加新应用。",
+			"飞书凭证统一由官方连接器管理：请先在「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」连接；此处只填业务绑定字段。",
 			"群策略 groupPolicy 默认 open：群里仍需 @ 机器人。",
 		];
 		const B = {
@@ -2226,7 +2226,7 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 			const [err, setErr] = react.useState("");
 			/* ★ 2026-11-10：保存/创建的成功反馈要看得见（原来只有错误，成功也像「没反应」）。 */
 			const [notice, setNotice] = react.useState("");
-			const [form, setForm] = react.useState({ platform: "", chatId: "", chatType: "group", direction: "both", allowFrom: "", groupPolicy: "", appId: "", newAppId: "", newAppSecret: "", newAppName: "" });
+			const [form, setForm] = react.useState({ platform: "", chatId: "", chatType: "group", direction: "both", allowFrom: "", groupPolicy: "", appId: "" });
 			// ★ 方案 A：新建表单默认折叠（右栏 380px 里不再一上来就铺 8 个字段）
 			const [showNew, setShowNew] = react.useState(false);
 			const [expandedId, setExpandedId] = react.useState("");
@@ -2273,82 +2273,63 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				);
 			};
 			// `onChange` 可注入：新建表单默认写 form，已绑定 item 的编辑面板写 editDraft。
+			// ★ 2026-12-25 R1 整改 L-1：data-* 属性名统一全小写（避免 React 对含大写字母自定义属性的 DOM 警告）。
 			const input = (key, value, placeholder, type, onChange) => react.createElement("input", {
 				style: B.input,
 				type: type || "text", value: value, placeholder: placeholder || "", disabled: !!busy,
-				["data-vssaros-botbind-" + key]: "1",
+				["data-vssaros-botbind-" + String(key).toLowerCase()]: "1",
 				onChange: onChange || ((e) => set(key, e && e.target ? e.target.value : "")),
 			});
 			const select = (key, value, options, onChange) => react.createElement("select", {
 				style: B.input,
-				value: value, disabled: !!busy, ["data-vssaros-botbind-" + key]: "1",
+				value: value, disabled: !!busy, ["data-vssaros-botbind-" + String(key).toLowerCase()]: "1",
 				onChange: onChange || ((e) => set(key, e && e.target ? e.target.value : "")),
 			}, options.map((o) => react.createElement("option", { key: o.value, value: o.value, disabled: !!o.disabled }, o.label)));
 			const platformOptions = defs.map((d) => ({
 				value: String(d.key), label: String(d.label || d.key) + (d.implemented === false ? "（暂未接入）" : ""),
 			}));
-			/* ★ 2026-11-10（用户要求：飞书应用选择并入 Channel 绑定，移除独立「飞书配置」卡）：
-			   数据源 = GET /x/agents/api/bindings 的 feishuApps（describeFeishuApps 掩码视图，
-			   只有 hasSecret / name，绝不含 secret 明文）。空 = 默认应用；__new__ = 就地新增。 */
+			/* ★ 2026-12-25 统一飞书连接器：数据源 = GET /x/agents/api/bindings 的 feishuApps（describeFeishuApps 掩码视图，
+			   含官方连接器 source:'official' / connected / phase；绝不含 secret 明文）。空 = 默认应用；
+			   不再提供就地新增 App ID / App Secret 的入口。 */
 			const feishuApps = Array.isArray(data.feishuApps) ? data.feishuApps : [];
 			const appLabel = (id) => {
 				if (!id) { return "默认应用"; }
 				const a = feishuApps.find((x) => String(x.appId) === String(id));
 				return a && a.name ? String(a.name) : String(id);
 			};
-			/* ★ 2026-11-11（用户要求）：下拉首项统一叫「默认应用」，不再使用废弃的内置应用名。 */
-			const appOptions = [{ value: "", label: "默认应用" }].concat(
-				feishuApps.filter((a) => !a.isDefault).map((a) => ({
-					value: String(a.appId || ""), disabled: !a.hasSecret,
-					label: (a.name ? String(a.name) + " · " : "") + String(a.appId || "") + (a.hasSecret ? "" : "（缺 App Secret）"),
-				}))
-			);
-			appOptions.push({ value: "__new__", label: "+ 添加新应用（App ID / App Secret）" });
-			/**
-			 * 保存新应用并选用，返回 appId（失败返回 null）。
-			 *
-			 * ★ 2026-11-10（真机「点了创建绑定没反应」）：原来选了「+ 添加新应用」时创建按钮被
-			 *   静默 disabled，界面上没有任何说明；用户填完 App ID / Secret 后点创建完全无响应。
-			 *   ⇒ 现在做成可被创建流程复用的异步函数：创建绑定时自动先跑这一步。
-			 */
-			const addApp = async () => {
-				const id = String(form.newAppId || "").trim();
-				const secret = String(form.newAppSecret || "").trim();
-				if (!/^cli_[A-Za-z0-9]{4,64}$/.test(id) || !secret) {
-					setErr("请填合法 App ID（cli_…）与 App Secret"); return null;
-				}
-				/* 内置默认应用不能再新增一份（后端 saveFeishuApp 会 409）：先说清出处，别让用户白填。 */
-				const def = feishuApps.find((a) => a.isDefault);
-				if (def && id === String(def.appId || "").trim()) {
-					setErr("这是当前默认应用：请在上面的「应用」下拉里直接选「默认应用」，不用新增。");
-					return null;
-				}
-				setBusy("app"); setErr(""); setNotice("");
-				try {
-					await postJson("/x/agents/api/bindings", {
-						actor: { kind: "human" }, action: "feishu-app", appId: id,
-						appSecret: secret, name: String(form.newAppName || "").trim(),
-					});
-					set("newAppId", ""); set("newAppSecret", ""); set("newAppName", "");
-					set("appId", id); reload();
-					setNotice("✓ 已保存应用 " + id + " 并选用");
-					return id;
-				} catch (e) {
-					setErr(String((e && e.message) || e));
-					return null;
-				} finally {
-					setBusy("");
-				}
-			};
-			/* ★ 只允许「没选平台 / 没填 chat_id / 正在忙」禁用创建按钮；
-			   选了「+ 添加新应用」不再禁用（改为点击时自动先保存应用）。 */
+			/* ★ 2026-12-25 统一飞书连接器：应用凭证统一由官方连接器 @deepseek-ai/dsh-feishu 管理，
+			   本卡片不再渲染飞书应用选择 / 新增应用入口；新建与编辑绑定时 appId 一律留空复用官方默认账号。 */
+			const officialApp = feishuApps.find((a) => a && String(a.source || "") === "official") || null;
+			const officialPhase = officialApp
+				? String(officialApp.phase || (officialApp.connected === true ? "connected" : "unconfigured"))
+				: "";
+			const officialConnected = !!(officialApp && (officialApp.connected === true || officialPhase === "connected"));
+			const officialUserName = officialApp ? String(officialApp.userName || officialApp.name || "") : "";
+			const officialAppId = officialApp ? String(officialApp.appId || "") : "";
+			/* ★ 2026-12-25 R1 整改 B-1：官方未连接但本机仍有历史本地凭据（dsh/config/env/dsh-app）时，
+			   不再笼统显示未连接而让用户以为无路可走：明确说明官方连接器状态 + 历史凭据仍可回落 + 迁移引导。 */
+			const legacyApp = officialConnected ? null : (feishuApps.find((a) => {
+				const src = String((a && a.source) || "");
+				return src === "dsh" || src === "config" || src === "env" || src === "dsh-app";
+			}) || null);
+			const legacyAppId = legacyApp ? String(legacyApp.appId || legacyApp.name || "") : "";
+			const officialText = officialConnected
+				? "飞书已连接（官方连接器 @deepseek-ai/dsh-feishu）"
+					+ (officialUserName ? "：" + officialUserName : "")
+					+ (officialAppId ? " · 应用 " + officialAppId : "")
+					+ "。绑定直接复用官方默认账号，无需在本页填写或选择应用；登录或更换应用请到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」。"
+				: legacyApp
+					? "飞书官方连接器尚未连接（当前状态：" + (officialPhase || "unconfigured") + "）；检测到历史本地凭据"
+						+ (legacyAppId ? "（应用 " + legacyAppId + "）" : "")
+						+ "，绑定仍可回落到该历史凭据使用。建议到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」完成连接；绑定直接复用官方默认账号，无需在本页填写 App ID / App Secret。"
+					: "飞书尚未连接：请到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」连接（当前状态："
+						+ (officialPhase || "unconfigured")
+						+ "）。绑定直接复用官方默认账号，无需在本页填写 App ID / App Secret。";
+			/* ★ 只允许「没选平台 / 没填 chat_id / 正在忙」禁用创建按钮。 */
 			const createDisabled = !!busy || !String(form.chatId || "").trim() || !form.platform;
-			/* 显式传 appId：set("appId", id) 是异步的，不能在这一轮闭包里读还没刷新的 form。 */
-			const createBody = (appIdOverride) => ({
+			const createBody = () => ({
 				action: "create", targetKind: targetKind, targetId: agentId, platform: form.platform,
-				...(form.platform === "feishu" && String(appIdOverride ?? form.appId)
-					&& String(appIdOverride ?? form.appId) !== "__new__"
-					? { appId: String(appIdOverride ?? form.appId) } : {}),
+				...(form.platform === "feishu" ? { appId: "" } : {}),
 				...(form.platform === "feishu" && groupPolicyOptions.length ? { groupPolicy: groupPolicyValue } : {}),
 				chatId: String(form.chatId || "").trim(), chatType: form.chatType, direction: form.direction,
 				allowFrom: String(form.allowFrom || "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean),
@@ -2372,7 +2353,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					direction: ["both", "in", "out"].indexOf(d) >= 0 ? d : "both",
 					groupPolicy: groupPolicyOptions.some((o) => o.value === gp) ? gp
 						: String((groupPolicyDef && groupPolicyDef.default) || (groupPolicyOptions[0] && groupPolicyOptions[0].value) || ""),
-					appId: String(b.appId || ""),
 					allowFrom: Array.isArray(b.allowFrom) ? b.allowFrom.join(", ") : String(b.allowFrom || ""),
 				});
 			};
@@ -2391,7 +2371,8 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					allowFrom: String(editDraft.allowFrom || "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean),
 				};
 				if (String(b.platform) === "feishu") {
-					editPatch.appId = String(editDraft.appId || "");
+					// ★ 2026-12-25 统一飞书连接器：编辑不再选择应用，appId 留空复用官方默认账号。
+					editPatch.appId = "";
 					if (groupPolicyOptions.length && editDraft.groupPolicy) { editPatch.groupPolicy = String(editDraft.groupPolicy); }
 				}
 				run(editPatch, "edit:" + id);
@@ -2461,7 +2442,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				]);
 				if (!expanded) { return row; }
 				const ed = editDraft;
-				const editOptions = appOptions.filter((o) => o.value !== "__new__");
 				const panel = react.createElement("div", {
 					key: "edit:" + id, style: Object.assign({}, B.form, { marginTop: -2, marginBottom: 6,
 						padding: "8px 10px", border: "1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.35))",
@@ -2471,7 +2451,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 					fieldRow("chat_id", input("edit-chatId", ed.chatId, "oc_… / ou_…", undefined, onEdit("chatId")),
 						react.createElement(BotbindTip, { key: "t", name: "editChatId", label: "chat_id 说明", left: true },
 							hintOf(b.platform) || "飞书群填 oc_…、私聊填 ou_…。")),
-					b.platform === "feishu" ? fieldRow("应用", select("edit-appId", ed.appId, editOptions, onEdit("appId"))) : null,
 					fieldRow("类型", select("edit-chatType", ed.chatType, [{ value: "group", label: "群聊（需 @ 机器人）" }, { value: "p2p", label: "私聊" }], onEdit("chatType"))),
 					b.platform === "feishu" && groupPolicyOptions.length
 						? fieldRow("群策略", select("edit-group-policy", ed.groupPolicy, groupPolicyOptions, onEdit("groupPolicy")),
@@ -2510,6 +2489,12 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 						"aria-label": "刷新", title: "刷新", onClick: () => reload() }, bindIcon("refresh", 14)),
 				])),
 				state.error ? react.createElement("div", { key: "le", style: Object.assign({}, C.err, { marginTop: 6 }) }, "读取失败：" + String(state.error)) : null,
+				// ★ 2026-12-25 统一飞书连接器：展示官方 @deepseek-ai/dsh-feishu 连接状态与引导（不渲染 undefined）
+				react.createElement("div", {
+					key: "official", style: Object.assign({}, C.tiny, { marginTop: 6, lineHeight: 1.55 }),
+					"data-vssaros-feishu-official": officialConnected ? "connected" : (officialPhase || "unconfigured"),
+					"data-vssaros-feishu-legacy": legacyApp ? "1" : "0",
+				}, officialText),
 				// ★ 卡片级错误：编辑保存失败时表单已收起，错误仍要看得见（不能只挂在展开的表单里）
 				err ? react.createElement("div", { key: "e", style: Object.assign({}, C.err, { marginTop: 6 }) }, err) : null,
 				notice ? react.createElement("div", { key: "n", style: Object.assign({}, C.tiny, { marginTop: 6 }),
@@ -2523,19 +2508,6 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 				}, showNew ? "− 收起" : "+ 新建绑定"),
 				showNew ? react.createElement("div", { key: "form", style: B.form }, kids([
 					fieldRow("平台", select("platform", form.platform, platformOptions)),
-					form.platform === "feishu" ? fieldRow("应用", select("appId", form.appId, appOptions)) : null,
-					form.platform === "feishu" && form.appId === "__new__"
-						? react.createElement("div", { key: "newapp", style: B.form }, kids([
-							input("newAppId", form.newAppId, "cli_…（开放平台 → 凭证与基础信息）"),
-							input("newAppSecret", form.newAppSecret, "App Secret（只写不读）", "password"),
-							input("newAppName", form.newAppName, "名称（可选）"),
-							react.createElement("button", {
-								key: "addapp", type: "button", style: C.btn,
-								"data-vssaros-botbind-add-app": "1", disabled: !!busy, onClick: addApp,
-							}, busy === "app" ? "添加中…" : "保存应用并选用"),
-							react.createElement("div", { key: "newhint", style: C.tiny },
-								"也可以直接点最下面的创建按钮：会先保存这个应用，再创建绑定。默认应用请直接在「应用」下拉里选「默认应用」。"),
-						])) : null,
 					fieldRow("chat_id", input("chatId", form.chatId, "oc_… / ou_…"),
 						react.createElement(BotbindTip, { key: "t", name: "chatId", label: "chat_id 说明", left: true },
 							hintOf(form.platform) || "飞书群填 oc_…、私聊填 ou_…；在「设置 — 渠道」展开飞书管理可复制。")),
@@ -2555,21 +2527,9 @@ err ? react.createElement("div", { key: "err", style: C.err }, err) : null,
 							createDisabled ? { opacity: 0.45, cursor: "not-allowed" } : {}),
 						"data-vssaros-botbind-create": "1",
 						disabled: createDisabled,
-						title: createDisabled ? "先选平台并填 chat_id"
-							: (form.platform === "feishu" && form.appId === "__new__" ? "会先保存上面的新应用，再创建绑定" : ""),
-						onClick: () => { void (async () => {
-							let appId = form.appId;
-							/* ★ 选了「+ 添加新应用」⇒ 一步到位：先存应用，再用它的 id 建绑定。
-							   addApp 失败已就地写明原因（含内置默认应用不能重复添加），这里直接停。 */
-							if (form.platform === "feishu" && appId === "__new__") {
-								const saved = await addApp();
-								if (!saved) { return; }
-								appId = saved;
-							}
-							run(createBody(appId), "create");
-						})(); },
-					}, busy === "create" ? "创建中…"
-						: (form.platform === "feishu" && form.appId === "__new__" ? "保存应用并创建绑定" : "创建绑定")),
+						title: createDisabled ? "先选平台并填 chat_id" : "",
+						onClick: () => { run(createBody(), "create"); },
+					}, busy === "create" ? "创建中…" : "创建绑定"),
 				])) : null,
 			]));
 		}

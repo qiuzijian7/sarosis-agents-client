@@ -11,7 +11,7 @@
  *
  * 跑法：node dsh-plugins/vssaros-kb/scripts/check-kb-write-guards.mjs
  */
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,6 +103,16 @@ const secret = join(outside, 'secret.md').replace(/\\/g, '/');
 	check('自动生成了备份', (r.json?.backup ?? '') !== '' && existsSync(r.json.backup));
 }
 
+// ── 1b. Windows 盘符大小写回归（R1 整改 H-1①）─────────────────
+{
+	const flipped = docA.replace(/^[A-Za-z]:/, m => /[a-z]/.test(m[0]) ? m.toUpperCase() : m.toLowerCase());
+	const r = await call('POST', '/x/kb/api/doc', JSON.stringify({ uri: flipped, text: '# a\n\n盘符大小写回归\n' }));
+	if (process.platform === 'win32') {
+		check('大写/小写盘符变形写入不被大小写敏感预检误拦（200）', r.status === 200, `status=${r.status} err=${r.json?.error ?? ''}`);
+		check('盘符大小写变形：内容真的落盘', readFileSync(docA, 'utf8').includes('盘符大小写回归'));
+	}
+}
+
 // ── 2. 库区只读 ─────────────────────────────────────────────
 {
 	const before = readFileSync(docB, 'utf8');
@@ -179,11 +189,28 @@ const secret = join(outside, 'secret.md').replace(/\\/g, '/');
 
 // ── 8. 附件读取的围栏 ───────────────────────────────────────
 {
+	// ★ 2026-12-25（P0-2）：同源资产路由改为区分 400（非法扩展名）/403（越界）/404（不存在），
+	//   判据是"被拒且不是 2xx"，不再钉死 404（详见 core/kbAssetGateway.js 的 fail-closed 围栏）。
 	const leak = await call('GET', '/x/kb/api/asset?uri=' + encodeURIComponent(secret));
-	check('asset：库外路径被拒（404）', leak.status === 404, `status=${leak.status}`);
+	check('asset：库外路径被拒（403/404，严格围栏）', leak.status === 403 || leak.status === 404, `status=${leak.status}`);
 
 	const good = await call('GET', '/x/kb/api/asset?uri=' + encodeURIComponent(docA.replace(/\.md$/, '.md')));
-	check('asset：非白名单类型被拒（.md 不是素材 ⇒ 404）', good.status === 404, `status=${good.status}`);
+	check('asset：非白名单类型被拒（.md 不是素材 ⇒ 400/404）', good.status === 400 || good.status === 404, `status=${good.status}`);
+}
+
+// ── 9. R1 整改 L-1：二次 decode 与超大状态码 ────────────────────────────────
+{
+	const pct = join(notesDir, '100%.png').replace(/\\/g, '/');
+	writeFileSync(pct, 'PCT', 'utf8');
+	const r = await call('GET', '/x/kb/api/asset?uri=' + encodeURIComponent(pct));
+	check('asset：含字面 % 的文件名不再被二次 decode 误拒（200）', r.status === 200, `status=${r.status}`);
+
+	const big = join(notesDir, 'oversize.mp4').replace(/\\/g, '/');
+	writeFileSync(big, Buffer.alloc(32 * 1024 * 1024 + 1, 0));
+	try {
+		const over = await call('GET', '/x/kb/api/asset?uri=' + encodeURIComponent(big));
+		check('asset：超过大小上限返回 413（不是 404）', over.status === 413, `status=${over.status}`);
+	} finally { rmSync(big, { force: true }); }
 }
 
 console.log('\n' + '='.repeat(60));

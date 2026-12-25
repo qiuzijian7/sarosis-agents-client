@@ -145,6 +145,8 @@ export class AgentSettingsEditorPane extends EditorPane {
 	// ★ 2026-10-12：飞书 CLI 的 13 个字段（状态/各 DOM 容器/忙碌与轮询标志）已随整块迁到
 	//   `browser/larkCliSection.ts` 的 `LarkCliSection` —— 宿主只留 `_larkCliSectionInstance`，
 	//   别再往这里加"飞书 CLI 相关状态" ✗（否则又会长回去）。
+	// ★ 2026-12-25：统一飞书连接器 —— CLI 路径解析（官方 DSH profile 的 @deepseek-ai/dsh-feishu
+	//   自带 lark-cli，找不到再回落 PATH）与文案改动都在 `common/larkCli.ts` / `larkCliSection.ts`。
 
 	/** 版本 / 商城版本区块（外提到 `agentVersionsSection.ts`，2026-10-12）。 */
 	private _versionsSection: AgentVersionsSection | undefined;

@@ -154,6 +154,128 @@ export const RAW_SUBDIR = 'raw';
 /** 原始素材区相对 vault 根的路径（`数据源/raw`）。 */
 export const RAW_DIR = `${LIBRARY_DIR}/${RAW_SUBDIR}`;
 
+/* ──────────────────────────────────────────────────────────────────────────
+ * ★ 2026-12-25（P1-1，评审 §5.1 / §5.1.2 / §6.1）：四层数据架构目录规范。
+ *
+ *   L0 数据源/raw                 原始证据层：只追加、不可变、内容寻址
+ *   L1 知识库列表（wiki 语义层）  规范知识层：人工可编辑，自动写必须经写网关
+ *   L2 .kb/framework             框架本体层：机器可读图/本体/审核队列（事实源）
+ *      + 知识库列表/知识体系.md   由框架生成/校对的人类可读 MOC
+ *   L3 知识库列表/study-docs     学习文档交付层：可由 L0/L1/L2 重建
+ *
+ * 兼容口径（§5.1.3）：`wiki` 是**逻辑**层，不强制物理化 ——
+ *   `知识库列表/wiki/`（新规范）、`知识库列表/<topic>/`、`知识库列表/会话交付/`
+ *   全部按 L1 处理，既有 wikilink 与路由一行不改。legacy `库` / `笔记` 只读兼容一个阶段，
+ *   **禁止任何新写入落 legacy 目录**（`isLegacyLayerPath` / `assertWritableLayer`）。
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** 框架本体层（机器可读事实源）相对 vault 根的路径。 */
+export const FRAMEWORK_DIR = '.kb/framework';
+/** L2 的人类可读 MOC（由框架图生成/校对，不让 LLM 自由重写结构）。 */
+export const MOC_FILE = `${NOTES_DIR}/知识体系.md`;
+/** L3 学习文档交付层。 */
+export const STUDY_DOCS_DIR = `${NOTES_DIR}/study-docs`;
+/** L1 的新规范 wiki 物理路径（逻辑层兼容，见上）。 */
+export const WIKI_DIR = `${NOTES_DIR}/wiki`;
+
+/** 四层目录常量（唯一真源；所有插件请复用常量，不要再拼字面量）。 */
+export const LAYER_DIRS = Object.freeze({
+	L0: RAW_DIR,
+	L1: NOTES_DIR,
+	L1_WIKI: WIKI_DIR,
+	L2: FRAMEWORK_DIR,
+	L2_MOC: MOC_FILE,
+	L3: STUDY_DOCS_DIR,
+	LEGACY_LIBRARY: LIBRARY_DIR_LEGACY,
+	LEGACY_NOTES: NOTES_DIR_LEGACY,
+});
+
+/** 层间依赖：单向 L0 → L1 → L2 → L3（§5.1.2 不变量 2）。 */
+export const LAYER_ORDER = Object.freeze(['L0', 'L1', 'L2', 'L3']);
+
+/** 归一化成 `/`、去 `./` 与结尾 `/`（纯字符串运算，不碰 fs）。 */
+const layerRel = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+
+/**
+ * 把一个 **vault 相对路径**归类到四层（或 legacy / unknown）。
+ * 纯函数、确定性；`writable=false` 表示该层只读或不在治理范围。
+ * @returns {{ layer: string, dir: string, writable: boolean, legacy: boolean, reason: string }}
+ */
+export function classifyVaultLayer(rel) {
+	const p = layerRel(rel);
+	if (!p || p.split('/').some(seg => seg === '..')) {
+		return { layer: 'unknown', dir: '', writable: false, legacy: false, reason: '路径无效' };
+	}
+	// legacy 必须在前：`库/raw` 命中 L0 会误判为新写入 ⇒ 只读兼容的底线。
+	if (p === LIBRARY_DIR_LEGACY || p.startsWith(LIBRARY_DIR_LEGACY + '/')) {
+		return { layer: 'legacy', dir: LIBRARY_DIR_LEGACY, writable: false, legacy: true, reason: '存量「库」只读兼容（legacy）' };
+	}
+	if (p === NOTES_DIR_LEGACY || p.startsWith(NOTES_DIR_LEGACY + '/')) {
+		return { layer: 'legacy', dir: NOTES_DIR_LEGACY, writable: false, legacy: true, reason: '存量「笔记」只读兼容（legacy）' };
+	}
+	if (p === FRAMEWORK_DIR || p.startsWith(FRAMEWORK_DIR + '/')) {
+		return { layer: 'L2', dir: FRAMEWORK_DIR, writable: true, legacy: false, reason: '框架本体层（机器事实源）' };
+	}
+	if (p === MOC_FILE) {
+		return { layer: 'L2', dir: MOC_FILE, writable: true, legacy: false, reason: '框架生成/校对的 MOC' };
+	}
+	if (p === STUDY_DOCS_DIR || p.startsWith(STUDY_DOCS_DIR + '/')) {
+		return { layer: 'L3', dir: STUDY_DOCS_DIR, writable: true, legacy: false, reason: '学习文档交付层（可重建）' };
+	}
+	if (p === RAW_DIR || p.startsWith(RAW_DIR + '/')) {
+		return { layer: 'L0', dir: RAW_DIR, writable: true, legacy: false, reason: '原始证据层（只追加）' };
+	}
+	if (p === NOTES_DIR || p.startsWith(NOTES_DIR + '/')) {
+		return { layer: 'L1', dir: NOTES_DIR, writable: true, legacy: false, reason: '规范知识层（wiki 语义）' };
+	}
+	return { layer: 'unknown', dir: '', writable: false, legacy: false, reason: '不在四层治理范围内' };
+}
+
+/** legacy 目录判据（§5.1.3「legacy 名称退场」：新增测试禁止新写入出现 legacy 目录）。 */
+export function isLegacyLayerPath(rel) { return classifyVaultLayer(rel).legacy; }
+
+/** 写前哨兵：legacy / 未知层一律拒（返回可读原因，不抛）。 */
+export function assertWritableLayer(rel) {
+	const info = classifyVaultLayer(rel);
+	if (info.writable && !info.legacy) { return { ok: true, layer: info.layer, why: '' }; }
+	return { ok: false, layer: info.layer, why: info.legacy ? `禁止新写入 legacy 目录：${rel}` : info.reason };
+}
+
+/** 把 (vaultRoot, rel) 解析成层内绝对路径（纯字符串；拒 `..` / 绝对路径 / 越层）。 */
+export function resolveLayerPath(vaultRoot, rel, expectedLayer = '') {
+	const root = rawTrimTrailing(rawSlashes(vaultRoot));
+	const p = layerRel(rel);
+	if (!p || p.split('/').some(seg => seg === '..') || /^[a-zA-Z]:\//.test(p) || p.startsWith('/')) {
+		return { why: '路径无效' };
+	}
+	const info = classifyVaultLayer(p);
+	if (info.layer === 'unknown' || info.legacy) { return { why: info.reason, layer: info.layer }; }
+	if (expectedLayer && info.layer !== expectedLayer) { return { why: `不属于 ${expectedLayer} 层`, layer: info.layer }; }
+	return { abs: `${root}/${p}`, rel: p, layer: info.layer, why: '' };
+}
+
+/**
+ * 确保四层物理目录就位（L0/L1/L1_WIKI/L2/L3；**不创建任何 legacy 目录**）。
+ * `mkdir` 可注入（默认懒加载 `node:fs/promises` ⇒ 本模块 import 期仍零 I/O）。
+ * @returns `{ created: string[], skipped: string[] }`（相对 vault 根，顺序稳定）
+ */
+export async function ensureFourLayerDirs(vaultRoot, { mkdir } = {}) {
+	const mk = typeof mkdir === 'function' ? mkdir : (await import('node:fs/promises')).mkdir;
+	const root = rawTrimTrailing(rawSlashes(vaultRoot));
+	const dirs = [LAYER_DIRS.L0, LAYER_DIRS.L1, LAYER_DIRS.L1_WIKI, LAYER_DIRS.L2, LAYER_DIRS.L3];
+	const created = [];
+	const skipped = [];
+	for (const dir of dirs) {
+		const check = assertWritableLayer(dir);
+		if (!check.ok) { skipped.push(dir); continue; }
+		try {
+			await mk(`${root}/${dir}`, { recursive: true });
+			created.push(dir);
+		} catch { skipped.push(dir); }
+	}
+	return { created, skipped };
+}
+
 /** 归一化成分隔符 `/`（Windows 上是反斜杠 ⇒ 比对前必须归一 ✓）。 */
 const rawSlashes = (p) => String(p ?? '').replace(/\\/g, '/');
 /** 去掉结尾多余的 `/`（`C:/a/` ⇒ `C:/a` ✓），但保留根 `/` ✓。 */

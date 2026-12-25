@@ -38,20 +38,99 @@ export function oneLine(value) {
 }
 
 /**
- * 从本包位置推 profile 根，再找官方 CLI 的 bin。
- * 真机形态：<profile>/node_modules/@vssaros/dsh-agents/lib/adapters/… → <profile>/node_modules/@larksuite/cli/bin/…
+ * 官方 `lark-cli auth status --verify --json` 的四态解析（对齐 @deepseek-ai/dsh-feishu）：
+ *   · connected     user.available === true && user.verified === true
+ *   · signed-out    user.status ∈ { missing, not_configured, needs_refresh }
+ *   · unverified    user 存在但未通过服务端校验（或状态未知）
+ *   · unconfigured  未配置应用（含 `{ok:false,error:{subtype:'not_configured'}}`）或非 JSON
+ * 纯函数：不 spawn、不联网，便于测试与 UI 自查。
+ * 绝不包含 token / secret；只取公开的 userName / openId / appId。
  */
-export function officialCliPathFrom(filePath) {
+const AUTH_SIGNED_OUT = new Set(['missing', 'not_configured', 'needs_refresh']);
+
+export function parseLarkAuthStatus(stdout) {
+	const shell = {
+		connected: false, configured: false, phase: 'unconfigured',
+		appId: '', userName: '', openId: '', verified: false, identity: '', error: '',
+	};
+	let v = null;
+	try { v = JSON.parse(String(stdout ?? '')); } catch { return { ...shell, error: 'invalid-json' }; }
+	if (!v || typeof v !== 'object' || Array.isArray(v)) { return { ...shell, error: 'invalid-json' }; }
+	if (v.ok === false) {
+		const err = v.error && typeof v.error === 'object' ? v.error : {};
+		const subtype = String(err.subtype ?? '').trim();
+		const message = String(err.message ?? '').trim();
+		return { ...shell, error: message || subtype || 'not-configured' };
+	}
+	const appId = String(v.appId ?? '').trim();
+	const user = v.identities && typeof v.identities === 'object'
+		&& v.identities.user && typeof v.identities.user === 'object' ? v.identities.user : {};
+	const userName = String(user.userName ?? '').trim();
+	const openId = String(user.openId ?? '').trim();
+	const verified = user.verified === true;
+	if (!appId) {
+		return { ...shell, userName, openId, verified };
+	}
+	if (user.available === true && verified) {
+		return {
+			connected: true, configured: true, phase: 'connected',
+			appId, userName, openId, verified: true,
+			identity: String(v.identity ?? 'user'), error: '',
+		};
+	}
+	const status = String(user.status ?? '').trim();
+	const phase = AUTH_SIGNED_OUT.has(status) ? 'signed-out' : 'unverified';
+	return {
+		connected: false, configured: false, phase,
+		appId, userName, openId, verified,
+		identity: String(v.identity ?? ''), error: '',
+	};
+}
+
+/**
+ * 从本包位置推 profile 根，再列出官方 CLI 的 bin 候选（覆盖 pnpm 三种落点）：
+ *   ① <profile>/node_modules/.ignored/@larksuite/cli/bin/…
+ *   ② <profile>/node_modules/@deepseek-ai/dsh-feishu/node_modules/@larksuite/cli/bin/…
+ *   ③ <profile>/node_modules/@larksuite/cli/bin/…
+ * 真机形态：<profile>/node_modules/@vssaros/dsh-agents/lib/adapters/… → <profile>/node_modules/…
+ */
+export function officialCliPathCandidatesFrom(filePath) {
 	const s = String(filePath ?? '');
 	const marker = sep + 'node_modules' + sep;
 	const idx = s.lastIndexOf(marker);
-	if (idx <= 0) { return ''; }
-	return join(s.slice(0, idx), 'node_modules', '@larksuite', 'cli', 'bin', EXE_NAME);
+	if (idx <= 0) { return []; }
+	const root = s.slice(0, idx);
+	return [
+		join(root, 'node_modules', '.ignored', '@larksuite', 'cli', 'bin', EXE_NAME),
+		join(root, 'node_modules', '@deepseek-ai', 'dsh-feishu', 'node_modules', '@larksuite', 'cli', 'bin', EXE_NAME),
+		join(root, 'node_modules', '@larksuite', 'cli', 'bin', EXE_NAME),
+	];
 }
 
-/** 解析可执行文件：注入 > 环境变量 > 官方包位置 > PATH 名。 */
+export function officialCliPathFrom(filePath) {
+	const list = officialCliPathCandidatesFrom(filePath);
+	return list.length ? list[list.length - 1] : '';
+}
+
+/** 在 PATH 上解析真实的 lark-cli 可执行文件（返回绝对路径；找不到返回 ''）。 */
+async function resolvePathLarkCli(env, exists, platform) {
+	const raw = String(env.PATH ?? env.Path ?? env.path ?? '');
+	if (!raw) { return ''; }
+	const names = platform === 'win32' ? ['lark-cli.exe'] : ['lark-cli'];
+	const dirs = raw.split(platform === 'win32' ? ';' : ':').map((d) => d.trim()).filter(Boolean);
+	for (const dir of dirs) {
+		for (const name of names) {
+			const cand = join(dir, name);
+			if (await exists(cand).catch(() => false)) { return cand; }
+		}
+	}
+	return '';
+}
+
+/** 解析可执行文件：注入 > 环境变量 > 官方包位置（3 种 pnpm 落点）> PATH 上的真实绝对路径 > 裸名兜底。 */
 export async function resolveOfficialCli(executable, deps = {}) {
 	const env = deps.env || process.env;
+	const platform = deps.platform || process.platform;
 	const exists = deps.exists || (async (p) => {
 		try { await access(p, constants.X_OK); return true; } catch { return false; }
 	});
@@ -59,12 +138,15 @@ export async function resolveOfficialCli(executable, deps = {}) {
 		String(executable ?? '').trim(),
 		String(env.LARK_CLI_PATH ?? '').trim(),
 		String(env.VSSAROS_LARK_CLI_PATH ?? '').trim(),
-		officialCliPathFrom(deps.selfPath || fileURLToPath(import.meta.url)),
+		...officialCliPathCandidatesFrom(deps.selfPath || fileURLToPath(import.meta.url)),
 	].filter(Boolean);
 	for (const p of candidates) {
 		if (await exists(p).catch(() => false)) { return p; }
 	}
-	/* PATH 兜底：不由本层 spawn .cmd，交给宿主 shell 语义；返回裸名让错误可诊断。 */
+	/* PATH 兜底：解析成真实绝对路径 ⇒ 状态检查与事件流启动对同一个可执行文件达成一致。 */
+	const onPath = await resolvePathLarkCli(env, exists, platform);
+	if (onPath) { return onPath; }
+	/* 实在找不到：返回裸名让错误可诊断（checkOfficialAccount 会失败，transport 也会拒绝启动）。 */
 	return 'lark-cli';
 }
 
@@ -149,17 +231,77 @@ export function runOfficialCli({ executable, args = [], timeoutMs = 30_000, stdi
 	});
 }
 
-/** 解析 config show 的 JSON（appId / profile；appSecret 打码，不读明文）。 */
-export async function resolveOfficialAccount({ executable } = {}) {
-	const r = await runOfficialCli({ executable, args: ['config', 'show'], timeoutMs: 15_000 });
-	let body = null;
-	try { body = JSON.parse(r.stdout); } catch { /* 非 JSON ⇒ 未配置 */ }
-	const appId = String(body?.appId ?? '').trim();
-	const profile = String(body?.profile ?? '').trim();
-	if (r.exitCode !== 0 || !appId) {
-		return { configured: false, appId: '', profile: '', source: 'official' };
+/**
+ * 检查官方连接器状态：跑 `lark-cli auth status --verify --json`（对齐 @deepseek-ai/dsh-feishu）。
+ * 只在 `user.available && user.verified === true` 时判 connected；CLI 不可用 / 非 JSON 不抛，回落 unconfigured。
+ * 支持依赖注入：`run`（或 deps.run / deps.runOfficialCli / deps.runCli）默认 runOfficialCli。
+ */
+export async function checkOfficialAccount({ executable, deps = {}, run, runCli, runOfficialCli: runCliOpt, timeoutMs = 20_000 } = {}) {
+	const d = deps && typeof deps === 'object' ? deps : {};
+	let exe = String(executable ?? '').trim();
+	try {
+		if (!exe) { exe = await resolveOfficialCli('', d); }
+		const invoke = typeof run === 'function' ? run
+			: (typeof d.run === 'function' ? d.run
+				: (typeof d.runOfficialCli === 'function' ? d.runOfficialCli
+					: (typeof d.runCli === 'function' ? d.runCli
+						: (typeof runCliOpt === 'function' ? runCliOpt
+							: (typeof runCli === 'function' ? runCli : runOfficialCli)))));
+		const r = await invoke({ executable: exe, args: ['auth', 'status', '--verify', '--json'], timeoutMs });
+		let parsed = parseLarkAuthStatus(r?.stdout);
+		/* lark-cli 的 not_configured 错误 JSON 写在 stderr ⇒ stdout 非 JSON 时再解析 stderr。 */
+		if (parsed.error === 'invalid-json') {
+			const alt = parseLarkAuthStatus(r?.stderr);
+			if (alt.error !== 'invalid-json') { parsed = alt; }
+		}
+		return {
+			...parsed,
+			configured: parsed.connected,
+			cliPath: exe,
+			executable: exe,
+			exitCode: typeof r?.exitCode === 'number' ? r.exitCode : -1,
+		};
+	} catch (e) {
+		return {
+			connected: false, configured: false, phase: 'unconfigured',
+			appId: '', userName: '', openId: '', verified: false, identity: '',
+			error: oneLine(e?.message ?? e), cliPath: exe, executable: exe, exitCode: -1,
+		};
 	}
-	return { configured: true, appId, profile, source: 'official' };
+}
+
+/** 解析 config show 的 JSON（appId / profile；appSecret 打码，不读明文）。 */
+export async function resolveOfficialAccount({ executable, deps = {}, run, runCli, runOfficialCli: runCliOpt, timeoutMs = 20_000 } = {}) {
+	const d = deps && typeof deps === 'object' ? deps : {};
+	const checked = await checkOfficialAccount({
+		executable, deps: d, run, runCli, runOfficialCli: runCliOpt, timeoutMs,
+	});
+	const base = {
+		configured: false, appId: checked.appId || '', profile: '', source: 'official',
+		connected: false, phase: checked.phase || 'unconfigured',
+		userName: checked.userName || '', openId: checked.openId || '',
+		cliPath: checked.cliPath || '', executable: checked.cliPath || '', error: checked.error || '',
+	};
+	if (!checked.connected) { return base; }
+	let appId = checked.appId || '';
+	let profile = '';
+	try {
+		const invoke = typeof run === 'function' ? run
+			: (typeof d.run === 'function' ? d.run
+				: (typeof d.runOfficialCli === 'function' ? d.runOfficialCli
+					: (typeof d.runCli === 'function' ? d.runCli
+						: (typeof runCliOpt === 'function' ? runCliOpt
+							: (typeof runCli === 'function' ? runCli : runOfficialCli)))));
+		const r = await invoke({ executable: checked.cliPath, args: ['config', 'show'], timeoutMs: 15_000 });
+		let body = null;
+		try { body = JSON.parse(r?.stdout); } catch { /* 非 JSON ⇒ 用 auth status 的 appId */ }
+		if (r?.exitCode === 0 && body && typeof body === 'object') {
+			const id = String(body.appId ?? '').trim();
+			if (id) { appId = id; }
+			profile = String(body.profile ?? '').trim();
+		}
+	} catch { /* config show 不可用不影响已连接的判断（appId 来自 auth status） */ }
+	return { ...base, configured: true, connected: true, phase: 'connected', appId, profile };
 }
 
 /**

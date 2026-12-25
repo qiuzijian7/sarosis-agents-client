@@ -36,7 +36,7 @@ import { hostRestartingPageUrl, shouldReloadHostUnavailableView, unavailablePage
 import { waitForViewSelector } from '../common/dshViewSelector.js';
 import { isUpdateStandbyAction } from '../common/dshUpdateStandby.js';
 import { IViewLoadRetryState, isConnChurnActive, newViewLoadRetryState, onDocumentFinishedLoad, onMainFrameNavigated, planLoadRetry, resetViewLoadRetry, shouldResetRetryBudget, VIEW_LOAD_MAX_RETRIES, withAuthRetry } from '../common/dshViewLoadRetry.js';
-import { DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
+import { DSH_PAGE_BUILD_VERSION_ARG, DSH_PAGE_CHAT_ONLY_ARG, DSH_PAGE_IPC_CREDIT, DSH_PAGE_IPC_INSERT, DSH_PAGE_IPC_INVOKE, DSH_PAGE_IPC_KEYDOWN, DSH_PAGE_IPC_REBIND, DSH_PAGE_IPC_RENAME, DSH_PAGE_IPC_RENAMED, DSH_PAGE_IPC_THEME, DSH_PAGE_IPC_THEME_SOURCE, DSH_PAGE_IPC_AUTH, DSH_PAGE_IPC_UPGRADE, DSH_PAGE_IPC_WORKSPACES, DSH_PAGE_IPC_WORKTREES, DSH_PAGE_PLUGINS_FINGERPRINT_ARG, DSH_PAGE_SESSION_ARG, DSH_PAGE_SURFACE_ARG, DSH_PAGE_VIEW_ARG, DSH_PAGE_WORKBENCH_ARG, DshPageCommand, DshPageEvent, DshPageThemeSource, IDshAuthOption, IDshCreditPush, IDshInsertReference, IDshUpgradeState, IDshWorkspaceOption, IDshWorktreeOption, validateKeyEvent, validatePageCommand } from '../common/dshPageBridgeProtocol.js';
 import { DSH_DESKTOP_UPDATE_IPC, IDesktopUpdateSnapshot, mergeDesktopUpdateReplica } from '../common/dshDesktopUpdate.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { backgroundForPageSurface, DshThemeTokens, IDshViewBackgrounds } from '../common/dshThemeBridge.js';
@@ -46,6 +46,13 @@ import { DSH_PROMPT_IPC_CALL, DSH_PROMPT_IPC_CANCEL, DshPromptTransport } from '
 import { markMainThreadPhase } from '../../../../code/electron-main/mainThreadBreadcrumb.js';
 
 const PRELOAD = 'vs/sessions/contrib/dshHarness/electron-browser/preload-dshView.js';
+
+/**
+ * 随包插件指纹：按插件实际负载内容（lib/assets/locale/skills/cordis/package.json 等）聚合，
+ * 可选纳入 profile 已装副本（覆盖热补丁/商城更新）；不再依赖脆弱的 mtimeMs。
+ * 实现在 `common/dshPluginFingerprint.ts`（可单测）；这里 re-export 保持原调用面。
+ */
+export { computePluginsFingerprint } from '../common/dshPluginFingerprint.js';
 
 /** 读一个"真值"型环境变量（`1`/`true`/`yes`/`on`）。dsh 视图侧的小工具，避免各处自己写判断 ✓ */
 function readEnvFlag(name: string): boolean {
@@ -790,6 +797,8 @@ export class DshViewHost extends Disposable {
 		private readonly _logService: ILogService,
 		/** 测试可替换；默认为 out 目录下编译好的 preload。 */
 		private readonly _preloadPath: string = FileAccess.asFileUri(PRELOAD).fsPath,
+		/** 构建身份（产品版本 + 随包插件指纹）：页面侧 Bots 缓存按它失效；支持 getter 在插件变更后动态刷新。 */
+		private readonly _buildInfo: { readonly productVersion?: string; readonly pluginsFingerprint?: string | (() => string | undefined) } = {},
 	) {
 		super();
 		ensurePickFolderChannel(this._logService);
@@ -1105,6 +1114,8 @@ export class DshViewHost extends Disposable {
 				spellcheck: false,
 				preload: this._preloadPath,
 				additionalArguments: [`${DSH_PAGE_SURFACE_ARG}${surface}`, `${DSH_PAGE_CHAT_ONLY_ARG}${chatOnlyUi ? '1' : '0'}`, `${DSH_PAGE_SESSION_ARG}${sessionId ?? ''}`, `${DSH_PAGE_VIEW_ARG}${viewId}`,
+					`${DSH_PAGE_BUILD_VERSION_ARG}${this._buildInfo.productVersion ?? ''}`,
+					`${DSH_PAGE_PLUGINS_FINGERPRINT_ARG}${(typeof this._buildInfo.pluginsFingerprint === 'function' ? this._buildInfo.pluginsFingerprint() : this._buildInfo.pluginsFingerprint) ?? ''}`,
 					// 'workbench'：模块路由只能经参数给页面（视图加载的是 dsh 客户端根路径 `/`）
 					...(surface === 'workbench' && route ? [`${DSH_PAGE_WORKBENCH_ARG}${route}`] : [])],
 			},

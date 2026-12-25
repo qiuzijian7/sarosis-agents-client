@@ -13,8 +13,6 @@ import { Hint, LoadState } from './widgets.tsx'
 
 /** Parse a numeric input string, returning `null` when empty so the server rejects blank required numbers instead of coercing to 0. */
 export const numberOf = (text: string): number | null => text.trim() ? Number(text) : null
-/** ★ 2026-11-11: sentinel for a `chooseFrom` dropdown's "add new" option. Never written into the Source config. */
-export const ADD_NEW_VALUE = '__new__'
 interface SettingsData { settings: SettingsView; reload: () => Promise<void> }
 const SettingsContext = createContext<SettingsData | undefined>(undefined)
 export function useSettings(): SettingsData {
@@ -294,17 +292,13 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
     </li>)}</ul>}
   </div>
 }
-export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, action, detail,
-  onAddNew, addNewOpen }: {
+export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels, action, detail }: {
   field: FieldSpec; value: unknown; saved: unknown; fact: Localized | string | undefined; onChange: (next: unknown) => void
   labels: Record<string, string>
   refreshLabels?: () => Promise<string[]>
   /** VsSaros addition: controls rendered to the right of a text input, and a result area below the field. */
   action?: ReactNode
   detail?: ReactNode
-  /** ★ 2026-11-11: the card opens an "add new app" form instead of storing the sentinel value. */
-  onAddNew?: () => void
-  addNewOpen?: boolean
 }) {
   const { t, navigate } = usePanel()
   const label = localized(t, field.label), hint = localized(t, field.hint)
@@ -320,22 +314,19 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
     </Field>
     case 'text': {
       // ★ 2026-11-11：字段可声明 noEmptyOption（不要空占位项）。
-      //   飞书 App ID 用它去掉「未配置 / 请先配置」占位项，只列真实应用与末尾的「+ 添加新应用」；
+      //   飞书 App ID 用它去掉「未配置 / 请先配置」占位项，只列真实应用；
       //   TAPD 等其它 chooseFrom 字段不声明 ⇒ 行为完全不变。
-      /* ★ 2026-11-11: while the "add new app" form is open the select stays on that option,
-         but the sentinel never reaches the draft config. */
-      const selected = addNewOpen ? ADD_NEW_VALUE : (String(value ?? '') || String(field.defaultValue ?? ''))
+      const selected = String(value ?? '') || String(field.defaultValue ?? '')
       return <>
         <Field label={label} hint={hint} note={localized(t, field.note) || localized(t, fact)} action={action}>
           {field.chooseFrom
             ? <select className="dt-select" value={selected}
-              onChange={event => event.target.value === ADD_NEW_VALUE ? onAddNew?.() : onChange(event.target.value)}>
+              onChange={event => onChange(event.target.value)}>
               {!field.noEmptyOption && <option value="">{field.choose ? localized(t, field.choose) : localized(t, field.label)}</option>}
-              {selected && selected !== ADD_NEW_VALUE && !labels[`${field.chooseFrom}:${selected}`]
+              {selected && !labels[`${field.chooseFrom}:${selected}`]
                 ? <option value={selected}>{selected}</option> : null}
               {Object.entries(labels).filter(([option]) => option.startsWith(field.chooseFrom + ':')).sort(byName)
                 .map(([option, name]) => <option key={option} value={option.slice(field.chooseFrom!.length + 1)}>{name}</option>)}
-              {field.addNew && onAddNew ? <option value={ADD_NEW_VALUE}>{localized(t, field.addNew)}</option> : null}
             </select>
             : field.choose && Object.keys(labels).length
               ? <select className="dt-select" value={String(value ?? '')} onChange={event => onChange(event.target.value)}>

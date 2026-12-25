@@ -169,3 +169,31 @@ export function routeForUrl(url) {
 	}
 	return genericRoute();
 }
+
+/**
+ * ★ 2026-12-25（P0，评审 §6.1）：规范化 URL / 平台判定（纯函数，零 I/O）。
+ * 只去**跟踪参数**（utm_* / spm / from / share_* 等）；`xsec_token` 这类时效访问凭证**必须保留**
+ * （小红书链接缺了它就抓不到 ⇒ 不能当跟踪参数删掉）。畸形 URL 不抛、如实返回 `{ ok:false }`。
+ */
+const TRACKING_PARAM = /^(?:utm_[a-z]+|spm|spm_id_from|from|share_[a-z_]+|share_token|source|ref|referrer|fbclid|gclid)$/i;
+export function canonicalizeUrl(url) {
+	let parsed;
+	try { parsed = new URL(String(url ?? '').trim()); } catch { return { ok: false, reason: '不是合法 URL', canonical: '', host: '', platform: 'generic' }; }
+	if (!/^https?:$/i.test(parsed.protocol)) { return { ok: false, reason: '只支持 http(s)', canonical: '', host: parsed.hostname.toLowerCase(), platform: 'generic' }; }
+	for (const key of [...parsed.searchParams.keys()]) {
+		if (TRACKING_PARAM.test(key)) { parsed.searchParams.delete(key); }
+	}
+	parsed.hash = '';
+	const canonical = parsed.toString();
+	return { ok: true, canonical, host: parsed.hostname.toLowerCase(), platform: routeForUrl(canonical).id, reason: '' };
+}
+
+/** blocked 的**结构化原因**（不伪装成功；模型/人工接力按 kind 分流）。 */
+export function blockedReasonOf(quality, route) {
+	return {
+		kind: String(quality?.kind ?? quality?.verdict ?? 'unknown'),
+		reason: String(quality?.reason ?? ''),
+		platform: String(route?.id ?? 'generic'),
+		needsLogin: route?.needsLogin === true,
+	};
+}

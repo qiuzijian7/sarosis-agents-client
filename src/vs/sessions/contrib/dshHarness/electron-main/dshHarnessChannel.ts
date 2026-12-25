@@ -63,6 +63,7 @@ import { listBundledPlugins, mergeBundledWithInstalled } from './dshBundledPlugi
 // 插件级升级（P1/P2）：启动期应用 dsh 插件补丁，并用版本覆盖防止随包旧版本把补丁降级重装。
 import { DshPluginPatchManager } from './dshPluginPatchManager.js';
 import { effectivePackages, overriddenDirNames, readOverrides, startupPackages, type IDshPluginOverride } from './dshPluginOverrides.js';
+import { recordMarketplacePluginInstall } from './dshPluginSourcesStore.js';
 
 /**
  * 请求退出之后，等多久没走完就**强退**（2026-10-27）。
@@ -84,7 +85,7 @@ import { DshHostSupervisor } from './dshHostSupervisor.js';
 import { getActiveDshDesktopWindow } from './dshDesktopWindowMainService.js';
 import { FetchLike } from './dshNodeInstaller.js';
 import { DshRuntimeError, DshRuntimeManager, IResolvedNode } from './dshRuntimeManager.js';
-import { DshViewHost } from './dshViewHost.js';
+import { computePluginsFingerprint, DshViewHost } from './dshViewHost.js';
 import { DshWorkspaceSync } from './dshWorkspaceSync.js';
 import { markMainThreadPhase } from '../../../../code/electron-main/mainThreadBreadcrumb.js';
 
@@ -94,6 +95,8 @@ export interface IDshHarnessChannelOptions {
 	readonly isBuilt: boolean;
 	/** 仅测试使用：覆盖视图 preload 路径。 */
 	readonly preloadPath?: string;
+	/** 产品版本（`IProductService.version`）：随视图 additionalArguments 下发页面，供 Bots 缓存按构建身份失效。 */
+	readonly productVersion?: string;
 	/** 仅测试使用：覆盖托管运行时根目录（默认 `<userData>/dsh-runtime`）。 */
 	readonly managedRoot?: string;
 	/** 仅测试使用：覆盖下载实现（默认 `electron.net.fetch`，走系统代理）。 */
@@ -141,6 +144,18 @@ interface IAppUpdatePreparation {
 	readonly settled: Promise<void>;
 	restoreHost?: () => Promise<IDshHostStatus | undefined>;
 	aborting?: Promise<void>;
+}
+
+/** 从 registry spec / target 里提取包名（tarball / 路径形态返回 undefined，无法可靠识别）。 */
+function marketplacePluginName(value: string | undefined): string | undefined {
+	const spec = String(value ?? '').trim();
+	if (!spec) { return undefined; }
+	if (/^(?:file:|https?:|git:|github:|ssh:|[A-Za-z]:[\\/]|\/|\.)/i.test(spec)) { return undefined; }
+	const scoped = /^(@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*)(?:@.*)?$/i.exec(spec);
+	if (scoped) { return scoped[1]; }
+	if (spec.startsWith('@')) { return undefined; }
+	const plain = /^([a-z0-9][a-z0-9._-]*)(?:@.*)?$/i.exec(spec);
+	return plain?.[1];
 }
 
 export class DshHarnessChannel<TContext> extends Disposable implements IServerChannel<TContext> {
@@ -451,7 +466,12 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 					? this._handleTofChanged()
 					: this._ideGate.handle(request),
 		}));
-		this._views = this._register(new DshViewHost(windowsMainService, auxiliaryWindowsMainService, _logService, options.preloadPath));
+		this._views = this._register(new DshViewHost(windowsMainService, auxiliaryWindowsMainService, _logService, options.preloadPath, {
+			productVersion: options.productVersion,
+			// H-1：按实际插件内容 + profile 已装副本动态刷新指纹（惰性缓存，插件变更/Host 重启后失效）。
+			pluginsFingerprint: () => this._getPluginsFingerprint(),
+		}));
+		this._register(this._onDidChangePlugins.event(() => { this._pluginsFingerprintDirty = true; }));
 		// 可选组件：首启后台下载媒体/Office/Whisper；页面设置菜单通过页面桥读写状态。
 		this._components = this._register(new DshComponentManager({
 			userDataPath: options.userDataPath,
@@ -551,6 +571,7 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				try { return JSON.parse(readFileSync(join(this._supervisor.profileDirectory(), 'node_modules', ...name.split('/'), 'package.json'), 'utf8')).version; }
 				catch { return undefined; }
 			},
+			profileDir: () => this._supervisor.profileDirectory(),
 			runTransaction: apply => this._supervisor.applyPluginPatchTransaction(apply),
 			publicKeyPem: process.env.VSSAROS_DSH_PLUGIN_PATCH_PUBLIC_KEY,
 			allowUnsigned: !options.isBuilt && process.env.VSSAROS_ALLOW_UNSIGNED_PLUGIN_PATCH === '1',
@@ -560,6 +581,10 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 		this._register(this._supervisor.onDidChangeStatus(status => {
 			void this._applyConnection();
 			this._onDidChangeStatus.fire(status);
+			// 启动期随包同步 / 插件补丁可能改了磁盘内容 ⇒ 标记指纹缓存脏，下次建视图重算。
+			if (status.state === 'running') {
+				this._pluginsFingerprintDirty = true;
+			}
 			// ★ 2026-12-06（任务要求重启 Host 时该显示重启页，而不是空白/通用占位）：
 			//   supervisor 进入 starting 就说明「后台服务正在重启／被重拉」，无论这个重启是
 			//   IDE 显式命令、还是 Host 意外退出后被自动拉起；曾成功运行过 ⇒ 不是首次冷启动。
@@ -809,6 +834,42 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 	private readonly _bundledPluginsRoot: string;
 	private readonly _workspaces: DshWorkspaceSync;
 	private _connectionGen = 0;
+	/** 构建指纹（产品版本 + 随包插件内容 + profile 已装副本内容）惰性缓存，避免每次建视图全量扫描。 */
+	private _pluginsFingerprint: string | undefined;
+	private _pluginsFingerprintDirty = true;
+
+	private _getPluginsFingerprint(): string | undefined {
+		if (this._pluginsFingerprintDirty) {
+			this._pluginsFingerprintDirty = false;
+			let profileDir: string | undefined;
+			try {
+				profileDir = this._supervisor.profileDirectory();
+			} catch {
+				profileDir = undefined;
+			}
+			this._pluginsFingerprint = computePluginsFingerprint(this._bundledPluginsRoot, profileDir);
+		}
+		return this._pluginsFingerprint;
+	}
+
+	/** H-2：商城插件安装成功后写入来源账本（source: marketplace）；失败只记日志，不阻断安装结果。 */
+	private _recordMarketplacePluginInstalled(name: string, version?: string): void {
+		try {
+			const profileDir = this._supervisor.profileDirectory();
+			recordMarketplacePluginInstall(profileDir, name, version ? { version } : undefined);
+		} catch (e) {
+			this._logService.warn(`[dshHarness] 写入 marketplace 来源账本失败（忽略）：${String((e as Error)?.message ?? e).slice(0, 160)}`);
+		}
+	}
+
+	private _readInstalledPluginVersion(name: string): string | undefined {
+		try {
+			const pkg = JSON.parse(readFileSync(join(this._supervisor.profileDirectory(), 'node_modules', ...name.split('/'), 'package.json'), 'utf8')) as { version?: unknown };
+			return typeof pkg?.version === 'string' && pkg.version ? pkg.version : undefined;
+		} catch {
+			return undefined;
+		}
+	}
 
 	/**
 	 * IDE → dsh 的 HTTP 客户端（懒取连接：Host 会重启换端口，缓存 connection 必然打到旧端口）。
@@ -1924,7 +1985,13 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 				if (!name) {
 					throw new Error('[dshHarness] upgradeThirdPartyPlugin: 需要 { name: string }');
 				}
-				return this._supervisor.upgradeThirdPartyPlugin(name);
+				const upgraded = await this._supervisor.upgradeThirdPartyPlugin(name);
+				// N-5：升级成功且实际发生变化时立刻置脏指纹缓存（参照相邻 InstallPluginSpec 的 changed 口径），
+				// 不必等 Host 再次进入 running；否则已打开视图的下次新建视图前指纹可能仍旧。
+				if (upgraded.changed) {
+					this._onDidChangePlugins.fire();
+				}
+				return upgraded;
 			}
 			case DshHarnessChannelCommand.InstallPluginSpec: {
 				const { spec, name } = (arg ?? {}) as { spec?: unknown; name?: unknown };
@@ -1935,6 +2002,9 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 					throw new Error('[dshHarness] installPluginSpec: 需要 { name: string }（装完用它核对版本）');
 				}
 				const installed = await this._supervisor.installPluginSpec(spec, name);
+				if (installed.ok) {
+					this._recordMarketplacePluginInstalled(name.trim(), installed.version ?? installed.bundledVersion);
+				}
 				if (installed.changed) {
 					this._onDidChangePlugins.fire();
 				}
@@ -1969,6 +2039,9 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 					// `file:` spec 必须是**绝对路径 + 正斜杠**（`file:G:\x` 会被 pnpm 当相对路径 ⇒ ENOENT）✓
 					const spec = toFileSpec(downloaded.filePath);
 					const installed = await this._supervisor.installPluginSpec(spec, name.trim());
+					if (installed.ok) {
+						this._recordMarketplacePluginInstalled(name.trim(), installed.version ?? installed.bundledVersion);
+					}
 					if (installed.changed) {
 						this._onDidChangePlugins.fire();
 					}
@@ -2150,6 +2223,17 @@ export class DshHarnessChannel<TContext> extends Disposable implements IServerCh
 					requestId: a.requestId,
 					...(a.approvedBuilds?.length ? { approvedBuilds: a.approvedBuilds } : {}),
 				}, 900_000);
+				if (r.changed && !r.error) {
+					// H-2：Host 内商城回退通道（pluginManager.installBundle）成功也写 marketplace 账本。
+					for (const candidate of [r.target, a.spec.trim()]) {
+						const name = marketplacePluginName(candidate);
+						if (!name) { continue; }
+						const installedVersion = this._readInstalledPluginVersion(name);
+						if (!installedVersion) { continue; }
+						this._recordMarketplacePluginInstalled(name, installedVersion);
+						break;
+					}
+				}
 				if (r.changed) {
 					this._onDidChangePlugins.fire();
 				}

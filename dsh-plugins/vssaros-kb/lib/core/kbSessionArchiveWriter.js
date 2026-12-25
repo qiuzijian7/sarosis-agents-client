@@ -7,6 +7,7 @@ import { extractDocText } from './kbDocExtract.js';
 import { extractHtmlText } from './kbHtmlExtract.js';
 import { resolveOrganizePath } from './kbOrganize.js';
 import { MAX_NOTE_CHARS } from '../organize.js';
+import { redactSecrets } from './kbIngestQueue.js';
 
 export const ARCHIVE_RAW_DIR = `${RAW_DIR}/.session-archive`;
 export const MAX_ARCHIVE_ITEMS = 20;
@@ -292,6 +293,42 @@ function markdownOf(item, original, note) {
 	const tail = `\n\n## 交付来源\n\n- 会话回合：${item.turn}${src}\n`;
 	const body = item.body.trim() ? item.body : '仅原件，未提取正文。';
 	return header + intro + body.slice(0, MAX_NOTE_CHARS - header.length - intro.length - tail.length) + tail;
+}
+
+/**
+ * ★ 2026-12-25（P0-4，评审 §5.2.4 轨道 A）：会话归档 → 统一 Ingest Envelope。
+ * `transcript` 是原始轮次正文（local-only、已脱敏），`result.original` 是交付物原件
+ * （由 publishArchiveItem 完整备份到 `数据源/raw/.session-archive/`）；两者都登记为
+ * `raw_artifact_refs`，交给统一幂等异步队列落盘 `数据源/raw/`。
+ * 返回**普通对象**（会被队列的 createEnvelope 再校验），不写明文凭据。
+ */
+export function sessionIngestEnvelopeOf({ record = {}, item = {}, result = {}, transcript = '' } = {}) {
+	const content = typeof transcript === 'string' ? redactSecrets(transcript) : '';
+	const content_hash = hash(JSON.stringify([
+		String(record.sessionId ?? ''), record.turn, String(item.key ?? ''),
+		String(result.note ?? ''), String(result.original ?? ''), content,
+	]));
+	/* ★ R1 整改 H-2①：`source_id` 必须拼入 `item.key`，否则同回合投递多个 published 交付物时
+	   第 2 个起被 `identityKeyOf` 判成重复、静默丢弃（content_hash 已含 item.key 但 identityKey 不含）。 */
+	const itemKey = String(item.key ?? '');
+	return {
+		source_type: 'session_chat',
+		source_id: `${String(record.sessionId ?? '')}:${String(record.turn ?? '')}:${itemKey}`,
+		revision: 1,
+		content_hash,
+		canonical_url: '',
+		captured_at: new Date().toISOString(),
+		actor: '',
+		thread_id: String(record.sessionId ?? ''),
+		target_kb: '',
+		visibility: 'local-only',
+		status: 'received',
+		capture_method: 'session_archive',
+		policy_tag: 'local-only',
+		retention_days: 365,
+		raw_artifact_refs: [result.original, result.note].filter(v => typeof v === 'string' && v).map(String),
+		content,
+	};
 }
 
 // Caller holds the vault lock and has revalidated the selected settings generation.

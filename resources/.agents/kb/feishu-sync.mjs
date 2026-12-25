@@ -1081,6 +1081,13 @@ function resolveCliLaunch() {
 	if (CLI_LAUNCH_CACHE !== undefined) { return CLI_LAUNCH_CACHE; }
 	CLI_LAUNCH_CACHE = null;
 	try {
+		// ★ 2026-12-25 统一连接器：--cli 可能直接指向官方 DSH profile 里的
+		//   `node_modules/@larksuite/cli/bin/lark-cli(.exe)`（不是 npm shim）。
+		//   可执行文件/原生入口直接 spawn（shell:false），不要再去读它的文本找 node 入口。
+		if (/[\\/]/.test(CLI) && !/\.(cmd|ps1)$/i.test(CLI) && fs.existsSync(CLI)) {
+			CLI_LAUNCH_CACHE = { exe: CLI, prefix: [] };
+			return CLI_LAUNCH_CACHE;
+		}
 		const candidates = [];
 		if (/[\\/]/.test(CLI)) {
 			candidates.push(CLI);                       // 用户自定义 CLI 绝对路径

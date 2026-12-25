@@ -38,12 +38,15 @@ const dirs = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'vsa-multi-app-')); dirs.push(d); return d; };
 const configOf = () => ({ dataRoot: tmp() });
 const A = 'cli_aaaa1111', B = 'cli_bbbb2222', C = 'cli_cccc3333';
+/** 确定性「官方未连接」回落（不依赖本机 PATH 上的 lark-cli 登录态）。 */
+const noOfficial = async () => ({ exitCode: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { subtype: 'not_configured' } }) });
+const offline = () => ({ env: {}, runOfficialCli: noOfficial });
 
 /* ── ① 凭据：默认应用不变，额外应用另存 ─────────────────────────────── */
 await checkAsync('额外应用另存，不动默认应用；secret 不进视图', async () => {
 	const config = configOf();
-	await saveFeishu(config, { appId: A, appSecret: 'sa' });
-	const apps = await saveFeishuApp(config, { appId: B, appSecret: 'sb', name: '测试机器人' });
+	await saveFeishu(config, { appId: A, appSecret: 'sa' }, offline());
+	const apps = await saveFeishuApp(config, { appId: B, appSecret: 'sb', name: '测试机器人' }, offline());
 	assert.deepEqual(apps.map((x) => [x.appId, x.isDefault, x.configured, x.name]), [[A, true, true, ''], [B, false, true, '测试机器人']]);
 	assert.ok(!JSON.stringify(apps).includes('sb') && !JSON.stringify(apps).includes('sa'), 'secret 明文进了视图');
 	const acc = await readImAccounts(config);
@@ -52,35 +55,35 @@ await checkAsync('额外应用另存，不动默认应用；secret 不进视图'
 });
 await checkAsync('改默认应用凭据不会抹掉额外应用', async () => {
 	const config = configOf();
-	await saveFeishuApp(config, { appId: B, appSecret: 'sb' });
-	await saveFeishu(config, { appId: A, appSecret: 'sa' });
+	await saveFeishuApp(config, { appId: B, appSecret: 'sb' }, offline());
+	await saveFeishu(config, { appId: A, appSecret: 'sa' }, offline());
 	assert.equal((await readImAccounts(config)).feishuApps[B].appSecret, 'sb');
 });
 await checkAsync('解析：空/默认 ⇒ 默认应用；额外 ⇒ 自己的 secret；未知 ⇒ 未配置', async () => {
 	const config = configOf();
-	await saveFeishu(config, { appId: A, appSecret: 'sa' });
-	await saveFeishuApp(config, { appId: B, appSecret: 'sb' });
-	assert.deepEqual([await resolveFeishuApp(config, ''), await resolveFeishuApp(config, A)].map((x) => [x.appId, x.appSecret, x.isDefault]),
+	await saveFeishu(config, { appId: A, appSecret: 'sa' }, offline());
+	await saveFeishuApp(config, { appId: B, appSecret: 'sb' }, offline());
+	assert.deepEqual([await resolveFeishuApp(config, '', offline()), await resolveFeishuApp(config, A, offline())].map((x) => [x.appId, x.appSecret, x.isDefault]),
 		[[A, 'sa', true], [A, 'sa', true]]);
-	const b = await resolveFeishuApp(config, B);
+	const b = await resolveFeishuApp(config, B, offline());
 	assert.deepEqual([b.appId, b.appSecret, b.configured, b.isDefault], [B, 'sb', true, false]);
-	const c = await resolveFeishuApp(config, C);
+	const c = await resolveFeishuApp(config, C, offline());
 	assert.deepEqual([c.configured, c.appSecret], [false, '']);
 });
 await checkAsync('改名/留空 secret 保留原值；删除；拒绝默认重复、坏 appId、bot 写入', async () => {
 	const config = configOf();
-	await saveFeishu(config, { appId: A, appSecret: 'sa' });
-	await saveFeishuApp(config, { appId: B, appSecret: 'sb' });
-	await saveFeishuApp(config, { appId: B, name: '改名' });
+	await saveFeishu(config, { appId: A, appSecret: 'sa' }, offline());
+	await saveFeishuApp(config, { appId: B, appSecret: 'sb' }, offline());
+	await saveFeishuApp(config, { appId: B, name: '改名' }, offline());
 	assert.equal((await readImAccounts(config)).feishuApps[B].appSecret, 'sb', '留空 secret 被清掉了');
-	await assert.rejects(saveFeishuApp(config, { appId: A, appSecret: 'x' }), (e) => e.httpStatus === 409);
-	await assert.rejects(saveFeishuApp(config, { appId: 'bad id', appSecret: 'x' }), (e) => e.httpStatus === 400);
-	await assert.rejects(saveFeishuApp(config, { appId: C }), (e) => e.httpStatus === 400, '新应用没 secret 应拒');
-	await assert.rejects(saveFeishuApp(config, { appId: C, appSecret: 'x', actor: { kind: 'bot' } }), (e) => e.httpStatus === 403);
-	const left = await saveFeishuApp(config, { appId: B, remove: true });
+	await assert.rejects(saveFeishuApp(config, { appId: A, appSecret: 'x' }, offline()), (e) => e.httpStatus === 409);
+	await assert.rejects(saveFeishuApp(config, { appId: 'bad id', appSecret: 'x' }, offline()), (e) => e.httpStatus === 400);
+	await assert.rejects(saveFeishuApp(config, { appId: C }, offline()), (e) => e.httpStatus === 400, '新应用没 secret 应拒');
+	await assert.rejects(saveFeishuApp(config, { appId: C, appSecret: 'x', actor: { kind: 'bot' } }, offline()), (e) => e.httpStatus === 403);
+	const left = await saveFeishuApp(config, { appId: B, remove: true }, offline());
 	assert.deepEqual(left.map((x) => x.appId), [A]);
 	assert.equal((await readImAccounts(config)).feishuApps, undefined);
-	assert.equal((await describeFeishuApps(config)).length, 1);
+	assert.equal((await describeFeishuApps(config, offline())).length, 1);
 });
 
 /* ── 入站开关：额外应用单独记，写默认平台时不丢 ─────────────────────── */
@@ -439,16 +442,16 @@ await checkAsync('锁：别人持有时并发抢锁零赢家；同进程幂等�
 /* ── ⑦ 2026-11-09 Bot 设置页「飞书配置」：全局应用池 + 每 Bot 选型 ────────── */
 await checkAsync('Bot 飞书应用映射：可读写、未配置应用拒选、多 Bot 共用、清空回默认', async () => {
 	const config = configOf();
-	await saveFeishu(config, { appId: A, appSecret: 'sa' });
-	await saveFeishuApp(config, { appId: B, appSecret: 'sb', name: 'B应用' });
+	await saveFeishu(config, { appId: A, appSecret: 'sa' }, offline());
+	await saveFeishuApp(config, { appId: B, appSecret: 'sb', name: 'B应用' }, offline());
 	assert.deepEqual(await readBotFeishuApps(config), {});
-	await assert.rejects(saveBotFeishuApp(config, { botId: 'bot1', appId: C }), (e) => e.httpStatus === 400);
-	await assert.rejects(saveBotFeishuApp(config, { botId: 'bot1', appId: B, actor: { kind: 'bot' } }), (e) => e.httpStatus === 403);
-	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot1', appId: B }), { bot1: B });
-	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot2', appId: B }), { bot1: B, bot2: B }, '全局池共享：两个 Bot 可共用同一个应用');
+	await assert.rejects(saveBotFeishuApp(config, { botId: 'bot1', appId: C }, offline()), (e) => e.httpStatus === 400);
+	await assert.rejects(saveBotFeishuApp(config, { botId: 'bot1', appId: B, actor: { kind: 'bot' } }, offline()), (e) => e.httpStatus === 403);
+	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot1', appId: B }, offline()), { bot1: B });
+	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot2', appId: B }, offline()), { bot1: B, bot2: B }, '全局池共享：两个 Bot 可共用同一个应用');
 	assert.deepEqual(await readBotFeishuApps(config), { bot1: B, bot2: B });
-	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot1', appId: '' }), { bot2: B });
-	assert.deepEqual((await describeFeishuApps(config)).map((a) => a.appId), [A, B], '写映射不影响凭据池');
+	assert.deepEqual(await saveBotFeishuApp(config, { botId: 'bot1', appId: '' }, offline()), { bot2: B });
+	assert.deepEqual((await describeFeishuApps(config, offline())).map((a) => a.appId), [A, B], '写映射不影响凭据池');
 });
 check('入站路由：绑定没写 appId 时按 Bot 选的应用匹配；不传 botApps 保持旧行为', () => {
 	const list = [{ id: 'b', platform: 'feishu', chatId: 'oc_g', targetId: 'bot1', enabled: true }];

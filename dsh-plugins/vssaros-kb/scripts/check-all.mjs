@@ -41,6 +41,10 @@ const STEPS = [
 	{ file: 'check-kb-last-doc.mjs', desc: '知识库默认总览 / lastDoc 恢复：纯函数 + 接线 + 设置保存不冲掉' },
 	// ★ 2026-11-11：总览页配色跟随 dsh 外观（两档兜底 + 反向突变自证）
 	{ file: 'check-kb-home-theme.mjs', desc: '总览页主题：dsh 外观令牌 / 深浅两档兜底 / 去掉独立明暗开关' },
+	// ★ 2026-12-25：知识库全部视图跟随 VsSaros 主题 + 首屏不硬编码深色 + 实时切换机制
+	{ file: 'check-kb-theme-follow.mjs', desc: '知识库主题跟随：两档令牌 / prefers-color-scheme / CDP 实时切换 / 首屏与产物一致' },
+	// ★ 2026-12-25（P1 验收）：P0+P1 综合守卫 —— 四层目录 / 四级合规 / 有向框架图 / 7 要素学习文档
+	{ file: 'check-kb-framework-opt.mjs', desc: '知识库框架优化：P0+P1 清单登记 / legacy 禁写 / 合规红线 / 图算法 / 7 要素 / 守卫不丢' },
 	// ★ 2026-11-11：方案 E + B 的 SVG 图标真正落到 homePage.js（用户报「改版未生效」）
 	{ file: 'check-kb-card-icons.mjs', desc: '总览卡片：语义 SVG 图标 / 状态角标 / 移除渐变封面 / 语义映射' },
 	// ★ 2026-11-02：目录改名（库→数据源 / 笔记→知识库列表）——常量、旧名字面量、迁移脚本幂等

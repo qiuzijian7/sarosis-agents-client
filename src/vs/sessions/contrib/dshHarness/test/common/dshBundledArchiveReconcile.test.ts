@@ -8,6 +8,8 @@ import { promises as fs, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { bundledArchiveConverged, bundledArchiveDriftText, detectBundledArchiveDrift, readBundledArchiveReconcile } from '../../electron-main/dshBundledArchiveReconcile.js';
+import { recordPluginSources } from '../../electron-main/dshPluginSourcesStore.js';
+import { readPluginSourcesLedger } from '../../electron-main/dshPluginSourcesStore.js';
 
 suite('dshBundledArchiveReconcile', () => {
 	const name = 'dsh-deep-ptc-mode';
@@ -100,5 +102,64 @@ suite('dshBundledArchiveReconcile', () => {
 		const state = await bundledArchiveConverged(profile, reconcile);
 		assert.strictEqual(state.converged, false);
 		assert.strictEqual(state.drifts[0].name, name);
+	});
+
+	test('marketplace/hot-patch source is preserved only when installed >= bundled (no drift + log); bundled-seed still drifts', async () => {
+		const reconcile = await readBundledArchiveReconcile(seed, '0.2.3-alpha.4');
+		assert.ok(reconcile);
+		// 同版本（installed === bundled）且来源 marketplace/hot-patch ⇒ 保留，不报漂移
+		install(version, 'file:C:/old/dsh-deep-ptc-mode-2.3.2.tgz', 'file:.vssaros/plugins/dsh-deep-ptc-mode-2.3.2.tgz');
+		for (const source of ['marketplace', 'hot-patch'] as const) {
+			recordPluginSources(profile, {
+				[name]: { source, version: '2.3.5', updatedAt: '2026-12-25T00:00:00.000Z' },
+			});
+			const state = readPluginSourcesLedger(profile);
+			const logs: string[] = [];
+			const drifts = await detectBundledArchiveDrift(profile, reconcile, {
+				ledger: state.ledger,
+				missingOrCorrupt: state.missingOrCorrupt,
+				log: line => logs.push(line),
+			});
+			assert.deepStrictEqual(drifts, [], `${source}（同版本）必须保留已装、不报漂移`);
+			assert.ok(logs.some(line => line.includes(`source=${source}`)), `${source} 跳过需留下日志`);
+			assert.strictEqual((await bundledArchiveConverged(profile, reconcile, { ledger: state.ledger })).converged, true);
+		}
+		// B-1：bundled 更高（2.3.5 > 2.3.2）⇒ 不保留，允许整包升级
+		install('2.3.2', 'file:C:/old/dsh-deep-ptc-mode-2.3.2.tgz', 'file:.vssaros/plugins/dsh-deep-ptc-mode-2.3.2.tgz');
+		for (const source of ['marketplace', 'hot-patch'] as const) {
+			recordPluginSources(profile, {
+				[name]: { source, version: '2.3.2', updatedAt: '2026-12-25T00:00:00.000Z' },
+			});
+			const state = readPluginSourcesLedger(profile);
+			const drifts = await detectBundledArchiveDrift(profile, reconcile, {
+				ledger: state.ledger,
+				missingOrCorrupt: state.missingOrCorrupt,
+			});
+			assert.strictEqual(drifts.length, 1, `${source}（随包更高）必须放行升级并报漂移`);
+			assert.strictEqual(drifts[0].reason, 'spec');
+		}
+		// B-1：已装缺失时即使账本为 hot-patch 也必须报 missing（允许自愈重装）
+		await fs.rm(join(profile, 'node_modules', name), { recursive: true, force: true });
+		recordPluginSources(profile, {
+			[name]: { source: 'hot-patch', version: '2.3.2', updatedAt: '2026-12-25T00:00:00.000Z' },
+		});
+		const missingState = readPluginSourcesLedger(profile);
+		const missingDrifts = await detectBundledArchiveDrift(profile, reconcile, {
+			ledger: missingState.ledger,
+			missingOrCorrupt: missingState.missingOrCorrupt,
+		});
+		assert.strictEqual(missingDrifts.length, 1);
+		assert.strictEqual(missingDrifts[0].reason, 'missing');
+		// bundled-seed 继续按随包口径报漂移
+		install('2.3.2', 'file:C:/old/dsh-deep-ptc-mode-2.3.2.tgz', 'file:.vssaros/plugins/dsh-deep-ptc-mode-2.3.2.tgz');
+		recordPluginSources(profile, {
+			[name]: { source: 'bundled-seed', version: '2.3.2', updatedAt: '2026-12-25T00:00:00.000Z' },
+		});
+		const seedState = readPluginSourcesLedger(profile);
+		const drifts = await detectBundledArchiveDrift(profile, reconcile, {
+			ledger: seedState.ledger,
+			missingOrCorrupt: seedState.missingOrCorrupt,
+		});
+		assert.strictEqual(drifts.length, 1, 'bundled-seed 继续按随包口径报漂移');
 	});
 });

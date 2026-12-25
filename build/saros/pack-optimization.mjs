@@ -7,7 +7,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import policy from './pack-policy.cjs';
-import { SEED_GENERATOR_REVISION, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, isRepoSeedPlugin, matchesSeedPluginEntry, seedEntryDiff } from './seed-package.mjs';
+import { SEED_GENERATOR_REVISION, assertSeedComputerUsePolicy, assertSeedImagesGenInactive, checkSeedIntegrity, comparePluginContentHashes, isRepoSeedPlugin, matchesSeedPluginEntry, seedEntryDiff } from './seed-package.mjs';
+
+export { checkSeedIntegrity };
 import { WHISPER_MODEL, WHISPER_MANIFEST_FILE, validateModelSpec } from '../../dsh-plugins/vssaros-web-content-import/lib/whisperModel.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -224,6 +226,9 @@ export function checkBundledSeed(repoRoot = REPO_ROOT) {
 	const marker = JSON.parse(fs.readFileSync(path.join(seed, 'seed.json'), 'utf8'));
 	if (marker.generatorRevision !== SEED_GENERATOR_REVISION || marker.dsh !== bundled || !marker.plugins || typeof marker.plugins !== 'object' || Array.isArray(marker.plugins)
 		|| Object.keys(marker.plugins).length === 0) { throw new Error('Bundled seed marker is incomplete or from a different runtime'); }
+	if (!marker.pluginContentHashes || typeof marker.pluginContentHashes !== 'object' || Array.isArray(marker.pluginContentHashes)) {
+		throw new Error('Bundled seed marker is missing pluginContentHashes; rebuild profile-seed');
+	}
 	const profile = path.join(seed, 'profiles/vssaros');
 	if (!fs.existsSync(path.join(profile, 'package.json')) || !fs.existsSync(path.join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'))) {
 		throw new Error('Bundled seed or runtime entry is missing');
@@ -268,6 +273,13 @@ export function checkBundledSeed(repoRoot = REPO_ROOT) {
 		const installed = JSON.parse(fs.readFileSync(path.join(profile, 'node_modules', ...name.split('/'), 'package.json'), 'utf8'));
 		if (installed.name !== name || installed.version !== version) { throw new Error(`Bundled seed plugin does not match its marker: ${name}`); }
 	}
+	const integrity = checkSeedIntegrity(seed, pluginRoot);
+	if (!integrity.ok) {
+		const listed = integrity.mismatches.slice(0, 8).map(item => `${item.name}（${item.reason}）`).join(', ');
+		throw new Error(`Bundled seed content differs from repository plugin: ${listed}`
+			+ `${integrity.mismatches.length > 8 ? ` 等 ${integrity.mismatches.length} 项` : ''}`
+			+ '（seed 归档早于源码生成/刷新时会出现；重建 profile-seed 后再出包）');
+	}
 	return { bundled, plugins: Object.keys(marker.plugins).length };
 }
 
@@ -283,6 +295,16 @@ const STAGING_VERIFIED_REL = '.build/pack-reports/staging-verified.json';
 // dshDesktopWindowMainService 被 electron-main/app.ts 和 dshHarnessChannel.ts 静态 import，
 // esbuild 会把它内联进 out/main.js，不会产出独立 JS；不要把它列为 staging sentinel。
 const STAGING_SENTINELS = ['resources/app/out/main.js', 'resources/app/out/vs/sessions/sessions.desktop.main.js', 'resources/app/out/vs/sessions/electron-browser/dshDesktop.html', 'resources/app/out/vs/sessions/electron-browser/dshDesktop.js', 'resources/app/dsh-plugins/dsh-compat.json', 'resources/app/extensions/agent-studio/out/extension.js'];
+
+/** Compare the staged resources/app/dsh-plugins payload against the repository dsh-plugins. */
+export function checkStagingDshPlugins(root, repoRoot = REPO_ROOT) {
+	const source = path.join(repoRoot, 'dsh-plugins');
+	if (!fs.existsSync(source)) { throw new Error('repository dsh-plugins directory is missing'); }
+	const candidates = [path.join(root, 'resources/app/dsh-plugins'), path.join(root, 'Contents/Resources/app/dsh-plugins')];
+	const target = candidates.find(dir => fs.existsSync(dir));
+	if (!target) { throw new Error('staging resources/app/dsh-plugins directory is missing'); }
+	return comparePluginContentHashes(source, target);
+}
 
 export function invalidateStaging(repoRoot) {
 	for (const relative of [STAGING_REPORT_REL, STAGING_VERIFIED_REL, REPORT_REL, '.build/pack-reports/uploads.json', '.build/pack-reports/installer-comparison.json']) { fs.rmSync(path.join(repoRoot, relative), { force: true }); }
@@ -365,9 +387,20 @@ function main(args) {
 	}
 	if (args[0] === '--record-staging' || args[0] === '--check-staging') {
 		if (!args[1]) { throw new Error('staging directory is required'); }
-		const action = args[0] === '--record-staging' ? recordStaging : verifyStaging;
-		action(path.resolve(args[1]), REPO_ROOT);
-		console.log('[pack-size] staging build identity verified');
+		const root = path.resolve(args[1]);
+		if (args[0] === '--record-staging') {
+			recordStaging(root, REPO_ROOT);
+			console.log('[pack-size] staging build identity verified');
+			return;
+		}
+		verifyStaging(root, REPO_ROOT);
+		const plugins = checkStagingDshPlugins(root, REPO_ROOT);
+		if (!plugins.ok) {
+			const listed = plugins.mismatches.slice(0, 8).map(item => `${item.name}（${item.reason}）`).join(', ');
+			throw new Error(`staging dsh-plugins content differs from repository: ${listed}`
+				+ `${plugins.mismatches.length > 8 ? ` 等 ${plugins.mismatches.length} 项` : ''}`);
+		}
+		console.log(`[pack-size] staging build identity verified; dsh-plugins content verified (${plugins.checked} plugins)`);
 		return;
 	}
 	if (args[0] === '--targets-json') { console.log(JSON.stringify(policy.shellAssets(packPolicy.assets))); return; }

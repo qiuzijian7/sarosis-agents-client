@@ -1,3 +1,5 @@
+import { redactSecrets } from './kbIngestQueue.js';
+
 export function parseMarkedFinalText(value) {
 	if (typeof value !== 'string') { return null; }
 	const lines = value.replace(/^\uFEFF/, '').split(/\r\n|[\r\n]/);
@@ -46,4 +48,36 @@ export function collectArchiveCandidates({ turn, events, directory }) {
 	if (!human) { return []; }
 	const text = final && !final.interrupted ? parseMarkedFinalText(assistantText(final.message?.content)) : null;
 	return [...files.values(), ...(text ? [{ kind: 'text', text }] : [])];
+}
+
+/**
+ * ★ 2026-12-25（P0-4，评审 §5.2.4 轨道 A）：**原始轮次**采集。
+ * 与 `collectArchiveCandidates`（只收交付物/定稿）不同，这里收「所有已完成且人类发起的会话」
+ * 的用户/助手消息，用于双轨归档的原始证据轨（local-only、脱敏、限界）。
+ * 工具调用摘要不采集（避免把系统提示/凭据带进 raw）；敏感字段统一走 `redactSecrets`。
+ * @returns `{ turn, text, messages }` / `null`（未完成 / 错回合 / 无消息）
+ */
+export function collectSessionTranscript({ turn, events, maxChars = 100_000 } = {}) {
+	if (!Number.isSafeInteger(turn) || !Array.isArray(events) || events.length < 2) { return null; }
+	const first = events[0];
+	const end = events.at(-1);
+	if (first?.type !== 'turn/start' || first.data?.turn !== turn) { return null; }
+	if (end?.type !== 'turn/end' || end.data?.turn !== turn || end.data?.reason?.kind !== 'completed') { return null; }
+	const messages = [];
+	for (let i = 1; i < events.length - 1; i++) {
+		const event = events[i];
+		const data = event?.data;
+		if (event?.type === 'turn/start' || event?.type === 'turn/end') { return null; }
+		if (data?.turn !== undefined && data.turn !== turn) { continue; }
+		let role = '';
+		if (event.type === 'user/message' && data?.source?.kind === 'user') { role = 'user'; }
+		else if (event.type === 'assistant/message' && (event.surfaceOp === undefined || event.surfaceOp === 'append')) { role = 'assistant'; }
+		if (!role) { continue; }
+		const text = assistantText(data?.message?.content).trim();
+		if (text) { messages.push({ role, text: redactSecrets(text) }); }
+	}
+	if (!messages.length) { return null; }
+	const limit = Number.isSafeInteger(maxChars) && maxChars > 0 ? Math.min(maxChars, 100_000) : 100_000;
+	const text = redactSecrets(messages.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.text}`).join('\n')).slice(0, limit);
+	return { turn, text, messages };
 }

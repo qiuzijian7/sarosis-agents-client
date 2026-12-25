@@ -102,7 +102,7 @@ export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000
 type Settings = ReturnType<typeof SettingsSchema.parse>
 export interface PanelServer {
   /** VsSaros addition: masked Feishu app list backing the SuperAgent app ID dropdown; POST feishu-app appends to it. */
-  feishuApps: { appId: string; name: string; isDefault: boolean; configured: boolean; hasSecret: boolean }[]
+  feishuApps: { appId: string; name: string; isDefault: boolean; configured: boolean; hasSecret: boolean; source?: string; connected?: boolean; phase?: string; userName?: string; openId?: string }[]
   joined?: Record<string, string>; joining?: Record<string, string>
   joinError?: string
   settings: Settings; revisions: Record<string, number>

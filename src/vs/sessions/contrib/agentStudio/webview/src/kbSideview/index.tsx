@@ -15,7 +15,9 @@
  * dsh 原生界面（那里面**没有** `--vscode-*`）与 IDE webview（有）两侧，只写 `--vscode-*` 会让
  * dsh 侧整体落进写死的回退色（2026-10-30 由守卫点出，共 58 处）；字体类没有 dsw 对应物，
  * 用插件自有变量 `--vssaros-font-{mono,ui}` 兜第一层。
- * 回退值用 VS Code Dark+ 的等价色 ⇒ 单独打开也不会难看。
+ * ★ 2026-12-25：知识库插件页是独立 iframe（令牌不跨 iframe 继承）⇒ 文档侧按
+ *   `prefers-color-scheme` 注入两档令牌、bundle 自带 `--kb-fb-*` 两档兜底（见「主题」一节），
+ *   明暗唯一开关由宿主 CDP 模拟成当前 IDE 主题，切主题实时重算；IDE webview 侧仍走 `--vscode-*`。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { continueMarkdownList, indentAt } from './mdList';
@@ -282,13 +284,82 @@ declare global {
 
 // ─── 主题 ──────────────────────────────────────────────────────────────────
 
+/*
+ * ★ 2026-12-25（用户报「主界面浅色时右侧知识库面板还是深色」）：
+ *   知识库插件页是 Host HTTP 服务的**独立 iframe 文档**，父文档的 `--vscode-*` /
+ *   `--dsw-alias-*` 令牌不会跨 iframe 继承 ⇒ 上面这种 var() 链最后那层深色回退成了唯一生效值。
+ *   修法三层：
+ *     ① 文档侧 sideview.html 按 prefers-color-scheme 注入两档 `--dsw-alias-*` / `--vscode-*`
+ *        （唯一真源 lib/themeTokens.js），覆盖组件里的第一层；
+ *     ② IDE webview 侧栏自带 `--vscode-*`，仍命中第二层 ⇒ 两种主题都不破坏；
+ *     ③ bundle 自带 `--kb-fb-*` 两档作为最后兜底，即使老宿主没注入文档令牌也跟随明暗。
+ *   明暗唯一开关 = prefers-color-scheme（宿主 dshViewHost 用 CDP Emulation.setEmulatedMedia
+ *   把它模拟成当前 IDE 主题 / dsh「外观」）⇒ 切主题时媒体查询实时重算 var()，无需 React 重渲染。
+ */
+const KB_FB_CSS = `:root {
+	color-scheme: dark;
+	--kb-fb-bg: #252526;
+	--kb-fb-fg: #cccccc;
+	--kb-fb-fgDim: #9d9d9d;
+	--kb-fb-fgFaint: #6e7681;
+	--kb-fb-line: #3c3c3c;
+	--kb-fb-hover: #2a2d2e;
+	--kb-fb-sel: #37373d;
+	--kb-fb-selFg: #cccccc;
+	--kb-fb-selBar: #3794ff;
+	--kb-fb-accent: #007acc;
+	--kb-fb-link: #3794ff;
+	--kb-fb-inputBg: #3c3c3c;
+	--kb-fb-inputFg: #cccccc;
+	--kb-fb-badge: #4d4d4d;
+	--kb-fb-badgeFg: #ffffff;
+	--kb-fb-ok: #4ec9b0;
+	/* ★ 2026-12-25（R1 M-2）：服务端轻量代码高亮的四类记号，跟随明暗两档 */
+	--kb-fb-tok-kw: #569cd6;
+	--kb-fb-tok-str: #ce9178;
+	--kb-fb-tok-num: #b5cea8;
+	--kb-fb-tok-com: #6a9955;
+}
+@media (prefers-color-scheme: light) {
+	:root {
+		color-scheme: light;
+		--kb-fb-bg: #f7f8fa;
+		--kb-fb-fg: #0f1115;
+		--kb-fb-fgDim: #61666b;
+		--kb-fb-fgFaint: #81858c;
+		--kb-fb-line: rgba(0,0,0,.12);
+		--kb-fb-hover: rgba(0,0,0,.05);
+		--kb-fb-sel: rgba(47,107,255,.12);
+		--kb-fb-selFg: #0f1115;
+		--kb-fb-selBar: #2f6bff;
+		--kb-fb-accent: #2f6bff;
+		--kb-fb-link: #006ab1;
+		--kb-fb-inputBg: #ffffff;
+		--kb-fb-inputFg: #0f1115;
+		--kb-fb-badge: #5a6b8c;
+		--kb-fb-badgeFg: #ffffff;
+		--kb-fb-ok: #1a7f37;
+		/* 浅色档用 Light+ 等价语法色，避免深色记号落在浅色代码底上对比度不足 */
+		--kb-fb-tok-kw: #0000ff;
+		--kb-fb-tok-str: #a31515;
+		--kb-fb-tok-num: #098658;
+		--kb-fb-tok-com: #008000;
+	}
+}`;
+if (typeof document !== 'undefined' && document.head && !document.getElementById('kb-fb-theme')) {
+	const style = document.createElement('style');
+	style.id = 'kb-fb-theme';
+	style.textContent = KB_FB_CSS;
+	document.head.appendChild(style);
+}
+
 const c = {
-	bg: 'var(--dsw-alias-bg-layer-1, var(--vscode-sideBar-background, #252526))',
-	fg: 'var(--dsw-alias-label-primary, var(--vscode-sideBar-foreground, #cccccc))',
-	fgDim: 'var(--dsw-alias-label-secondary, var(--vscode-descriptionForeground, #9d9d9d))',
-	fgFaint: 'var(--dsw-alias-label-dimmed, var(--vscode-disabledForeground, #6e7681))',
-	line: 'var(--dsw-alias-border-l2, var(--vscode-panel-border, #3c3c3c))',
-	hover: 'var(--dsw-alias-interactive-bg-hover, var(--vscode-list-hoverBackground, #2a2d2e))',
+	bg: 'var(--dsw-alias-bg-layer-1, var(--vscode-sideBar-background, var(--kb-fb-bg, #252526)))',
+	fg: 'var(--dsw-alias-label-primary, var(--vscode-sideBar-foreground, var(--kb-fb-fg, #cccccc)))',
+	fgDim: 'var(--dsw-alias-label-secondary, var(--vscode-descriptionForeground, var(--kb-fb-fgDim, #9d9d9d)))',
+	fgFaint: 'var(--dsw-alias-label-dimmed, var(--vscode-disabledForeground, var(--kb-fb-fgFaint, #6e7681)))',
+	line: 'var(--dsw-alias-border-l2, var(--vscode-panel-border, var(--kb-fb-line, #3c3c3c)))',
+	hover: 'var(--dsw-alias-interactive-bg-hover, var(--vscode-list-hoverBackground, var(--kb-fb-hover, #2a2d2e)))',
 	/**
 	 * 选中态 = **低对比底 + 正常前景**（2026-11-03 修正）。
 	 *
@@ -301,17 +372,17 @@ const c = {
 	 *   ⇒ 底色走 interactive-bg-active（浅色 10% / 深色 14%），前景一律 label-primary
 	 *     （浅色近黑 / 深色近白），两种外观都可读。
 	 */
-	sel: 'var(--dsw-alias-interactive-bg-active, var(--vscode-list-inactiveSelectionBackground, #37373d))',
-	selFg: 'var(--dsw-alias-label-primary, var(--vscode-list-inactiveSelectionForeground, #cccccc))',
+	sel: 'var(--dsw-alias-interactive-bg-active, var(--vscode-list-inactiveSelectionBackground, var(--kb-fb-sel, #37373d)))',
+	selFg: 'var(--dsw-alias-label-primary, var(--vscode-list-inactiveSelectionForeground, var(--kb-fb-selFg, #cccccc)))',
 	/** 选中 / 当前库的内侧竖条：dsh 用品牌蓝，IDE 用主题强调色，最后兜底 VS Code 蓝 */
-	selBar: 'var(--dsw-alias-brand-primary-new-colorprimary-new-color, var(--vscode-focusBorder, #3794ff))',
-	accent: 'var(--dsw-alias-brand-primary, var(--vscode-focusBorder, #007acc))',
-	link: 'var(--dsw-alias-link, var(--vscode-textLink-foreground, #3794ff))',
-	inputBg: 'var(--dsw-alias-bg-layer-2, var(--vscode-input-background, #3c3c3c))',
-	inputFg: 'var(--dsw-alias-label-primary, var(--vscode-input-foreground, #cccccc))',
-	badge: 'var(--dsw-alias-state-business-primary, var(--vscode-badge-background, #4d4d4d))',
-	badgeFg: 'var(--dsw-alias-label-primary-inverted, var(--vscode-badge-foreground, #ffffff))',
-	ok: 'var(--dsw-alias-state-success-primary, var(--vscode-testing-iconPassed, #4ec9b0))',
+	selBar: 'var(--dsw-alias-brand-primary-new-colorprimary-new-color, var(--vscode-focusBorder, var(--kb-fb-selBar, #3794ff)))',
+	accent: 'var(--dsw-alias-brand-primary, var(--vscode-focusBorder, var(--kb-fb-accent, #007acc)))',
+	link: 'var(--dsw-alias-link, var(--vscode-textLink-foreground, var(--kb-fb-link, #3794ff)))',
+	inputBg: 'var(--dsw-alias-bg-layer-2, var(--vscode-input-background, var(--kb-fb-inputBg, #3c3c3c)))',
+	inputFg: 'var(--dsw-alias-label-primary, var(--vscode-input-foreground, var(--kb-fb-inputFg, #cccccc)))',
+	badge: 'var(--dsw-alias-state-business-primary, var(--vscode-badge-background, var(--kb-fb-badge, #4d4d4d)))',
+	badgeFg: 'var(--dsw-alias-label-primary-inverted, var(--vscode-badge-foreground, var(--kb-fb-badgeFg, #ffffff)))',
+	ok: 'var(--dsw-alias-state-success-primary, var(--vscode-testing-iconPassed, var(--kb-fb-ok, #4ec9b0)))',
 } as const;
 
 // ─── 小部件 ────────────────────────────────────────────────────────────────
@@ -848,11 +919,11 @@ const KB_SCOPED_CSS = `
  */
 .kb-md .kb-mermaid-block { margin: .8em 0; text-align: center; }
 .kb-md .kb-mermaid-block > svg { max-width: 100%; height: auto; }
-/* 服务端轻量高亮的四类记号（与旧的视图内高亮同色口径） */
-.kb-md .kb-tok-kw { color: #569cd6; }
-.kb-md .kb-tok-str { color: #ce9178; }
-.kb-md .kb-tok-num { color: #b5cea8; }
-.kb-md .kb-tok-com { color: #6a9955; }
+/* ★ 2026-12-25（R1 M-2）：服务端轻量高亮的四类记号走两档 CSS 令牌，浅色主题也清晰可读 */
+.kb-md .kb-tok-kw { color: var(--kb-fb-tok-kw, #569cd6); }
+.kb-md .kb-tok-str { color: var(--kb-fb-tok-str, #ce9178); }
+.kb-md .kb-tok-num { color: var(--kb-fb-tok-num, #b5cea8); }
+.kb-md .kb-tok-com { color: var(--kb-fb-tok-com, #6a9955); }
 .kb-md img { max-width: 100%; border-radius: 4px; }
 .kb-md hr { border: 0; border-top: 1px solid rgba(127,127,127,.3); margin: 1em 0; }
 .kb-md a { color: var(--dsw-alias-link, var(--vscode-textLink-foreground, #3794ff)); }
@@ -890,9 +961,9 @@ type KbCanvasDoc = { name: string; path: string; notesRoot?: string; nodes: KbCa
  *   所以按**同一组 HTTP 端点**在这里重写：同树渲染，绝无跨实例问题。
  *
  * 端点（与面板/插件页完全一致，见 `dsh-plugins/vssaros-kb/lib/index.js`）：
- *   GET/POST /x/kb/api/kb-settings           读/写设置（含 `feishu.cliPath` / `feishu.mappings`）
- *   GET      /x/kb/api/feishu-cli?cli=…      检测 lark-cli
- *   POST     /x/kb/api/feishu-cli            { action: 'upgrade' }
+ *   GET/POST /x/kb/api/kb-settings           读/写业务设置（同步策略 / `feishu.mappings`）；
+ *                                          ★ 2026-12-25：飞书凭证与 CLI 路径统一由官方连接器管理，
+ *                                          本页不再读写 `feishu.cliPath`，也不再调检测/升级端点
  *   GET      /x/kb/api/feishu-spaces         飞书知识库列表
  *   POST     /x/kb/api/feishu-sync[?dry=1]   触发同步（dry = 试运行）
  *   GET      /x/kb/api/feishu-log?lines=200  上次同步日志
@@ -1159,10 +1230,9 @@ function KbFeishuSettings() {
 	/** ★ GET 失败必须可见：否则页面显示的是默认值伪装，保存时会用空配置全量覆盖真设置 ✗ */
 	const [loadError, setLoadError] = useState('');
 	const [settingsLoading, setSettingsLoading] = useState(true);
-	const [appSaving, setAppSaving] = useState(false);
+	const appSaving = false;
 	const appSavingRef = useRef(false);
-	const [cliPath, setCliPath] = useState('');
-	const [cli, setCli] = useState<any>(null);
+	/** ★ 2026-12-25：独立检测行已移除（统一走官方连接器），不再保留其只读状态。 */
 	const [busy, setBusy] = useState('');
 	const [out, setOut] = useState('');
 	const [spaces, setSpaces] = useState<any[]>([]);
@@ -1170,20 +1240,9 @@ function KbFeishuSettings() {
 	/** 「知识库列表」下的一级知识库（/api/kb-list）；每个就是一个独立知识库 */
 	const [kbs, setKbs] = useState<any[]>([]);
 	const [autoNote, setAutoNote] = useState('');
-	/**
-	 * ★ 2026-11-11（用户裁决）：**默认不出现 App Secret 输入框**（选已有应用时密钥由
-	 *   Host 从应用凭据池内部镜像）；只有选中下拉里的「+ 添加新应用」才就地展开
-	 *   App ID / App Secret / 名称表单 —— 与 bot 设置页同款（不是弹窗）。
-	 *   hasAppSecret 只是只读状态，GET 永不回明文。
-	 */
-	const [appIdDraft, setAppIdDraft] = useState('');
-	const [hasAppSecret, setHasAppSecret] = useState(false);
-	/** ★ 下拉与 bot 设置页同源（/x/kb/api/feishu-apps 的掩码列表） */
+	/** ★ 2026-12-25 统一飞书连接器：官方 @deepseek-ai/dsh-feishu 只读状态（auth status --verify --json） */
+	const [officialStatus, setOfficialStatus] = useState<any>(null);
 	const [apps, setApps] = useState<any[]>([]);
-	/** 「+ 添加新应用」的就地表单草稿；保存成功后立即清空，不驻留 */
-	const [newAppId, setNewAppId] = useState('');
-	const [newAppSecret, setNewAppSecret] = useState('');
-	const [newAppName, setNewAppName] = useState('');
 
 	/*
 	 * 面板侧点「同步飞书」的结果（2026-10-29）：面板用 DOM 事件抛过来，
@@ -1202,9 +1261,11 @@ function KbFeishuSettings() {
 
 	const api = (p: string, init?: RequestInit) => fetch('/x/kb/api/' + p, Object.assign({ credentials: 'same-origin' as const }, init));
 	const feishuOf = (s: any) => (s && s.feishu) || {};
-	/** ★ 与 bot 设置页同源的飞书应用掩码列表；失败就保持空数组（下拉仍有默认项，不空白） */
+	/** 飞书应用掩码视图只用于只读展示官方连接器状态；失败保持空，不渲染凭证配置入口 */
 	const loadApps = () => api('feishu-apps').then(r => r.json()).then((b) => {
-		if (b && b.ok && Array.isArray(b.apps)) { setApps(b.apps); }
+		if (!b || !b.ok) { return; }
+		if (Array.isArray(b.apps)) { setApps(b.apps); }
+		setOfficialStatus(b.officialStatus && typeof b.officialStatus === 'object' ? b.officialStatus : null);
 	}).catch(() => undefined);
 
 	const loadSettings = (isAlive = () => true) => {
@@ -1213,9 +1274,6 @@ function KbFeishuSettings() {
 			if (!isAlive()) { return; }
 			setSettings(b.settings);
 			setLoadError('');
-			setCliPath(String(feishuOf(b.settings).cliPath || ''));
-			setAppIdDraft(String(feishuOf(b.settings).appId || ''));
-			setHasAppSecret(Boolean(feishuOf(b.settings).hasAppSecret));
 		}).catch(e => {
 			if (isAlive()) { setSettings(null); setLoadError(describeFetchError(e)); }
 		}).finally(() => { if (isAlive()) { setSettingsLoading(false); } });
@@ -1246,48 +1304,6 @@ function KbFeishuSettings() {
 	};
 
 	/**
-	 * ★ 2026-11-11：选已有应用 ⇒ **只提交 appId**（密钥由 Host 内部镜像，前端不接触）；
-	 *   选「+ 添加新应用」⇒ 就地表单的 App ID / App Secret / 名称一并提交，后端写凭据库、
-	 *   建 lark-cli profile、并把应用登记进下拉清单（customApps，非机密）。
-	 */
-	const saveApp = () => {
-		const isNew = appIdDraft === '__new__';
-		const chosen = isNew ? String(newAppId || '').trim() : appIdDraft.trim();
-		// ★ 同 save：Host 不可达时不能拿默认值去全量 POST（会清空真配置）
-		if (loadError) { setOut('设置未读取成功，已阻止保存应用（避免覆盖现有配置）：' + loadError); return; }
-		if (!settings || settingsLoading || appSavingRef.current) { return; }
-		if (chosen && !/^cli_[A-Za-z0-9]+$/.test(chosen)) { setOut('App ID 形态不对：应为 cli_ 开头的字母数字'); return; }
-		if (isNew && (!chosen || !String(newAppSecret || '').trim())) {
-			setOut('新增应用需要填 App ID 和 App Secret（App Secret 只进凭据库，不回显）');
-			return;
-		}
-		appSavingRef.current = true;
-		setAppSaving(true);
-		setOut('正在保存飞书应用并检查 lark-cli profile…');
-		const patch: any = { appId: chosen };
-		if (isNew) {
-			patch.appSecret = String(newAppSecret || '').trim();
-			patch.newApp = { appId: chosen, name: String(newAppName || '').trim() };
-		}
-		const payload = Object.assign({}, settings || {}, { feishu: Object.assign({}, feishuOf(settings), patch) });
-		requestKbSettings({
-			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-		}).then((b) => {
-			setSettings(b.settings);
-			setHasAppSecret(Boolean(b.settings?.feishu?.hasAppSecret));
-			setAppIdDraft(chosen);
-			if (isNew) { setNewAppId(''); setNewAppSecret(''); setNewAppName(''); }
-			void loadApps();   // 与 bot 页 reload() 同款：新应用登记后刷新即出现在下拉里
-			setOut((b.note ? String(b.note) + '\n' : '')
-				+ '当前 App ID：' + String(b.settings?.feishu?.appId || '默认应用（内置默认）')
-				+ ' · App Secret：' + (b.settings?.feishu?.hasAppSecret ? '已配置' : '未配置'));
-		}).catch(e => setOut('保存飞书应用失败：' + describeFetchError(e))).finally(() => {
-			appSavingRef.current = false;
-			setAppSaving(false);
-		});
-	};
-
-	/**
 	 * ★ 默认关联（2026-11-10）：设置与「知识库列表」一级库清单都就绪后，归一化一次映射表。
 	 *   归一化是**幂等**的 ⇒ `save()` 里的 setSettings 会再触发本 effect，
 	 *   但第二次 `changed=false` ⇒ 自然收敛，不会写盘风暴 ✓。
@@ -1300,23 +1316,6 @@ function KbFeishuSettings() {
 		setAutoNote(`已按「知识库列表」自动带出 ${kbs.length} 个知识库映射${spaces.length ? '，并按同名关联飞书云端知识库' : ''}`);
 		save({ mappings: norm.list });
 	}, [settings, kbs, spaces]);
-
-	const checkCli = () => {
-		setBusy('cli');
-		const q = cliPath.trim();
-		api('feishu-cli' + (q ? '?cli=' + encodeURIComponent(q) : '')).then(r => r.json())
-			.then(b => setCli(b || { ok: false, error: '无响应' }))
-			.catch(e => setCli({ ok: false, error: String(e) }))
-			.then(() => setBusy(''));
-	};
-
-	const upgradeCli = () => {
-		setBusy('cli');
-		api('feishu-cli', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'upgrade' }) })
-			.then(r => r.json()).then(b => setCli(b || { ok: false, error: '无响应' }))
-			.catch(e => setCli({ ok: false, error: String(e) }))
-			.then(() => setBusy(''));
-	};
 
 	const loadSpaces = () => {
 		setBusy('spaces');
@@ -1366,15 +1365,26 @@ function KbFeishuSettings() {
 		background: 'var(--dsw-alias-bg-layer-1, transparent)', color: 'inherit', outline: 'none',
 		boxSizing: 'border-box',
 	} as const;
-	// 与 bot 设置页同源的选项口径：默认项 / 缺 secret 的项禁用并标注 / 末尾「+ 添加新应用」。
-	// ★ 2026-11-11（用户截图）：下拉里**必须有**「+ 添加新应用」入口；选中后才就地展开
-	//   App ID / App Secret 表单 ⇒ 常态无密钥输入框，两条要求同时满足 ✓。
-	const appOptions = [{ value: '', label: '默认应用', disabled: false }].concat(
-		apps.filter((a: any) => !a.isDefault).map((a: any) => ({
-			value: String(a.appId || ''), disabled: !a.hasSecret,
-			label: (a.name ? String(a.name) + ' · ' : '') + String(a.appId || '') + (a.hasSecret ? '' : '（缺 App Secret）'),
-		}))
-	).concat([{ value: '__new__', label: '+ 添加新应用（App ID / App Secret）', disabled: false }]);
+	/** ★ 2026-12-25 统一飞书连接器：只读展示官方连接器状态，不再渲染应用下拉/凭证表单/CLI 路径/升级入口。 */
+	const officialApp = (apps || []).find((a: any) => a && a.source === 'official') || null;
+	const officialPhase = String((officialStatus && officialStatus.phase)
+		|| (officialApp && officialApp.phase)
+		|| ((officialStatus && officialStatus.connected) || (officialApp && officialApp.connected)
+			? 'connected' : 'unconfigured'));
+	const officialConnected = !!(
+		(officialStatus && (officialStatus.connected === true || officialStatus.phase === 'connected'))
+		|| (officialApp && (officialApp.connected === true || officialApp.phase === 'connected'))
+	);
+	const officialUserName = String((officialStatus && officialStatus.userName)
+		|| (officialApp && (officialApp.userName || officialApp.name)) || '');
+	const officialAppId = String((officialStatus && officialStatus.appId)
+		|| (officialApp && officialApp.appId) || '');
+	const officialText = officialConnected
+		? '飞书已连接（官方连接器 @deepseek-ai/dsh-feishu）'
+			+ (officialUserName ? '：' + officialUserName : '')
+			+ (officialAppId ? ' · 应用 ' + officialAppId : '')
+			+ '。由官方连接器统一管理，本页不再填写 App ID / App Secret；登录或更换应用请到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」。'
+		: '飞书尚未连接：请到「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」安装并登录（当前状态：' + officialPhase + '）。本页不再填写 App ID / App Secret。';
 
 	return (
 		<div style={{ marginBottom: 12 }}>
@@ -1400,36 +1410,10 @@ function KbFeishuSettings() {
 						</div>
 					) : null}
 					{settingsLoading ? <div role="status">正在读取设置…</div> : null}
-					{/* ★ 2026-11-11：飞书应用下拉（与 bot 设置页同款选项/样式）+「+ 添加新应用」就地表单 */}
-					<div style={row}>
-						<span style={{ fontSize: 11, color: c.fgFaint, width: 64, flex: '0 0 auto' }}>飞书应用</span>
-						<select data-vssaros-kb-app-select="1" value={appIdDraft} disabled={settingsLoading || !settings || appSaving}
-							onChange={e => setAppIdDraft(e.target.value)} style={appSelectStyle}>
-							{appOptions.map((o) => (
-								<option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
-							))}
-						</select>
-						<button type="button" style={btn} disabled={settingsLoading || !settings || appSaving} onClick={saveApp}>
-							{appSaving ? '保存中…' : (appIdDraft === '__new__' ? '保存并新增应用' : '保存应用')}
-						</button>
-						<button type="button" style={btn} disabled={settingsLoading || appSaving} onClick={() => { void loadApps(); void loadSettings(); }}>刷新</button>
-					</div>
-					{/* 只有选「+ 添加新应用」才展开密钥表单 ⇒ 常态看不到 App Secret 输入框 */}
-					{appIdDraft === '__new__' ? (
-						<div style={{ ...row, marginTop: 4, paddingLeft: 64 }}>
-							<input value={newAppId} placeholder="App ID，如 cli_a1b2c3"
-								onChange={e => setNewAppId(e.target.value)} style={{ ...inp, flex: '0 1 190px', minWidth: 150 }} />
-							<input type="password" value={newAppSecret} autoComplete="off" placeholder="App Secret（只进凭据库）"
-								onChange={e => setNewAppSecret(e.target.value)} style={{ ...inp, flex: '0 1 190px', minWidth: 150 }} />
-							<input value={newAppName} placeholder="名称（可选）"
-								onChange={e => setNewAppName(e.target.value)} style={{ ...inp, flex: '0 1 140px', minWidth: 110 }} />
-							<span style={{ fontSize: 10.5, color: c.fgDim }}>保存后写入凭据库并建 lark-cli profile，刷新后即可在下拉里选中</span>
-						</div>
-					) : null}
-					<div style={{ fontSize: 10.5, color: c.fgDim, marginBottom: 8 }}>
-						当前：{String(feishuOf(settings).appId || '默认应用（内置默认）')}
-						{' · '}App Secret：{hasAppSecret ? '已配置（由应用凭据统一管理）' : '未配置'}
-						{' · '}列表与 bot 设置页同源；选已有应用不用填密钥，新增应用请用下拉里的「+ 添加新应用」。
+					{/* ★ 2026-12-25 统一飞书连接器：无论已连接还是未连接，都不渲染应用下拉 / App ID / App Secret / 名称 / 新增应用表单 */}
+					<div data-kb-feishu-official={officialConnected ? 'connected' : officialPhase} role="status"
+						style={{ fontSize: 10.5, lineHeight: 1.55, color: c.fgDim, marginBottom: 8 }}>
+						{officialText}
 					</div>
 					{/* ★ 2026-11-12：飞书调用身份。profile 若设了 strict-mode 安全策略，身份必须与之匹配，
 					    否则每条命令都被拒（真机 20 篇全失败）。插件不会替用户改策略，只在这里提供选择。 */}
@@ -1446,18 +1430,8 @@ function KbFeishuSettings() {
 						切换安全策略属于你的决定，插件不会擅自修改。
 					</div>
 
-					{/* CLI */}
-					<div style={row}>
-						<span style={{ fontSize: 11, color: c.fgFaint, width: 64, flex: '0 0 auto' }}>CLI 路径</span>
-						<input value={cliPath} placeholder="留空 = 走 PATH" onChange={e => setCliPath(e.target.value)} style={{ ...inp, flex: '1 1 auto', minWidth: 0 }} />
-						<button type="button" style={btn} onClick={() => { save({ cliPath }); checkCli(); }}>{busy === 'cli' ? '检测中…' : '保存并检测'}</button>
-						<button type="button" style={btn} onClick={upgradeCli}>升级</button>
-					</div>
-					{cli ? (
-						<div style={{ fontSize: 10.5, color: cli.ok ? c.fgDim : '#e06c75', marginBottom: 8 }}>
-							{cli.ok ? ('✓ ' + String(cli.version || '可用')) : ('✗ ' + String(cli.error || '不可用'))}
-						</div>
-					) : null}
+					{/* ★ 2026-12-25：独立检测行与说明文案整行移除；凭证与命令行管理统一收口至
+					    「DSH 插件页 → 连接器 → 飞书（@deepseek-ai/dsh-feishu）」，见上方 data-kb-feishu-official。 */}
 
 					{/* 开关 */}
 					<div style={row}>
@@ -1700,7 +1674,22 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 			viewRef.current = { s, x: (w - bw * s) / 2 - minX * s, y: (h - bh * s) / 2 - minY * s };
 		};
 
-		const PALETTE = ['#3a3a3a', '#8b3a3a', '#8b6b3a', '#3a8b5a', '#3a6b8b', '#6b3a8b', '#8b3a6b'];
+		/**
+		 * ★ 2026-12-25（R1 M-2）：思维导图卡片色板不再写死深色底 —— 浅色主题下
+		 * 浅字配深卡、边线糊成一片都看不清。按 prefers-color-scheme 取浅/深两档，
+		 * 每次 draw 重新求值（配合下面的 change 监听 ⇒ 切主题实时重绘）。
+		 */
+		const canvasColors = () => {
+			const light = !!window.matchMedia?.('(prefers-color-scheme: light)').matches;
+			return {
+				palette: light
+					? ['#e8ecf3', '#f6dcdc', '#f7ead2', '#dcf0e2', '#dce9f5', '#eadcf5', '#f5dceb']
+					: ['#3a3a3a', '#8b3a3a', '#8b6b3a', '#3a8b5a', '#3a6b8b', '#6b3a8b', '#8b3a6b'],
+				text: light ? '#0f1115' : '#e6e6e6',
+				stroke: light ? 'rgba(15,17,21,.28)' : 'rgba(200,200,200,.35)',
+				edge: light ? 'rgba(15,17,21,.42)' : 'rgba(150,150,150,.55)',
+			};
+		};
 		const wrapText = (text: string, maxChars: number) => {
 			const clean = String(text || '').replace(/\*\*/g, '').replace(/\r/g, '');
 			const out: string[] = [];
@@ -1716,6 +1705,7 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 		};
 
 		const draw = () => {
+			const cc = canvasColors();
 			const w = wrap.clientWidth || 600;
 			const h = wrap.clientHeight || 400;
 			const v = viewRef.current;
@@ -1723,7 +1713,7 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 			ctx.save();
 			ctx.translate(v.x, v.y);
 			ctx.scale(v.s, v.s);
-			ctx.strokeStyle = 'rgba(150,150,150,.55)';
+			ctx.strokeStyle = cc.edge;
 			ctx.lineWidth = Math.max(0.5, 1.2 / v.s);
 			for (const e of (doc.edges || [])) {
 				const a = byId.get(e.from);
@@ -1741,8 +1731,8 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 			ctx.textBaseline = 'top';
 			for (const n of nodes) {
 				const ci = Number(n.color);
-				ctx.fillStyle = PALETTE[ci >= 1 && ci <= 6 ? ci : 0];
-				ctx.strokeStyle = 'rgba(200,200,200,.35)';
+				ctx.fillStyle = cc.palette[ci >= 1 && ci <= 6 ? ci : 0];
+				ctx.strokeStyle = cc.stroke;
 				ctx.lineWidth = Math.max(0.4, 1 / v.s);
 				const r = 6;
 				ctx.beginPath();
@@ -1755,7 +1745,7 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 				ctx.fill();
 				ctx.stroke();
 				if (v.s > 0.45) {
-					ctx.fillStyle = '#e6e6e6';
+					ctx.fillStyle = cc.text;
 					const maxChars = Math.max(6, Math.floor((n.w - 16) / 7));
 					const maxLines = Math.max(1, Math.floor((n.h - 12) / 17));
 					const lines = wrapText(n.text, maxChars).slice(0, maxLines);
@@ -1769,6 +1759,13 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 		resize();
 		fit();
 		draw();
+		// ★ 2026-12-25（R1 M-2）：Canvas 已画出的像素不会随 CSS 令牌自动重算 ⇒ 明暗切换要重绘。
+		const schemeMq = window.matchMedia?.('(prefers-color-scheme: light)');
+		const onCanvasSchemeChange = () => draw();
+		if (schemeMq) {
+			if (schemeMq.addEventListener) { schemeMq.addEventListener('change', onCanvasSchemeChange); }
+			else if (schemeMq.addListener) { schemeMq.addListener(onCanvasSchemeChange); }
+		}
 		let ro: ResizeObserver | null = null;
 		try {
 			ro = new ResizeObserver(() => { resize(); draw(); });
@@ -1791,6 +1788,10 @@ function KbCanvasPane({ onClose, onOpenNote }: { onClose: () => void; onOpenNote
 		canvas.addEventListener('click', onClick);
 		return () => {
 			if (ro) { ro.disconnect(); }
+			if (schemeMq) {
+				if (schemeMq.removeEventListener) { schemeMq.removeEventListener('change', onCanvasSchemeChange); }
+				else if (schemeMq.removeListener) { schemeMq.removeListener(onCanvasSchemeChange); }
+			}
 			canvas.removeEventListener('click', onClick);
 		};
 	}, [doc, onOpenNote]);
@@ -4302,13 +4303,13 @@ export const KbSideview = ({ data, actions, debug }: { data: KbSideviewData; act
 						<div style={{ display: 'flex', alignItems: 'center', marginBottom: 10 }}>
 							<div style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>知识库设置</div>
 							{/*
-							 * ★ 2026-10-28：完整设置（飞书同步 / 目录映射 / CLI 路径）**不在**本页签内
+							 * ★ 2026-10-28：完整设置（飞书同步 / 目录映射）**不在**本页签内
 							 *   （跨 React 实例渲染不可靠），这里给一个明确入口 ⇒ 宿主把它开在右栏。
 							 */}
 							{actions?.openSettings ? (
 								<button
 									type="button"
-									title="完整设置：飞书同步 / 目录映射 / CLI 路径"
+									title="完整设置：飞书同步 / 目录映射"
 									onClick={() => { setShowSettings(false); actions.openSettings!(); }}
 									style={{ height: 22, padding: '0 10px', marginRight: 6, fontSize: 11.5, cursor: 'pointer', borderRadius: 4, background: 'transparent', color: c.fgDim, border: `1px solid ${c.line}` }}
 								>完整设置…</button>

@@ -22,17 +22,26 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { validatedIpcMain } from '../../../../base/parts/ipc/electron-main/ipcMain.js';
 import { exec } from 'child_process';
+import { existsSync, readdirSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
 import { promisify } from 'util';
 import {
 	LARK_CLI_BIN,
+	LARK_CLI_DSH_DEFAULT_PROFILE,
 	LARK_CLI_INSTALL_COMMAND,
 	LARK_CLI_INSTALL_CHANNEL,
 	LARK_CLI_PACKAGE,
+	LARK_CLI_RESOLVE_CHANNEL,
 	LARK_CLI_RUN_CHANNEL,
 	LARK_CLI_STATUS_CHANNEL,
+	findOfficialLarkCliPath,
+	type ILarkCliCandidateOptions,
 	type ILarkCliExecResult,
+	type ILarkCliResolvedPath,
 	type ILarkCliRunResult,
 	type ILarkCliStatus,
+	type LarkCliResolveSource,
 } from '../common/larkCli.js';
 
 const execAsync = promisify(exec);
@@ -101,10 +110,14 @@ interface IExecFail { ok: false; error: string; stdout: string; stderr: string; 
 
 export class LarkCliChannel extends Disposable {
 
+	private readonly _userDataPath: string | undefined;
+
 	constructor(
 		private readonly logService: ILogService,
+		userDataPath?: string,
 	) {
 		super();
+		this._userDataPath = userDataPath;
 		this.registerChannels();
 	}
 
@@ -112,6 +125,7 @@ export class LarkCliChannel extends Disposable {
 		validatedIpcMain.removeHandler(LARK_CLI_STATUS_CHANNEL);
 		validatedIpcMain.removeHandler(LARK_CLI_INSTALL_CHANNEL);
 		validatedIpcMain.removeHandler(LARK_CLI_RUN_CHANNEL);
+		validatedIpcMain.removeHandler(LARK_CLI_RESOLVE_CHANNEL);
 		super.dispose();
 	}
 
@@ -145,8 +159,46 @@ export class LarkCliChannel extends Disposable {
 		return t.length <= OUTPUT_TAIL_CHARS ? t : `…${t.slice(-OUTPUT_TAIL_CHARS)}`;
 	}
 
+	/**
+	 * 收集统一飞书连接器的 CLI 候选输入：
+	 * 环境变量 → 显式 DSH_HOME / `<userData>/dsh-home` / `~/.dsh` 下各 profile 的
+	 * `node_modules/@larksuite/cli/bin/lark-cli(.exe)`（@deepseek-ai/dsh-feishu 官方插件安装的 CLI）。
+	 */
+	private candidateOptions(): ILarkCliCandidateOptions {
+		const env = process.env;
+		const profiles = new Set<string>([LARK_CLI_DSH_DEFAULT_PROFILE]);
+		const homes = [
+			String(env.DSH_HOME ?? '').trim(),
+			this._userDataPath ? join(this._userDataPath, 'dsh-home') : '',
+			join(homedir(), '.dsh'),
+		].filter(Boolean);
+		for (const home of homes) {
+			try {
+				for (const name of readdirSync(join(home, 'profiles'))) { profiles.add(name); }
+			} catch { /* 目录不存在 / 无权限 ⇒ 只保留默认 profile */ }
+		}
+		return {
+			env,
+			dataRoot: this._userDataPath,
+			userHome: homedir(),
+			profiles: [...profiles],
+		};
+	}
+
+	/** 官方 profile / 环境变量里定位到的 lark-cli；找不到返回 undefined（再由 PATH 兜底）。 */
+	private resolveOfficialCliPath(): ILarkCliResolvedPath | undefined {
+		const opts = this.candidateOptions();
+		const path = findOfficialLarkCliPath({ ...opts, exists: existsSync });
+		if (!path) { return undefined; }
+		const env = opts.env ?? {};
+		const envHit = [String(env.LARK_CLI_PATH ?? '').trim(), String(env.VSSAROS_LARK_CLI_PATH ?? '').trim()]
+			.filter(Boolean).some(p => p === path);
+		const pathSource: LarkCliResolveSource = envHit ? 'env' : 'official-profile';
+		return { path, pathSource };
+	}
+
 	/** 定位可执行文件路径（Windows `where`，其余 `which`）。 */
-	private async resolvePath(): Promise<string | undefined> {
+	private async resolvePathFromPath(): Promise<string | undefined> {
 		const cmd = process.platform === 'win32' ? `where ${LARK_CLI_BIN}` : `which ${LARK_CLI_BIN}`;
 		const r = await this.runCommand(cmd, PROBE_TIMEOUT_MS);
 		if (!r.ok) { return undefined; }
@@ -154,9 +206,18 @@ export class LarkCliChannel extends Disposable {
 		return first || undefined;
 	}
 
+	/** 解析 CLI：官方 profile / 环境变量优先，找不到才回落 PATH。 */
+	private async resolvePath(): Promise<{ path?: string; pathSource?: LarkCliResolveSource }> {
+		const official = this.resolveOfficialCliPath();
+		if (official) { return official; }
+		const path = await this.resolvePathFromPath();
+		return path ? { path, pathSource: 'path' } : {};
+	}
+
 	/** 取已安装版本（`lark-cli --version`，解析首个 x.y.z）。 */
-	private async resolveVersion(): Promise<string | undefined> {
-		const r = await this.runCommand(`${LARK_CLI_BIN} --version`, PROBE_TIMEOUT_MS);
+	private async resolveVersion(cliPath?: string): Promise<string | undefined> {
+		const exe = quoteArg(cliPath || this.resolveOfficialCliPath()?.path || LARK_CLI_BIN);
+		const r = await this.runCommand(`${exe} --version`, PROBE_TIMEOUT_MS);
 		const text = `${r.ok ? r.stdout : r.stdout}${r.stderr ?? ''}`;
 		const m = /(\d+\.\d+\.\d+)/.exec(text);
 		return m?.[1];
@@ -174,17 +235,21 @@ export class LarkCliChannel extends Disposable {
 	}
 
 	private async status(): Promise<ILarkCliStatus> {
-		const cliPath = await this.resolvePath();
+		const resolved = await this.resolvePath();
+		const cliPath = resolved.path;
 		if (!cliPath) {
 			// 未安装：仍查一次最新版本，便于 UI 显示「将安装 x.y.z」
 			const latestVersion = await this.resolveLatestVersion();
 			this.logService.info(`[AgentStudio] larkCli:status 未检测到 ${LARK_CLI_BIN}（latest=${latestVersion ?? '未知'}）`);
 			return { available: true, installed: false, latestVersion };
 		}
-		const version = await this.resolveVersion();
+		const version = await this.resolveVersion(cliPath);
 		const latestVersion = await this.resolveLatestVersion();
-		this.logService.info(`[AgentStudio] larkCli:status path=${cliPath} version=${version ?? '未知'} latest=${latestVersion ?? '未知'}`);
-		return { available: true, installed: true, version, path: cliPath, latestVersion };
+		this.logService.info(`[AgentStudio] larkCli:status path=${cliPath} source=${resolved.pathSource ?? 'unknown'} version=${version ?? '未知'} latest=${latestVersion ?? '未知'}`);
+		return {
+			available: true, installed: true, version, path: cliPath,
+			pathSource: resolved.pathSource, latestVersion,
+		};
 	}
 
 	/**
@@ -213,7 +278,9 @@ export class LarkCliChannel extends Disposable {
 	 * 那边可单测、也能随 CLI 版本独立演进。
 	 */
 	private async run(args: string[], timeoutMs?: number): Promise<ILarkCliExecResult> {
-		const command = [LARK_CLI_BIN, ...args].map(quoteArg).join(' ');
+		// 统一连接器：优先官方 profile 的 lark-cli，避免「官方已登录但 PATH 上没有 lark-cli」时 docs +fetch 失败。
+		const exe = this.resolveOfficialCliPath()?.path || LARK_CLI_BIN;
+		const command = [exe, ...args].map(quoteArg).join(' ');
 		const timeout = Math.min(Math.max(timeoutMs ?? RUN_TIMEOUT_MS, 1_000), RUN_TIMEOUT_MAX_MS);
 		this.logService.info(`[AgentStudio] larkCli:run ${command}`);
 		const r = await this.runCommand(command, timeout);
@@ -243,6 +310,17 @@ export class LarkCliChannel extends Disposable {
 				const error = err instanceof Error ? err.message : String(err);
 				this.logService.info(`[AgentStudio] larkCli:install 异常：${error}`);
 				return { ok: false, message: error };
+			}
+		});
+
+		validatedIpcMain.handle(LARK_CLI_RESOLVE_CHANNEL, async (): Promise<{ ok: boolean; path?: string; pathSource?: LarkCliResolveSource; error?: string }> => {
+			try {
+				const resolved = await this.resolvePath();
+				return { ok: true, path: resolved.path, pathSource: resolved.pathSource };
+			} catch (err) {
+				const error = err instanceof Error ? err.message : String(err);
+				this.logService.info(`[AgentStudio] larkCli:resolve 异常：${error}`);
+				return { ok: false, error };
 			}
 		});
 

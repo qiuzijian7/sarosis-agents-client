@@ -7,24 +7,38 @@
  *
  * 依赖来源：`vendor-codemirror/`（2026-10-26 从本地 code-server 依赖树复制，离线可用）。
  */
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, highlightActiveLine, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage, insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 
-/** 主题：全部走 VS Code / dsh 的 CSS 变量 ⇒ 三端自动跟随配色 */
-const kbTheme = EditorView.theme(
-	{
-		'&': { color: 'var(--vscode-editor-foreground, #ddd)', backgroundColor: 'var(--vscode-editor-background, #1e1e1e)', height: '100%' },
-		'.cm-content': { fontFamily: 'var(--vscode-editor-font-family, monospace)', fontSize: '12.5px', lineHeight: '1.7', caretColor: 'var(--vscode-editorCursor-foreground, #ddd)' },
-		'.cm-scroller': { overflow: 'auto' },
-		'&.cm-focused': { outline: 'none' },
-		'.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--vscode-descriptionForeground, #888)' },
-		'.cm-activeLine': { backgroundColor: 'rgba(127,127,127,.08)' },
-	},
-	{ dark: true },
-);
+/**
+ * 主题：全部走 VS Code / dsh 的 CSS 变量 ⇒ 三端自动跟随配色。
+ *
+ * ★ 2026-12-25：编辑态按需加载进的是 dsh 插件页（独立 iframe），父文档的 --vscode-*
+ *   / --dsw-alias-* 令牌不会跨 iframe 继承 ⇒ 只写 --vscode-* + 深色兜底时浅色主题下仍是深底。
+ *   文档侧（sideview.html）已按 prefers-color-scheme 注入两档令牌，这里把 --dsw-alias-*
+ *   补成第一层，与 React 侧栏同一套变量映射；IDE webview 里两个令牌都不存在时才落兜底。
+ *   CodeMirror 的 dark 标志也跟 prefers-color-scheme（宿主用 CDP 模拟成当前 IDE 主题）。
+ *
+ * ★ 2026-12-25（R1 H-2）：dark 标志不能在模块顶层只求值一次 —— 运行中切主题后，
+ *   已挂载编辑器与后续重开的编辑态都会沿用旧 facet（语法高亮/选区反色）。
+ *   ⇒ 主题扩展放进 Compartment，按 matchMedia 变化 reconfigure 重建（isDark 实时求值）。
+ */
+function buildKbTheme(isDark: boolean) {
+	return EditorView.theme(
+		{
+			'&': { color: 'var(--dsw-alias-label-primary, var(--vscode-editor-foreground, #ddd))', backgroundColor: 'var(--dsw-alias-bg-base, var(--vscode-editor-background, #1e1e1e))', height: '100%' },
+			'.cm-content': { fontFamily: 'var(--vscode-editor-font-family, monospace)', fontSize: '12.5px', lineHeight: '1.7', caretColor: 'var(--vscode-editorCursor-foreground, #ddd)' },
+			'.cm-scroller': { overflow: 'auto' },
+			'&.cm-focused': { outline: 'none' },
+			'.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: 'var(--dsw-alias-label-secondary, var(--vscode-descriptionForeground, #888))' },
+			'.cm-activeLine': { backgroundColor: 'rgba(127,127,127,.08)' },
+		},
+		{ dark: isDark },
+	);
+}
 
 export interface MountOptions {
 	/** 正文变化（用于 dirty 标记与保存） */
@@ -59,6 +73,12 @@ export function mountMarkdownEditor(container: HTMLElement, initial: string, opt
 	currentSave = () => options.onSave?.();
 	currentEscape = () => options.onEscape?.();
 
+	const themeCompartment = new Compartment();
+	const lightMq = window.matchMedia?.('(prefers-color-scheme: light)');
+	const onColorSchemeChange = () => {
+		view.dispatch({ effects: themeCompartment.reconfigure(buildKbTheme(!lightMq?.matches)) });
+	};
+
 	const view = new EditorView({
 		parent: container,
 		state: EditorState.create({
@@ -77,13 +97,19 @@ export function mountMarkdownEditor(container: HTMLElement, initial: string, opt
 					...historyKeymap,
 					indentWithTab,
 				]),
-				kbTheme,
+				themeCompartment.of(buildKbTheme(!lightMq?.matches)),
 				EditorView.updateListener.of(u => {
 					if (u.docChanged) { options.onChange?.(u.state.doc.toString()); }
 				}),
 			],
 		}),
 	});
+
+	// 切主题时重配 dark facet（宿主用 CDP 模拟 prefers-color-scheme）；老内核走 addListener。
+	if (lightMq) {
+		if (lightMq.addEventListener) { lightMq.addEventListener('change', onColorSchemeChange); }
+		else if (lightMq.addListener) { lightMq.addListener(onColorSchemeChange); }
+	}
 
 	return {
 		getValue: () => view.state.doc.toString(),
@@ -94,6 +120,11 @@ export function mountMarkdownEditor(container: HTMLElement, initial: string, opt
 		destroy: () => {
 			currentSave = null;
 			currentEscape = null;
+			// 与上面的注册成对解绑（避免卸载后仍持有已销毁的 view）
+			if (lightMq) {
+				if (lightMq.removeEventListener) { lightMq.removeEventListener('change', onColorSchemeChange); }
+				else if (lightMq.removeListener) { lightMq.removeListener(onColorSchemeChange); }
+			}
 			view.destroy();
 		},
 	};

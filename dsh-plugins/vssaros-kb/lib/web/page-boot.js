@@ -16,6 +16,65 @@
 let VAULT_ID = '';
 let VAULT_DIR = '';
 
+/*
+ * ★ 2026-12-25：本页是独立 iframe，父文档的 --dsw-alias-* 令牌不会自动继承。
+ *   CSS 已用两档 var() + prefers-color-scheme 兜底（见 <style> 的 kbThemeTokensCss）；
+ *   这里再尝试把父文档里被宿主钉过的真实令牌同步进来（同源 iframe 才拿得到），
+ *   与周边 IDE 色像素级一致。拿不到（跨域 / sandbox / 父页无令牌）就静默用 CSS 两档兜底，
+ *   明暗仍由媒体查询跟随宿主主题；切主题时父页事件 / 系统配色变化 / storage 广播都会重算。
+ *   ⚠ 本段在模板串里 ⇒ 注释与代码都不许出现反引号或模板插值语法（会被模板提前闭合/求值）。
+ */
+// ★ 2026-12-25（R1 L-2）：由生成器从 themeTokens.js 的 KB_THEME_DARK 键集派发生成，
+//   不再手工维护（本段在模板串里 ⇒ 内容不许出现反引号或模板插值语法）。
+var HOST_TOKENS = ["--dsw-alias-bg-base","--dsw-alias-bg-layer-1","--dsw-alias-bg-layer-2","--dsw-alias-bg-overlay","--dsw-alias-border-l2","--dsw-alias-brand-primary","--dsw-alias-brand-primary-new-colorprimary-new-color","--dsw-alias-button-primary-fill","--dsw-alias-interactive-bg-active","--dsw-alias-interactive-bg-hover","--dsw-alias-label-dimmed","--dsw-alias-label-primary","--dsw-alias-label-primary-inverted","--dsw-alias-label-secondary","--dsw-alias-link","--dsw-alias-state-business-primary","--dsw-alias-state-success-primary","--dsw-alias-brand-text"];
+function syncHostTheme() {
+	try {
+		var p = window.parent;
+		if (!p || p === window || !p.document || !p.document.documentElement) { return; }
+		var cs = p.getComputedStyle(p.document.documentElement);
+		var root = document.documentElement;
+		for (var i = 0; i < HOST_TOKENS.length; i++) {
+			var name = HOST_TOKENS[i], v = cs && cs.getPropertyValue(name).trim();
+			if (v) { root.style.setProperty(name, v); } else { root.style.removeProperty(name); }
+		}
+	} catch (e) { /* 跨域 / 无令牌 ⇒ 用 CSS 两档兜底 */ }
+}
+// ★ 2026-12-25（R1 H-1）：本页是会被反复创建/卸载的 iframe。父文档是**长生命周期**对象，
+//   在它上面注册监听不清理 ⇒ 切库 / 写操作 / 导航重载时持续叠加回调并持有已卸载 iframe
+//   的 window/document ⇒ detached iframe 泄漏。故所有监听成对解绑（幂等），
+//   pagehide 主路径 + unload 兜底。
+var themeCleanedUp = false;
+var themeParentDoc = null;
+var themeMq = null;
+function onStorage(ev) { if (!ev || ev.key === 'vssaros.theme') { syncHostTheme(); } }
+function cleanupThemeSync() {
+	if (themeCleanedUp) { return; }
+	themeCleanedUp = true;
+	try {
+		if (themeParentDoc && themeParentDoc.removeEventListener) { themeParentDoc.removeEventListener('vssaros-dsh-theme', syncHostTheme); }
+	} catch (e) { /* 跨域 / 已卸载 */ }
+	try {
+		if (themeMq && themeMq.removeEventListener) { themeMq.removeEventListener('change', syncHostTheme); }
+		else if (themeMq && themeMq.removeListener) { themeMq.removeListener(syncHostTheme); }
+	} catch (e) { /* 老内核 */ }
+	window.removeEventListener('storage', onStorage);
+	window.removeEventListener('pagehide', cleanupThemeSync);
+	window.removeEventListener('unload', cleanupThemeSync);
+}
+syncHostTheme();
+try {
+	themeParentDoc = window.parent && window.parent.document;
+	if (themeParentDoc && themeParentDoc.addEventListener) { themeParentDoc.addEventListener('vssaros-dsh-theme', syncHostTheme); }
+} catch (e) { /* 忽略 */ }
+try {
+	themeMq = window.matchMedia('(prefers-color-scheme: dark)');
+	if (themeMq.addEventListener) { themeMq.addEventListener('change', syncHostTheme); }
+	else if (themeMq.addListener) { themeMq.addListener(syncHostTheme); }
+} catch (e) { /* 老内核 */ }
+window.addEventListener('storage', onStorage);
+window.addEventListener('pagehide', cleanupThemeSync);
+window.addEventListener('unload', cleanupThemeSync);
+
 async function boot() {
 	window.__KB_BOOT_STAGE__ = 'start';
 	let data = { vaultName: '(未连接)', vaults: [], noteCount: 0, tree: [], library: [], libraryCount: 0, tags: [], indexState: 'ready' };
@@ -95,7 +154,7 @@ async function boot() {
 		wrap.id = "kb-report";
 		wrap.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;";
 		const box = document.createElement("div");
-		box.style.cssText = "width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;background:var(--vscode-sideBar-background,#252526);color:inherit;border:1px solid rgba(127,127,127,.35);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.5);";
+		box.style.cssText = "width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--vscode-sideBar-background,#252526));color:var(--dsw-alias-label-primary,var(--vscode-foreground,#cccccc));border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.5);";
 		const bar = document.createElement("div");
 		bar.style.cssText = "display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(127,127,127,.25);";
 		const h2 = document.createElement("div");
@@ -214,9 +273,9 @@ async function boot() {
 					const raw = (b && (b.hits || b.results || b.items)) || null;
 					if (!Array.isArray(raw)) { return undefined; }
 					return raw.map(h => ({
-						title: String(h.title || h.name || String(h.path || h.rel || '').split('/').pop() || '').replace(/.md$/i, ''),
+						title: String(h.title || h.name || String(h.path || h.rel || '').split('/').pop() || '').replace(/\.md$/i, ''),
 						path: h.abs || h.path || h.rel || '',
-						snippet: String(h.snippet || h.preview || '').replace(/s+/g, ' ').slice(0, 110),
+						snippet: String(h.snippet || h.preview || '').replace(/\s+/g, ' ').slice(0, 110),
 					})).filter(h => !!h.path);
 				})
 				.catch(() => undefined);
@@ -293,6 +352,8 @@ async function boot() {
 		},
 		openUrl: url => {
 			const u = String(url);
+			// ★ 2026-12-25（R1 L-1）：协议白名单，只放行 http/https（拒绝 javascript:/data:/file: 等）
+			if (!/^https?:\/\//i.test(u)) { window.alert('已拒绝打开非 http/https 链接：' + u); return; }
 			let w = null;
 			try { w = window.open(u, "_blank"); } catch (e) { w = null; }
 			window.setTimeout(() => {
@@ -316,7 +377,7 @@ async function boot() {
 				.then(b => {
 					const t = b && (b.text ?? b.content ?? b.body);
 					const doc = {
-					title: String(p).split('/').pop().replace(/.md$/i, ''),
+					title: String(p).split('/').pop().replace(/\.md$/i, ''),
 					text: typeof t === 'string' ? t : ((b && b.error) || '(读不到正文)'),
 					// 文档所在目录（用于把相对图片折成绝对路径）
 					base: String(p).replace(new RegExp('[\\/][^\\/]*$'), ''),
@@ -374,8 +435,8 @@ async function boot() {
 			const rel = relOf(p);
 			const segs = rel.split('/');
 			const base = segs.pop() || '';
-			const isMd = /.md$/i.test(base);
-			if (!n || n === base.replace(/.md$/i, '')) { return; }
+			const isMd = /\.md$/i.test(base);
+			if (!n || n === base.replace(/\.md$/i, '')) { return; }
 			const to = segs.concat(n + (isMd ? '.md' : '')).join('/');
 			void writeOp('/rename', { vaultId: VAULT_ID, from: rel, to: to, mode: 'move' });
 		},

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isVersionNewer as versionIsNewer } from './dshVersion.js';
+import type { DshPluginInstallSource } from './dshPluginSources.js';
 
 /**
  * 「profile 已装版本」vs「随包版本」的**版本错配审计**（纯逻辑、无 I/O）。
@@ -38,12 +39,25 @@ export interface IBundledPluginVersion {
 	readonly installed?: string;
 	/** 随包源码的版本；`undefined` = 读不到（当作"无从比对"，不报）。 */
 	readonly bundled?: string;
+	/** profile 已装副本的全目录内容哈希（P0-3；可缺）。 */
+	readonly installedHash?: string;
+	/** 随包源码的全目录内容哈希（P0-3；可缺）。 */
+	readonly bundledHash?: string;
+	/** 已装来源（来自 `plugin-sources.json` 账本；可缺）。 */
+	readonly source?: DshPluginInstallSource;
 }
 
 /** 审计结果。 */
 export interface IBundledVersionAudit {
 	/** 真正不一致的条目（已装 ≠ 随包）。 */
 	readonly mismatched: readonly IBundledPluginVersion[];
+	/**
+	 * 版本相同但**内容哈希**不一致的条目（P0-3）。
+	 *
+	 * 版本号相同不足以说明副本正确（源码修好但没 bump 版本时，旧副本会一直被放过）。这类条目单独归类，
+	 * 渲染时给出 `hash 不一致: installed=<short8> / bundled=<short8>`，便于直接定位。
+	 */
+	readonly contentMismatched: readonly IBundledPluginVersion[];
 	/**
 	 * 「已装比随包**新**」的条目（2026-10-28）。
 	 *
@@ -64,6 +78,7 @@ export interface IBundledVersionAudit {
  */
 export function auditBundledPluginVersions(entries: readonly IBundledPluginVersion[]): IBundledVersionAudit {
 	const mismatched: IBundledPluginVersion[] = [];
+	const contentMismatched: IBundledPluginVersion[] = [];
 	const newer: IBundledPluginVersion[] = [];
 	const lines: string[] = [];
 	for (const entry of entries) {
@@ -73,7 +88,13 @@ export function auditBundledPluginVersions(entries: readonly IBundledPluginVersi
 			continue;
 		}
 		const installed = entry?.installed;
+		// M-3：bundledHash 有效时，已装入口缺失/不可读（installedHash undefined）也算内容漂移。
+		const contentDiffers = !!entry?.bundledHash && entry.installedHash !== entry.bundledHash;
 		if (installed === bundled) {
+			if (contentDiffers) {
+				// 版本相同但内容哈希不同 ⇒ 单独归类（版本号不足以说明副本正确）。
+				contentMismatched.push(entry);
+			}
 			continue;
 		}
 		// ★ 2026-10-28：已装比随包**新** ⇒ 不是错配（exe 比 profile 旧属正常），单独归类、不进告警。
@@ -82,9 +103,10 @@ export function auditBundledPluginVersions(entries: readonly IBundledPluginVersi
 			continue;
 		}
 		mismatched.push(entry);
-		lines.push(`${entry.label} ${entry.name}：已装 ${installed ?? '（缺失）'} / 随包 ${bundled}`);
+		const source = entry.source ? ` [source=${entry.source}]` : '';
+		lines.push(`${entry.label} ${entry.name}：已装 ${installed ?? '（缺失）'} / 随包 ${bundled}${source}`);
 	}
-	return { mismatched, newer, lines };
+	return { mismatched, contentMismatched, newer, lines };
 }
 
 /**
@@ -118,18 +140,27 @@ export function isVersionNewer(a: string | undefined, b: string | undefined): bo
  */
 export function renderBundledVersionAudit(audit: IBundledVersionAudit): string {
 	const hasMismatch = !!audit?.lines?.length;
+	const contentMismatched = audit?.contentMismatched ?? [];
 	const newer = audit?.newer ?? [];
-	if (!hasMismatch && !newer.length) {
+	if (!hasMismatch && !contentMismatched.length && !newer.length) {
 		return '';
 	}
+	const shortHash = (hash: string | undefined): string => (hash ?? '').slice(0, 8) || '（无）';
 	const out: string[] = [];
 	if (hasMismatch) {
 		out.push(`⚠ profile 与随包插件版本不一致（${audit.lines.length} 项）—— 若报 "agent-preset/invalid … never started" 或新建会话失败，先看这里：`);
 		out.push(...audit.lines.map(line => `  · ${line}`));
 	}
+	if (contentMismatched.length) {
+		out.push(`⚠ profile 与随包插件内容不一致（版本相同但哈希不同，${contentMismatched.length} 项）—— 若报 "agent-preset/invalid … never started" 或新建会话失败，先看这里：`);
+		for (const entry of contentMismatched) {
+			const source = entry.source ? ` [source=${entry.source}]` : '';
+			out.push(`  · ${entry.label} ${entry.name}：版本 ${entry.bundled}，hash 不一致: installed=${shortHash(entry.installedHash)} / bundled=${shortHash(entry.bundledHash)}${source}`);
+		}
+	}
 	if (newer.length) {
 		// ★ 2026-10-28：这一类**不是**错配，单独一句话说清（否则会把人引去查"版本没装齐"，方向全错）。
-		out.push(`（另有 ${newer.length} 项已装比随包**新** ⇒ 保留已装版本、不降级：${newer.map(e => `${e.name} ${e.installed} > ${e.bundled}`).join('；')}）`);
+		out.push(`（另有 ${newer.length} 项已装比随包**新** ⇒ 保留已装版本、不降级：${newer.map(e => `${e.name} ${e.installed} > ${e.bundled}${e.source ? ` [source=${e.source}]` : ''}`).join('；')}）`);
 	}
 	return out.join('\n');
 }

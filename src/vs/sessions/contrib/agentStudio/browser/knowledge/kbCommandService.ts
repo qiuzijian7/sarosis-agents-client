@@ -819,6 +819,11 @@ export class KbCommandService extends Disposable implements IKbCommandService {
 			mode,
 		});
 		if (cliPath && cliPath !== DEFAULT_LARK_CLI) { args.push('--cli', cliPath); }
+		else {
+			/* 统一连接器：cliPath 留空时 detectLarkCli 已解析出官方 DSH profile 里的真实路径 ⇒ 显式传给同步脚本。 */
+			const resolvedCli = String(cli.executable ?? '').trim();
+			if (resolvedCli && resolvedCli !== DEFAULT_LARK_CLI) { args.push('--cli', resolvedCli); }
+		}
 
 		const cwd = this._workspaceContextService.getWorkspace().folders[0]?.uri.fsPath;
 

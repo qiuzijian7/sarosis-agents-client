@@ -523,7 +523,7 @@ test('M-2 窄轨模式挂载：__vssarosOpenSessionById / __vssarosOpenBotSessio
 		const { createRoot } = await import('react-dom/client');
 		const act = React.act ?? (await import('react-dom/test-utils')).act;
 		let RegisteredComp = null;
-		const workspacesSnap = { items: [{ id: 'ws-1', name: 'demo', path: '/demo', sessionIds: ['sess-ui-1'] }] };
+		const workspacesSnap = { items: [{ id: 'ws-1', workspaceId: 'ws-1', name: 'demo', path: '/demo', sessionIds: ['sess-ui-1'] }] };
 		const ctx = {
 			get(name) {
 				if (name === 'workspaces') { return { list: { getSnapshot: () => workspacesSnap, subscribe: () => () => {} } }; }

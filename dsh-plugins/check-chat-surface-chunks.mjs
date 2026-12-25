@@ -4401,10 +4401,18 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 			|| /react\.createElement\(FeishuConfigCard,/.test(cv)) {
 			problems.push('client.conversationViews.js: 独立「飞书配置」卡已移除，应用选择并入 Channel 绑定卡 ✗');
 		}
-		if (!/Array\.isArray\(data\.feishuApps\)/.test(cv) || !/select\("appId", form\.appId, appOptions\)/.test(cv)
-			|| !/"data-vssaros-botbind-add-app": "1"/.test(cv)
-			|| !/const createBody = \(appIdOverride\)/.test(cv) || !/await addApp\(\)/.test(cv)) {
-			problems.push('client.conversationViews.js: Channel 绑定卡缺飞书应用选择 / 新增应用与创建绑定一步衔接 ✗');
+		if (!/Array\.isArray\(data\.feishuApps\)/.test(cv)) {
+			problems.push('client.conversationViews.js: Channel 绑定卡缺飞书应用只读数据源（data.feishuApps）✗');
+		}
+		/* ★ 2026-12-25 统一飞书连接器：Bots 绑定卡不再让用户选应用或填 App ID / App Secret，
+		   改为展示官方 @deepseek-ai/dsh-feishu 的连接状态与引导；新建/编辑提交时 appId 留空。
+		   反向断言钉住旧入口不许复活。 */
+		if (/select\("appId",|select\("edit-appId"|const appOptions\s*=|newAppSecret|newAppId|newAppName|"data-vssaros-botbind-add-app"|"\+ 添加新应用（App ID \/ App Secret）"|const addApp = async/.test(cv)) {
+			problems.push('client.conversationViews.js: 飞书应用选择 / 手动新增飞书应用（App ID / App Secret）的入口已移除，不许复活 ✗');
+		}
+		if (/"data-vssaros-feishu-official"/.test(cv) === false || !/@deepseek-ai\/dsh-feishu/.test(cv)
+			|| !/officialConnected/.test(cv) || !/editPatch\.appId = ""/.test(cv) || !/form\.platform === "feishu" \? \{ appId: "" \}/.test(cv)) {
+			problems.push('client.conversationViews.js: Channel 绑定卡缺官方 @deepseek-ai/dsh-feishu 连接状态 / 引导，或提交未将 appId 留空 ✗');
 		}
 		/* ★ 2026-11-10 真机「选了添加新应用后点创建绑定没反应」：不许再静默禁用创建按钮。
 		   ⚠ 断言钉**定义行本身**：只搜 `createDisabled || (...)` 抓不到旧写法（旧代码还没这个变量，
@@ -4412,13 +4420,10 @@ if (!Array.isArray(pkg.files) || !pkg.files.some(f => String(f).includes('client
 		const createDisabledExpr = /const createDisabled = ([^;]*);/.exec(cv)?.[1] ?? '';
 		if (!createDisabledExpr || createDisabledExpr.includes('__new__')
 			|| !/disabled: createDisabled/.test(cv) || !/title: createDisabled \?/.test(cv)) {
-			problems.push('client.conversationViews.js: 「创建绑定」在选了添加新应用时不能静默禁用，禁用态也要有可见原因 ✗');
+			problems.push('client.conversationViews.js: 「创建绑定」禁用态也要有可见原因 ✗');
 		}
-		if (!/这是当前默认应用/.test(cv)) {
-			problems.push('client.conversationViews.js: 新增应用要预检默认应用（否则用户填完才吃到 409）✗');
-		}
-		/* ★ 2026-11-11（用户要求）：下拉首项统一叫「默认应用」，不再使用废弃的内置应用名。 */
-		if (!/label: "默认应用"/.test(cv) || /默认飞书应用（跟随全局凭据）/.test(cv)) {
+		/* ★ 2026-11-11（用户要求）：默认项统一叫「默认应用」，不再使用废弃的内置应用名。 */
+		if (!/"默认应用"/.test(cv) || /默认飞书应用（跟随全局凭据）/.test(cv)) {
 			problems.push('client.conversationViews.js: 默认飞书应用应显示为「默认应用」，旧文案不许复活 ✗');
 		}
 		/* ★ 2026-11-10 用户报「Bots 页签 bot / 群行选中态不明显」：

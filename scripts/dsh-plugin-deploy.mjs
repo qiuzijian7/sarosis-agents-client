@@ -26,6 +26,8 @@
  *    node scripts/dsh-plugin-deploy.mjs vssaros-chat-surface vssaros-agents
  *    node scripts/dsh-plugin-deploy.mjs --verify        # 只打印每个插件当前应有的 rev，不写盘
  *    node scripts/dsh-plugin-deploy.mjs --all --dry     # 不写盘
+ *    node scripts/dsh-plugin-deploy.mjs --check-drift   # 三方差值报告（repo / Dev profile / profile-seed）
+ *    node scripts/dsh-plugin-deploy.mjs --check-drift --strict  # 有漂移时以非零退出码结束
  *
  *  ★ 2026-10-29（连续 8 次"报成功但不同步"的四个根因，都已修）：
  *    ① 目标只写 node_modules/@vssaros/<pkg> ⇒ 宿主真正读的
@@ -49,6 +51,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isBackupProfile } from './dev-storage-maintenance.mjs';
+import { computeBundledPluginsContentHashes, computePluginContentHash } from '../build/saros/seed-package.mjs';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PLUGINS = path.join(REPO, 'dsh-plugins');
@@ -142,7 +145,7 @@ const sha256File = (f) => {
  *      （lib/md/render.js 要 import 它）⇒ 插件整个没激活 ⇒ /x/kb/ 404 ⇒ **知识库白屏**。
  *      ⇒ vendor 是**源码**（git 跟踪 67 个文件）⇒ 必须同步 ✓ 已移除。
  */
-const SKIP_DIRS = new Set(['node_modules', 'test', 'tests', '.git', 'e2e', 'dist.e2e']);
+const SKIP_DIRS = new Set(['node_modules', 'test', 'tests', '__tests__', '.git', 'e2e', 'dist.e2e']);
 
 // 与 @deepseek-ai/dsh-client-modules 的 framedHash / artifactRevision 逐字一致
 const framedHash = (domain, parts) => {
@@ -159,6 +162,93 @@ export const artifactRevision = (file) => {
 	}
 };
 
+function collectProfileLag(sourceHashes, profileDir) {
+	const nodeModules = path.join(profileDir, 'node_modules');
+	let isDir = false;
+	try { isDir = fs.statSync(nodeModules).isDirectory(); } catch { /* 目录缺失 */ }
+	const lagging = [];
+	for (const [name, sourceHash] of Object.entries(sourceHashes)) {
+		if (!isDir) {
+			lagging.push({ name, reason: 'missing-in-target', sourceHash, targetHash: null });
+			continue;
+		}
+		let targetHash;
+		try {
+			targetHash = computePluginContentHash(path.join(nodeModules, ...name.split('/')));
+		} catch {
+			lagging.push({ name, reason: 'missing-in-target', sourceHash, targetHash: null });
+			continue;
+		}
+		if (targetHash !== sourceHash) {
+			lagging.push({ name, reason: 'content-mismatch', sourceHash, targetHash });
+		}
+	}
+	return { missingDir: !isDir, lagging };
+}
+
+/**
+ * 比较三处插件内容：仓库 dsh-plugins（真源）、Dev profile 安装副本、
+ * profile-seed 安装副本。只把「仓库有、profile 缺失或内容不同」算作落后；
+ * profile 里的官方插件等额外包不算漂移。目录不存在时不抛错，用 missingDir 标出。
+ */
+export function collectThreeWayPluginDrift({ repoRoot, devProfileDir, seedProfileDir }) {
+	const pluginsRoot = path.join(repoRoot, 'dsh-plugins');
+	const sourceHashes = computeBundledPluginsContentHashes(pluginsRoot);
+	const dev = collectProfileLag(sourceHashes, devProfileDir);
+	const seed = collectProfileLag(sourceHashes, seedProfileDir);
+	return {
+		ok: !dev.missingDir && !seed.missingDir && dev.lagging.length === 0 && seed.lagging.length === 0,
+		checked: Object.keys(sourceHashes).length,
+		devLagging: dev.lagging,
+		seedLagging: seed.lagging,
+		devMissingDir: dev.missingDir,
+		seedMissingDir: seed.missingDir,
+	};
+}
+
+/** 把 collectThreeWayPluginDrift 的结果格式化成可读的多行文本。 */
+export function formatThreeWayPluginDrift(report) {
+	const lines = [`三方差值检查：checked=${report.checked}`];
+	const describe = (label, missingDir, lagging) => {
+		if (missingDir) {
+			lines.push(`${label}: node_modules 目录不存在（${lagging.length} 个插件缺失）`);
+			return;
+		}
+		if (!lagging.length) {
+			lines.push(`${label}: 与仓库一致`);
+			return;
+		}
+		lines.push(`${label}: ${lagging.length} 个插件落后于仓库`);
+		for (const item of lagging) {
+			lines.push(`  - ${item.name} (${item.reason})`);
+		}
+	};
+	describe('Dev profile', report.devMissingDir, report.devLagging);
+	describe('profile-seed', report.seedMissingDir, report.seedLagging);
+	lines.push(report.ok ? '结论：一致' : '结论：存在漂移');
+	return lines.join('\n');
+}
+
+/** 从 dsh-compat.json 的 bundled 版本推导仓库内 profile-seed 的 profile 目录。 */
+export function resolveSeedProfileDir(repoRoot) {
+	const compat = JSON.parse(fs.readFileSync(path.join(repoRoot, 'dsh-plugins', 'dsh-compat.json'), 'utf8'));
+	if (typeof compat.bundled !== 'string' || !compat.bundled) {
+		throw new Error('dsh-compat.json missing bundled runtime version');
+	}
+	return path.join(repoRoot, 'dsh-runtime', compat.bundled, 'profile-seed', 'profiles', 'vssaros');
+}
+
+const isDirectRun = (() => {
+	try {
+		const invoked = process.argv[1] ? fs.realpathSync.native(path.resolve(process.argv[1])) : '';
+		const self = fs.realpathSync.native(fileURLToPath(import.meta.url));
+		return invoked !== '' && invoked === self;
+	} catch {
+		return false;
+	}
+})();
+
+function main() {
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
 const dry = flag('--dry');
@@ -167,7 +257,20 @@ const verify = flag('--verify');
 const all = flag('--all');
 /** `--bump`：给**内容有差异**的插件自动 bump 补丁版本（让官方 `_ensurePlugin` 判定为需重装）。 */
 const bump = flag('--bump');
+const checkDrift = flag('--check-drift');
+const strict = flag('--strict');
 const wanted = args.filter(a => !a.startsWith('--'));
+
+if (checkDrift) {
+	const report = collectThreeWayPluginDrift({
+		repoRoot: REPO,
+		devProfileDir: path.join(os.homedir(), '.vssaros-dev', 'dsh-home', 'profiles', 'vssaros'),
+		seedProfileDir: resolveSeedProfileDir(REPO),
+	});
+	console.log(formatThreeWayPluginDrift(report));
+	if (strict && !report.ok) { process.exitCode = 1; }
+	return;
+}
 
 /** package.json 的 exports["./client"] → 相对入口路径（string 或 { default }）。 */
 const clientEntryOf = (pkg) => {
@@ -445,4 +548,9 @@ if (bump) {
 		console.log('（没有需要同步的插件改动；若你刚改了 chunk，入口会被重写以刷新 rev）');
 	}
 	if (!dry) { console.log('下一步：重启应用（宿主在 activation 时抓 rev）。'); }
+}
+}
+
+if (isDirectRun) {
+	main();
 }

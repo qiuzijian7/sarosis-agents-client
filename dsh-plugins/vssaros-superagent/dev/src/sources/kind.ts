@@ -20,10 +20,8 @@ export type FieldSpec =
   | FieldBase & { type: 'number'; min: number; max: number }
   /**
    * ★ 2026-11-10：`noEmptyOption` 去掉 chooseFrom 下拉的占位空项；`defaultValue` 是空配置时显示的默认选中值。
-   * ★ 2026-11-11：`addNew` 在 chooseFrom 下拉末尾追加「+ 添加新应用」项。选中它只调 `onAddNew`，
-   *   哨兵值绝不写进 Source 配置（应用保存成功后才选用真正的 appId）。
    */
-  | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized; noEmptyOption?: true; defaultValue?: string; addNew?: Localized }
+  | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized; noEmptyOption?: true; defaultValue?: string }
   | FieldBase & { type: 'fact'; settings?: 'deployment' }
   /** `defaults` are shown for an unset rows field so a schema default is visible instead of an empty list. */
   | FieldBase & { type: 'rows'; defaults?: Record<string, string>[]; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized; chooseFrom?: string } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }

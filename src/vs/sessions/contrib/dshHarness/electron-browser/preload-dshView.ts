@@ -23,6 +23,8 @@
 	const SESSION_ARG = '--vssaros-dsh-session=';
 	const VIEW_ARG = '--vssaros-dsh-view=';
 	const WORKBENCH_ARG = '--vssaros-dsh-workbench=';
+	const BUILD_VERSION_ARG = '--vssaros-build-version=';
+	const PLUGINS_FINGERPRINT_ARG = '--vssaros-plugins-fingerprint=';
 
 	const surfaceArg = process.argv.find(a => a.startsWith(SURFACE_ARG));
 	const surface = surfaceArg ? surfaceArg.slice(SURFACE_ARG.length) : 'full';
@@ -77,6 +79,11 @@
 	const workbenchArg = surface === 'workbench' ? process.argv.find(a => a.startsWith(WORKBENCH_ARG)) : undefined;
 	const workbenchRouteRaw = workbenchArg ? workbenchArg.slice(WORKBENCH_ARG.length) : '';
 	const workbenchRoute = /^\/x\/[a-z][a-z0-9-]*\/$/.test(workbenchRouteRaw) ? workbenchRouteRaw : '';
+	// 构建身份（产品版本 + 随包插件指纹）：只有两项都非空才暴露，避免下游拿到半份信息误判缓存有效。
+	const buildVersionArg = process.argv.find(a => a.startsWith(BUILD_VERSION_ARG));
+	const productVersion = buildVersionArg ? buildVersionArg.slice(BUILD_VERSION_ARG.length).trim() : '';
+	const pluginsFingerprintArg = process.argv.find(a => a.startsWith(PLUGINS_FINGERPRINT_ARG));
+	const pluginsFingerprint = pluginsFingerprintArg ? pluginsFingerprintArg.slice(PLUGINS_FINGERPRINT_ARG.length).trim() : '';
 
 	// 方案 5.13：聊天框里只保留聊天 UI —— **只隐藏左侧栏**（品牌行 + 会话列表）。
 	// ★ 2026-10-19（用户报「右侧缺少用户消息定位 UI」）：**右侧栏不再隐藏** —— 轨迹（含交互式
@@ -398,6 +405,9 @@
 			call: (id: string, body: string) => ipcRenderer.invoke('vssaros:dsh:prompt-rpc', id, body),
 			cancel: (id: string) => ipcRenderer.send('vssaros:dsh:prompt-rpc-cancel', id),
 		});
+		if (productVersion && pluginsFingerprint && window.top === window) {
+			contextBridge.exposeInMainWorld('__vssarosBuildInfo', Object.freeze({ productVersion, pluginsFingerprint }));
+		}
 
 	// 主题同步（方案 5.13.2 P2）：工作台推 dsh token 覆盖层。preload 与页面是隔离世界但共享 DOM ——
 	// 数据存 documentElement.dataset（插件晚于推送加载也能读到），事件经 DOM 派发给已加载的插件。

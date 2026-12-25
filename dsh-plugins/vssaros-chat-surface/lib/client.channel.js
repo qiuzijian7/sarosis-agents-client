@@ -43,6 +43,7 @@ window.__ModuleLoader__.load({
 		dsh: "本机 dsh 设置",
 		config: "IDE 设置（兼容回落）",
 		env: "环境变量",
+		official: "官方飞书插件（@deepseek-ai/dsh-feishu）",
 	};
 
 	/* ── 样式：全部走令牌 + 回退（裸色值不随主题切换）───────────────────── */

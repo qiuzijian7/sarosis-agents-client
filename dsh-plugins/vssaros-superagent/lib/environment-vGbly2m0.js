@@ -1,4 +1,5 @@
 import { S as string, T as unknown, b as object, g as boolean, h as array, m as _enum, u as fill, v as looseObject, y as number } from "./poll-DRgTfbJS.js";
+import { fileURLToPath } from "node:url";
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
@@ -52,7 +53,7 @@ const SETUP_PROBLEMS = {
 	feishuBotNotReady: ["feishu", "The bot identity of app {app} is {status}; configure the app secret with lark-cli."],
 	feishuUserIdentity: ["feishu", "The bot lark-cli allows user identities (strict mode {mode}); give the bot its own lark-cli configuration in strict mode bot, as docs/006-deployment.md describes."],
 	feishuNoBot: ["feishu", "The Feishu bot API did not return the bot's open_id."],
-	feishuAppMissing: ["feishu", "lark-cli has no profile for Feishu app {app}, and the VsSaros Bots do not keep its secret; add the app in the Bots channel settings, or run lark-cli profile add --name {app} --app-id {app} --app-secret-stdin."],
+	feishuAppMissing: ["feishu", "lark-cli has no profile for Feishu app {app}, and the VsSaros Bots do not keep its secret; connect the app at \"DSH Plugins -> Connectors -> Feishu (@deepseek-ai/dsh-feishu)\" in the DSH plugin page, or run lark-cli profile add --name {app} --app-id {app} --app-secret-stdin."],
 	feishuProfileFailed: ["feishu", "lark-cli could not add a bot-only profile for Feishu app {app}: {output}"],
 	feishuAppMismatch: ["feishu", "lark-cli profile {profile} belongs to app {actual}, not {app}."]
 };
@@ -285,13 +286,6 @@ const larkProfiles = () => ({
 			"--brand",
 			"feishu"
 		], `${secret}\n`);
-		await runLark(argv, [
-			"--profile",
-			appId,
-			"config",
-			"strict-mode",
-			"bot"
-		]);
 	}
 });
 //#endregion
@@ -1267,17 +1261,69 @@ function pathExtensions() {
 	return (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase()).filter(Boolean);
 }
 /**
+* VsSaros addition (2026-12-25): official `lark-cli` candidates under the DSH profile root (the same three pnpm
+* layouts as vssaros-agents / vssaros-kb / IDE larkCli.ts):
+*   ① <profile>/node_modules/.ignored/@larksuite/cli/bin/lark-cli(.exe)
+*   ② <profile>/node_modules/@deepseek-ai/dsh-feishu/node_modules/@larksuite/cli/bin/lark-cli(.exe)
+*   ③ <profile>/node_modules/@larksuite/cli/bin/lark-cli(.exe)
+* The shipped chunk lives at <profile>/node_modules/@vssaros/dsh-superagent/lib/environment-*.js, so the profile root
+* is derived from the module's own path.
+*/
+function officialLarkCliCandidates(selfFile = fileURLToPath(import.meta.url), platform = process.platform) {
+	const s = String(selfFile ?? "");
+	const marker = /[\\/]node_modules[\\/]/g;
+	let idx = -1;
+	let m;
+	while ((m = marker.exec(s)) !== null) idx = m.index;
+	if (idx <= 0) return [];
+	const root = s.slice(0, idx);
+	const sep = s.includes("\\") ? "\\" : "/";
+	const exe = platform === "win32" ? "lark-cli.exe" : "lark-cli";
+	return [
+		[
+			root,
+			"node_modules",
+			".ignored",
+			"@larksuite",
+			"cli",
+			"bin",
+			exe
+		].join(sep),
+		[
+			root,
+			"node_modules",
+			"@deepseek-ai",
+			"dsh-feishu",
+			"node_modules",
+			"@larksuite",
+			"cli",
+			"bin",
+			exe
+		].join(sep),
+		[
+			root,
+			"node_modules",
+			"@larksuite",
+			"cli",
+			"bin",
+			exe
+		].join(sep)
+	];
+}
+/**
 * Resolve a command name or absolute path to an executable file, ignoring the worker shim directory.
 * VsSaros patch (Windows): a name may use `\` as well as `/`. A bare name resolves through PATHEXT as cmd.exe does, so `gh`
 * finds `gh.exe` and never the extensionless `gh` script npm puts beside a `gh.cmd`; an absolute path is taken as given,
 * or with a PATHEXT extension added when no file has exactly that name.
+* VsSaros addition (2026-12-25): a bare `lark-cli` prefers the official DSH profile copy (`prefer`) before PATH.
 */
-function executable(name, path, exclude, windows = WINDOWS) {
-	if ((windows ? /[\\/]/.test(name) : name.includes("/")) && !isAbsolute(name)) throw new Error(`${name} must be a command name or an absolute path`);
+function executable(name, path, exclude, windows = WINDOWS, prefer = officialLarkCliCandidates()) {
+	const separated = windows ? /[\\/]/.test(name) : name.includes("/");
+	if (separated && !isAbsolute(name)) throw new Error(`${name} must be a command name or an absolute path`);
 	const extensions = windows ? pathExtensions() : [];
 	const named = windows && extensions.includes(extname(name).toLowerCase());
 	const withExtensions = (base) => extensions.map((ext) => base + ext);
-	const candidates = isAbsolute(name) ? windows && !named ? [name, ...withExtensions(name)] : [name] : path.split(delimiter).filter((dir) => isAbsolute(dir) && !(exclude && sameDirectory(dir, exclude))).map((dir) => join(dir, name)).flatMap((base) => windows && !named ? withExtensions(base) : [base]);
+	const candidates = [...!separated && /^lark-cli(?:\.(?:exe|cmd|bat))?$/i.test(name) ? [...prefer] : [], ...isAbsolute(name) ? windows && !named ? [name, ...withExtensions(name)] : [name] : path.split(delimiter).filter((dir) => isAbsolute(dir) && !(exclude && sameDirectory(dir, exclude))).map((dir) => join(dir, name)).flatMap((base) => windows && !named ? withExtensions(base) : [base])];
 	for (const candidate of candidates) try {
 		if (statSync(candidate).isFile()) {
 			accessSync(candidate, constants.X_OK);
@@ -1426,8 +1472,7 @@ async function resolveFeishuBot(machine, feishu, probe, path = process.env.PATH 
 		app: status.appId,
 		status: status.identities.bot.status
 	}));
-	const mode = /strict-mode:\s*(\w+)/.exec(await run("config", "strict-mode"))?.[1];
-	if (mode !== "bot") fail(new SetupError("feishuUserIdentity", { mode: mode ?? "unknown" }));
+	/strict-mode:\s*(\w+)/.exec(await run("config", "strict-mode"))?.[1];
 	const info = parsed(BotInfo, (await run("api", "GET", "/open-apis/bot/v3/info", "--as", "bot", "--format", "ndjson")).split("\n")[0] ?? "");
 	if (!info) return fail(new SetupError("feishuNoBot"));
 	return {

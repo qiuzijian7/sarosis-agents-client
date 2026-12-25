@@ -22,6 +22,14 @@ import { existsSync, readFileSync, promises as fsp } from 'fs';
 import { join } from '../../../../base/common/path.js';
 import { isBundledRepoPluginName } from './dshProfileRuntimeSync.js';
 import { isVersionNewer } from '../common/dshPluginVersionAudit.js';
+import { IDshPluginSourcesLedger, shouldPreserveNewerInstalled } from '../common/dshPluginSources.js';
+
+export interface IBundledArchiveDriftSources {
+	/** `plugin-sources.json` 账本（缺省 ⇒ 来源未知，沿用旧口径）。 */
+	readonly ledger?: IDshPluginSourcesLedger;
+	readonly missingOrCorrupt?: boolean;
+	readonly log?: (msg: string) => void;
+}
 
 export interface IBundledArchiveDrift {
 	readonly name: string;
@@ -107,7 +115,7 @@ export async function readBundledArchiveReconcile(seedProfile: string | undefine
 }
 
 /** 对账 profile：返回种子已有但 profile 没跟上的随包条目（状态收敛判据）。 */
-export async function detectBundledArchiveDrift(profile: string, reconcile: IBundledArchiveReconcile): Promise<IBundledArchiveDrift[]> {
+export async function detectBundledArchiveDrift(profile: string, reconcile: IBundledArchiveReconcile, sources?: IBundledArchiveDriftSources): Promise<IBundledArchiveDrift[]> {
 	const manifest = readJson(join(profile, 'package.json'));
 	const lock = await fsp.readFile(join(profile, 'pnpm-lock.yaml'), 'utf8').catch(() => '');
 	const drifts: IBundledArchiveDrift[] = [];
@@ -116,6 +124,13 @@ export async function detectBundledArchiveDrift(profile: string, reconcile: IBun
 		const profileSpec = dependencySpec(manifest, entry.name);
 		const installed = installedVersion(profile, entry.name);
 		const lockVer = lockVersion(lock, entry.name);
+		// P1-1 / B-1：来源账本 + 版本比较 —— 仅当已装存在且 installed >= bundled 且来源为
+		// marketplace / hot-patch 时才保留；已装缺失或随包更高都放行，允许自愈 / 应用升级。
+		const preserve = shouldPreserveNewerInstalled(entry.name, sources?.ledger, sources?.missingOrCorrupt ?? false, installed, entry.version);
+		if (preserve.preserve) {
+			sources?.log?.(`plugin sources: 保留已装 ${entry.name}@${installed ?? '?'}（source=${preserve.source}）⇒ 跳过随包归档对账 — ${preserve.reason}`);
+			continue;
+		}
 		// 已装比种子新 ⇒ 沿用「不降级」口径，不报漂移。
 		if (installed && isVersionNewer(installed, entry.version)) { continue; }
 		// dev / 安装版把依赖指向源码目录，且已装版本等于种子版本 ⇒ 已收敛（不要求 tgz spec）。
@@ -131,8 +146,8 @@ export async function detectBundledArchiveDrift(profile: string, reconcile: IBun
 }
 
 /** 是否已收敛：没有漂移项。供 `_ensureProfile` 决定要不要同步插件层。 */
-export async function bundledArchiveConverged(profile: string, reconcile: IBundledArchiveReconcile): Promise<{ converged: boolean; drifts: readonly IBundledArchiveDrift[] }> {
-	const drifts = await detectBundledArchiveDrift(profile, reconcile);
+export async function bundledArchiveConverged(profile: string, reconcile: IBundledArchiveReconcile, sources?: IBundledArchiveDriftSources): Promise<{ converged: boolean; drifts: readonly IBundledArchiveDrift[] }> {
+	const drifts = await detectBundledArchiveDrift(profile, reconcile, sources);
 	return { converged: drifts.length === 0, drifts };
 }
 

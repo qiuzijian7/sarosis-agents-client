@@ -8,6 +8,9 @@ import { promises as fs } from 'fs';
 import { dirname, join } from '../../../../base/common/path.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { DSH_CHAT_SURFACE_PLUGIN_NAME } from '../common/dshHarness.js';
+import { computePluginContentHash } from '../common/dshPluginContentHash.js';
+import { DshPluginInstallSource, shouldPreserveNewerInstalled } from '../common/dshPluginSources.js';
+import { recordPluginSources, readPluginSourcesLedger } from './dshPluginSourcesStore.js';
 import { runPluginPatchTransaction } from './dshPluginPatchTransaction.js';
 import { child, lockSections, unquote, type ILockBlock } from './dshProfileLockfile.js';
 import { stagePluginDir } from './dshPluginStaging.js';
@@ -18,7 +21,7 @@ interface IManifest {
 	dependencies?: Record<string, string>;
 }
 
-interface IManagedChatSurface {
+export interface IManagedChatSurface {
 	readonly sourceProfile: string;
 	readonly relativeArchive: string;
 	readonly digest: string;
@@ -190,8 +193,66 @@ export async function managedChatSurfaceMatches(profile: string, artifact: IMana
 	}
 }
 
+export interface IManagedChatSurfacePreserveDecision {
+	readonly preserve: boolean;
+	readonly reason: string;
+	readonly installedVersion?: string;
+	readonly source?: DshPluginInstallSource;
+}
+
+/**
+ * N-2：managed chat-surface 的来源账本判定，与启动期 `_planPluginInstall` / 归档对账共用
+ * `shouldPreserveNewerInstalled` 口径 —— 已装存在、来源 marketplace / hot-patch 且
+ * `installed >= bundled`（这里 bundled = `artifact.version`）时保留已装副本，不被随包归档覆盖；
+ * 已装缺失、随包更高或账本缺失/损坏时按随包口径放行（允许自愈 / 升级 / 对账）。
+ */
+export async function shouldPreserveManagedChatSurface(profile: string, artifact: IManagedChatSurface): Promise<IManagedChatSurfacePreserveDecision> {
+	let installed: string | undefined;
+	try {
+		installed = (await readManifest(join(profile, installedPath))).version || undefined;
+	} catch {
+		installed = undefined;
+	}
+	const state = readPluginSourcesLedger(profile);
+	const decision = shouldPreserveNewerInstalled(packageName, state.ledger, state.missingOrCorrupt, installed, artifact.version);
+	return {
+		preserve: decision.preserve,
+		reason: decision.reason,
+		...(installed ? { installedVersion: installed } : {}),
+		...(decision.source ? { source: decision.source } : {}),
+	};
+}
+
+/** 随包覆盖成功后回写 `source: bundled-seed`（版本 + 全目录 contentHash）；失败只记日志，不覆盖结果。 */
+function recordBundledSeedChatSurface(profile: string, version: string, log: (line: string) => void): void {
+	try {
+		let contentHash: string | undefined;
+		try {
+			contentHash = computePluginContentHash(join(profile, installedPath));
+		} catch {
+			contentHash = undefined;
+		}
+		recordPluginSources(profile, {
+			[packageName]: {
+				source: 'bundled-seed',
+				version,
+				...(contentHash ? { contentHash } : {}),
+				updatedAt: new Date().toISOString(),
+			},
+		});
+	} catch (e) {
+		log(`managed chat-surface: bundled-seed 来源账本回写失败（忽略）：${String((e as Error)?.message ?? e).slice(0, 160)}`);
+	}
+}
+
 /** Call only with exclusive ownership of a writable profile. The package manager owns its lockfile. */
-export async function reconcileManagedChatSurface(profile: string, artifact: IManagedChatSurface): Promise<boolean> {
+export async function reconcileManagedChatSurface(profile: string, artifact: IManagedChatSurface, log: (line: string) => void = () => undefined): Promise<boolean> {
+	// N-2：账本判定先于载荷对账 —— 应保留的 marketplace / hot-patch 副本绝不因载荷不同被随包覆盖。
+	const preserve = await shouldPreserveManagedChatSurface(profile, artifact);
+	if (preserve.preserve) {
+		log(`managed chat-surface: 保留已装 ${packageName}@${preserve.installedVersion ?? '?'}（source=${preserve.source}）⇒ 跳过随包对账 — ${preserve.reason}`);
+		return false;
+	}
 	if (await managedChatSurfaceMatches(profile, artifact)) {
 		return false;
 	}
@@ -233,5 +294,7 @@ export async function reconcileManagedChatSurface(profile: string, artifact: IMa
 			await fs.rm(lockTemp, { force: true });
 		}
 	}, async () => { /* Only metadata was written before staging; staging rolls back its own directory. */ });
+	// N-2：随包覆盖确实执行且成功后，把来源账本改回 bundled-seed（含版本与全目录 contentHash）。
+	recordBundledSeedChatSurface(profile, artifact.version, log);
 	return true;
 }

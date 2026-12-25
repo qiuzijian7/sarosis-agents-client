@@ -612,13 +612,20 @@ check('编辑态收起大标题（把高度让给编辑器）',
 	/\{draft === null \? \(/.test(KB_TSX));
 check('完整设置（飞书）在 bundle 内实现并挂进设置页',
 	KB_TSX.includes('function KbFeishuSettings(') && KB_TSX.includes('<KbFeishuSettings />'));
-check('完整设置走插件端点（kb-settings / feishu-cli / feishu-sync / feishu-spaces / feishu-apps）',
-	['kb-settings', 'feishu-cli', 'feishu-sync', 'feishu-spaces', 'feishu-log', 'feishu-apps'].every((p) => KB_TSX.includes(p)));
-check('★ 飞书应用下拉在 bundle 内实现（同款选项 + 添加新应用入口；密钥框不常驻）',
-	KB_TSX.includes('data-vssaros-kb-app-select') && KB_TSX.includes('默认应用')
-	&& KB_TSX.includes('appOptions') && KB_TSX.includes('__new__')
-	&& KB_TSX.includes('newApp') && !KB_TSX.includes('appSecretDraft')
-	&& !KB_TSX.includes('showAppSecret'));
+check('完整设置走插件端点（kb-settings / feishu-sync / feishu-spaces / feishu-apps）',
+	['kb-settings', 'feishu-sync', 'feishu-spaces', 'feishu-log', 'feishu-apps'].every((p) => KB_TSX.includes(p)));
+const noDeadCliBinding = (src) => !src.includes("api('feishu-cli'")
+	&& !src.includes('checkCli') && !src.includes('data-kb-feishu-cli-status');
+check('★ 2026-12-25 独立检测行移除后无死绑定：前端不再调用 feishu-cli 端点，保留官方连接器状态',
+	[KB_TSX, CLIENT, BUNDLE].every(noDeadCliBinding)
+	&& KB_TSX.includes('data-kb-feishu-official') && CLIENT.includes('data-kb-feishu-official'),
+	'官方连接器只读状态提示不得回退（统一飞书连接器成果）');
+check('★ 飞书应用凭证入口已从 bundle 移除（不渲染下拉 / 新增应用表单 / 密钥输入），只留官方连接器引导',
+	!KB_TSX.includes('data-vssaros-kb-app-select') && !KB_TSX.includes('appOptions')
+	&& !KB_TSX.includes('__new__') && !KB_TSX.includes('newApp')
+	&& !KB_TSX.includes('appSecretDraft') && !KB_TSX.includes('showAppSecret')
+	&& !/type="password"[^>]*App Secret/.test(KB_TSX)
+	&& KB_TSX.includes('@deepseek-ai/dsh-feishu') && KB_TSX.includes('data-kb-feishu-official'));
 
 check('设置与图谱在右侧栏渲染（aside 内两个分支）',
 	CLIENT.includes("'data-kb-graph-aside'") && CLIENT.includes("'data-kb-settings-aside'"));

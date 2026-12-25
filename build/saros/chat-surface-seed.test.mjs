@@ -45,7 +45,16 @@ function fixture(t) {
 	for (const modules of [path.join(runtimeDir, 'node_modules'), path.join(profile, 'node_modules')]) {
 		write(path.join(modules, webApp, 'package.json'), { name: webApp, version: dshVersion });
 	}
-	write(seedMarker, { dsh: dshVersion, generatorRevision: seed.SEED_GENERATOR_REVISION, plugins: { [name]: version, [webApp]: dshVersion } });
+	const webAppSource = path.join(runtimeDir, 'node_modules', ...webApp.split('/'));
+	write(seedMarker, {
+		dsh: dshVersion,
+		generatorRevision: seed.SEED_GENERATOR_REVISION,
+		plugins: { [name]: version, [webApp]: dshVersion },
+		pluginContentHashes: {
+			[name]: seed.computePluginContentHash(source),
+			[webApp]: seed.computePluginContentHash(webAppSource),
+		},
+	});
 	write(path.join(profile, 'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n');
 	const reference = archive => {
 		const spec = 'file:.vssaros/plugins/' + path.basename(archive);
@@ -145,6 +154,18 @@ test('only chat-surface lockfile aliases that resolve to its archive are normali
 	await seed.validateChatSurfaceSeed(f.profile, f.source);
 });
 
+test('incremental seed validates official bundle pluginContentHashes, not only version (M-2)', async t => {
+	const f = fixture(t);
+	await makeArchive(f);
+	const options = { root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion };
+	assert.deepEqual(await tryIncrementalSeed(options), { ok: true, changed: [] });
+	const webAppSource = path.join(f.runtimeDir, 'node_modules', ...webApp.split('/'));
+	write(path.join(webAppSource, 'lib/index.js'), 'export const patched = true;\n');
+	const result = await tryIncrementalSeed(options);
+	assert.equal(result.ok, false, 'official bundle content change with same version must not be reused');
+	assert.match(result.reason, /official bundle content drift/i);
+});
+
 test('incremental seed falls back before installing if a same-version payload is stale', async t => {
 	const f = fixture(t);
 	await makeArchive(f);
@@ -180,6 +201,7 @@ test('incremental seed must not reuse an ordinary stale entry with the same vers
 	const marker = JSON.parse(fs.readFileSync(f.seedMarker, 'utf8'));
 	marker.plugins[pkg.name] = pkg.version;
 	marker.fingerprints = { [pkg.name]: seed.pluginEntryFingerprint(installed) };
+	marker.pluginContentHashes = { ...marker.pluginContentHashes, [pkg.name]: seed.computePluginContentHash(source) };
 	write(f.seedMarker, marker);
 	const result = await tryIncrementalSeed({ root: f.root, runtimeDir: f.runtimeDir, dshBin: path.join(f.root, 'must-not-run.js'), dshVersion });
 	assert.equal(result.ok, false);
@@ -214,6 +236,7 @@ function addCreativeSeedFixture(f) {
 	const marker = JSON.parse(fs.readFileSync(f.seedMarker, 'utf8'));
 	marker.plugins[name] = pkg.version;
 	marker.fingerprints = { [name]: seed.pluginEntryFingerprint(source) };
+	marker.pluginContentHashes = { ...marker.pluginContentHashes, [name]: seed.computePluginContentHash(source) };
 	write(f.seedMarker, marker);
 	return source;
 }

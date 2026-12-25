@@ -11,6 +11,45 @@
 //   `readAgentsAppSecret()` 读取并写进 KB 凭据库 / lark-cli stdin。
 // ⚠ 纯函数：不 import fs / credentials，便于守卫直测。
 
+/**
+ * ★ 2026-12-25 统一飞书连接器：解析 `lark-cli auth status --verify --json` 的输出。
+ * 与 @deepseek-ai/dsh-feishu 的判据逐条对齐：
+ *   · connected     identities.user.available && identities.user.verified === true
+ *   · signed-out    user.status ∈ { missing, not_configured, needs_refresh }
+ *   · unverified    user 存在但未通过服务端校验
+ *   · unconfigured  未配置（`{ok:false,error:{subtype:'not_configured'}}`）或非 JSON
+ * 纯函数：不 spawn / 不联网；只取公开字段 appId / userName / openId。
+ */
+const OFFICIAL_SIGNED_OUT = new Set(['missing', 'not_configured', 'needs_refresh']);
+export function parseLarkAuthStatus(stdout) {
+	const shell = { connected: false, configured: false, phase: 'unconfigured', appId: '', userName: '', openId: '', verified: false, error: '' };
+	let v = null;
+	try { v = JSON.parse(String(stdout ?? '')); } catch { return { ...shell, error: 'invalid-json' }; }
+	if (!v || typeof v !== 'object' || Array.isArray(v)) { return { ...shell, error: 'invalid-json' }; }
+	if (v.ok === false) {
+		const err = v.error && typeof v.error === 'object' ? v.error : {};
+		return { ...shell, error: String(err.message ?? err.subtype ?? 'not-configured') };
+	}
+	const appId = String(v.appId ?? '').trim();
+	const user = v.identities && typeof v.identities === 'object'
+		&& v.identities.user && typeof v.identities.user === 'object' ? v.identities.user : {};
+	const userName = String(user.userName ?? '').trim();
+	const openId = String(user.openId ?? '').trim();
+	const verified = user.verified === true;
+	if (!appId) { return { ...shell, userName, openId, verified }; }
+	if (user.available === true && verified) {
+		return { connected: true, configured: true, phase: 'connected', appId, userName, openId, verified: true, error: '' };
+	}
+	const status = String(user.status ?? '').trim();
+	return {
+		connected: false, configured: false,
+		phase: OFFICIAL_SIGNED_OUT.has(status) ? 'signed-out' : 'unverified',
+		appId, userName, openId, verified, error: '',
+	};
+}
+/** 别名：语义与 agents 侧同名，便于守卫/测试对照。 */
+export const parseOfficialAuthStatus = parseLarkAuthStatus;
+
 /** 从 agents 凭据池的 accounts 对象里取某个应用的 secret（只给 Host 内部用）。 */
 export function agentsSecretOf(accounts, appId) {
 	const a = accounts && typeof accounts === 'object' ? accounts : {};
@@ -63,16 +102,15 @@ export function buildFeishuAppList({ accounts, customApps = [], kbSecretIds = ne
 
 /**
  * 前端 `<select>` 的 options（KB 侧契约参考；两份前端按同一口径各自实现）：
- *   首项 `''` = 内置默认「默认应用」；缺 secret 的项 disabled 且标注；
- *   末尾 `__new__` = 「+ 添加新应用」（与 bot 设置页同款）。
+ *   首项 `''` = 默认应用；缺 secret 的项 disabled 且标注。
  *
- * ★ 2026-11-11（用户裁决）：常态**不显示** App Secret 输入框，但下拉里**必须保留**
- *   「+ 添加新应用」；选中后才就地展开 App ID / App Secret / 名称表单。
- *   两条要求不冲突 —— 密钥输入框是「按需出现」，不是「常驻」也不是「不存在」。
+ * ★ 2026-12-25 统一飞书连接器：凭据统一由官方连接器 @deepseek-ai/dsh-feishu 管理，
+ *   前端不再提供「+ 添加新应用（App ID / App Secret）」入口，也不再渲染应用凭证配置表单。
  */
-export function buildAppOptions(apps) {
+export function buildAppOptions(apps, opts = {}) {
 	const list = Array.isArray(apps) ? apps : [];
-	const options = [{ value: '', label: '默认应用' }];
+	const officialConnected = opts && opts.officialConnected === true;
+	const options = [{ value: '', label: officialConnected ? '官方连接器（@deepseek-ai/dsh-feishu）' : '默认应用' }];
 	for (const a of list.filter(x => !x.isDefault)) {
 		const id = String(a?.appId ?? '');
 		const has = !!a?.hasSecret;
@@ -82,6 +120,5 @@ export function buildAppOptions(apps) {
 			label: (a?.name ? String(a.name) + ' · ' : '') + id + (has ? '' : '（缺 App Secret）'),
 		});
 	}
-	options.push({ value: '__new__', label: '+ 添加新应用（App ID / App Secret）' });
 	return options;
 }

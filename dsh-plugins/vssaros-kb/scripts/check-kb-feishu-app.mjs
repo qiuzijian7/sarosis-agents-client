@@ -90,7 +90,7 @@ check('⑤c 掩码列表：默认在前 / hasSecret 而非明文 / KB 侧新建�
 	assert.ok(!JSON.stringify(list).includes('DEF_SECRET') && !JSON.stringify(list).includes('EXTRA_SECRET'),
 		'掩码列表里漏了 secret 明文 ✗');
 });
-check('⑤d appOptions：首项 默认应用 / 缺 secret 禁用 / 末尾「+ 添加新应用」', () => {
+check('⑤d appOptions：首项 默认应用 / 缺 secret 禁用 / 不再提供「+ 添加新应用」', () => {
 	const opts = appsCore.buildAppOptions([
 		{ appId: 'cli_default', isDefault: true, hasSecret: true },
 		{ appId: 'cli_extra', name: '测试应用', hasSecret: true },
@@ -100,9 +100,9 @@ check('⑤d appOptions：首项 默认应用 / 缺 secret 禁用 / 末尾「+ �
 	assert.equal(opts[1].label, '测试应用 · cli_extra');
 	assert.equal(opts[2].disabled, true);
 	assert.ok(opts[2].label.includes('（缺 App Secret）'));
-	assert.equal(opts.length, 4);
-	assert.equal(opts.at(-1).value, '__new__', '下拉里少了「+ 添加新应用」入口');
-	assert.ok(opts.at(-1).label.includes('+ 添加新应用'));
+	assert.equal(opts.length, 3);
+	assert.equal(opts.some(o => o.value === '__new__'), false, '「+ 添加新应用」入口应已移除');
+	assert.equal(JSON.stringify(opts).includes('添加新应用'), false);
 	assert.equal(opts.some(o => o.value === 'cli_default'), false, 'isDefault 不该重复列（首项已代表）');
 });
 
@@ -155,36 +155,39 @@ check('⑨ 设置页：secret 不落盘、不回显，走凭据库', () => {
 	assert.ok(/hasAppSecret:\s*Boolean\(/.test(INDEX));
 	assert.ok(!/send\(200, \{ ok: true, settings: readSettings\(\) \}\)/.test(INDEX));
 });
-check('⑩ ★ App Secret 输入框**只在**「+ 添加新应用」分支出现（常态不显示）', () => {
-	for (const [name, src] of [['TSX', TSX], ['client.js', CLIENT]]) {
-		// 密码框要有（新增应用得填），但必须挂在 __new__ 的就地表单里 ⇒ 常态看不到
-		assert.ok(src.includes("appIdDraft === '__new__'"), name + ' 没有 __new__ 就地表单');
-		assert.ok(src.includes('type="password"') || src.includes("type: 'password'"),
-			name + ' 新增应用缺 App Secret 输入框');
-		assert.ok(!src.includes('showAppSecret'), name + ' 又出现了常态显示的密钥框（showAppSecret 复活）');
-		assert.ok(!src.includes('已配置（明文不回显）· 留空 = 不改'), name + ' 旧常驻 placeholder 复活');
-		// 新增应用必须提交 secret + newApp，保存后清空草稿，并刷新下拉
-		assert.ok(src.includes('patch.appSecret') || src.includes('f.appSecret'), name + ' 没提交 appSecret');
-		assert.ok(src.includes('newApp'), name + ' 没提交 newApp 登记');
-		assert.ok(src.includes('setNewAppSecret'), name + ' 保存后没清空 secret 草稿');
-		assert.ok(src.includes('void loadApps()'), name + ' 新增后没刷新下拉');
-		assert.ok(src.includes('hasAppSecret'), name + ' 没有只读配置状态');
-		assert.ok(src.includes('saveApp'), name + ' 没有保存应用入口');
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+check('⑩ ★ 两份前端都彻底移除 App Secret 表单 / 保存应用 / 新增应用入口', () => {
+	for (const [name, raw] of [['TSX', TSX], ['client.js', CLIENT]]) {
+		const src = stripComments(raw);
+		assert.equal(src.includes("appIdDraft === '__new__'"), false, name + ' 仍有 __new__ 就地表单');
+		assert.equal(/type="password"[^\n]{0,160}App Secret|type: 'password'[^\n]{0,160}App Secret/.test(src), false, name + ' 仍渲染 App Secret 输入框');
+		assert.equal(src.includes('App Secret（只进凭据库）'), false, name + ' 仍渲染 App Secret placeholder');
+		assert.equal(src.includes('showAppSecret'), false, name + ' 又出现了密钥框（showAppSecret 复活）');
+		assert.equal(src.includes('saveApp'), false, name + ' 仍残留保存应用入口');
+		assert.equal(src.includes('newAppSecret') || src.includes('newAppId') || src.includes('newAppName'), false, name + ' 仍残留新增应用草稿');
+		assert.equal(src.includes('data-vssaros-kb-app-select'), false, name + ' 仍渲染飞书应用下拉');
+		assert.ok(/@deepseek-ai\/dsh-feishu/.test(raw), name + ' 缺官方连接器引导');
+		assert.ok(raw.includes('DSH 插件页 → 连接器 → 飞书'), name + ' 引导未指向 DSH 插件页连接器');
 	}
 });
-check('⑩b ★ 两份前端都用下拉框，选项/样式与 bot 设置页一致，含「+ 添加新应用」入口', () => {
-	for (const [name, src] of [['TSX', TSX], ['client.js', CLIENT]]) {
-		assert.ok(/data-vssaros-kb-app-select/.test(src), name + ' 没有下拉锚点');
-		assert.ok(/<select|h\('select'/.test(src), name + ' 不是 select');
-		assert.ok(/appOptions/.test(src), name + ' 没有 bot 页同款选项');
-		// 只抓**代码里的字面值**，不抓注释里提到这个词（入口 stamp 注释曾因此误伤 ✗）
-		assert.ok(/['"]__new__['"]/.test(src), name + ' 下拉里缺「+ 添加新应用」选项');
-		assert.ok(/\+ 添加新应用/.test(src), name + ' 缺新增应用文案');
-		assert.ok(/默认应用/.test(src), name + ' 首项文案不一致');
-		assert.ok(/（缺 App Secret）/.test(src), name + ' 缺 secret 的项没标注');
-		assert.ok(/--dsw-alias-border-l2/.test(src) && /--dsw-alias-bg-layer-1/.test(src),
-			name + ' 样式没用 bot 页的 --dsw-alias 令牌');
-		assert.ok(/feishu-apps/.test(src), name + ' 没接掩码下拉数据源');
+check('⑩b ★ 两份前端都移除 CLI 路径输入/升级按钮，且（2026-12-25）整行移除独立检测行', () => {
+	for (const [name, raw] of [['TSX', TSX], ['client.js', CLIENT]]) {
+		const src = stripComments(raw);
+		assert.equal(src.includes('CLI 路径'), false, name + ' 仍渲染 CLI 路径输入');
+		assert.equal(src.includes('保存并检测'), false, name + ' 仍渲染保存并检测按钮');
+		assert.equal(src.includes('升级 lark-cli'), false, name + ' 仍渲染 lark-cli 升级按钮');
+		assert.equal(/<button[^>]*>[^<]*升级/.test(src), false, name + ' 仍渲染升级按钮');
+		// ★ 反向断言：独立检测行（标签 / 状态锚点 / 重新检测按钮 / 检测函数 / 只读说明）全部退场，
+		//   凭证与命令行管理统一收口至官方连接器；仍保留官方连接器只读状态与引导。
+		assert.equal(src.includes('飞书 CLI'), false, name + ' 仍渲染独立检测行标签');
+		assert.equal(src.includes('data-kb-feishu-cli-status'), false, name + ' 仍渲染检测状态锚点');
+		assert.equal(src.includes('重新检测'), false, name + ' 仍渲染重新检测按钮');
+		assert.equal(src.includes('只读检测'), false, name + ' 仍渲染只读检测说明');
+		assert.equal(src.includes('checkCli'), false, name + ' 仍残留检测函数');
+		assert.equal(src.includes("api('feishu-cli'"), false, name + ' 仍残留检测端点调用');
+		assert.ok(src.includes('data-kb-feishu-official'), name + ' 缺官方连接器只读状态');
+		assert.ok(/@deepseek-ai\/dsh-feishu/.test(raw), name + ' 缺官方连接器引导');
+		assert.ok(raw.includes('DSH 插件页 → 连接器 → 飞书'), name + ' 引导未指向 DSH 插件页连接器');
 	}
 });
 check('⑩c ★ 后端有掩码端点 + 选已有应用时自动镜像 agents 凭据', () => {
@@ -194,8 +197,11 @@ check('⑩c ★ 后端有掩码端点 + 选已有应用时自动镜像 agents �
 		'没把 agents 池的 secret 同步进 KB 凭据库 ⇒ 选了应用却建不出 profile');
 	assert.ok(/customApps/.test(INDEX), '新增应用没登记进下拉清单');
 });
-check('⑪ 产物 bundle 已同步（改 TSX 不跑 build+sync 会红）', () =>
-	assert.ok(/\\u98DE\\u4E66\\u5E94\\u7528|飞书应用/.test(BUNDLE), 'bundle 还是旧版'));
+check('⑪ 产物 bundle 已同步且独立检测行已退场（改 TSX 不跑 build+sync 会红）', () => {
+	assert.ok(BUNDLE.includes('data-kb-feishu-official'), 'bundle 还是旧版（缺官方连接器状态）');
+	assert.ok(!BUNDLE.includes('data-kb-feishu-cli-status'), 'bundle 仍含独立检测状态锚点');
+	assert.ok(!BUNDLE.includes('feishu-cli?cli='), 'bundle 仍自动调用检测端点');
+});
 check('⑪b 常规保存不重复建 profile（只在填新 secret 或换 appId 时）', () =>
 	assert.ok(/intent === 'set' \|\| appId !== prevAppId/.test(INDEX),
 		'改 mappings/开关不该每次都跑一次 lark-cli profile add'));
@@ -354,8 +360,8 @@ try {
 		child.stdout = new EventEmitter();
 		child.stderr = new EventEmitter();
 		child.kill = () => { if (killThrows) { throw new Error('kill failed'); } return true; };
-		const runner = new Function('spawn', 'process', 'profileArgsOf', 'KB_FEISHU_APP_ID', 'return ' + source)(
-			() => child, { platform: 'linux', env: {} }, () => [], '');
+		const runner = new Function('spawn', 'process', 'profileArgsOf', 'KB_FEISHU_APP_ID', 'KB_OFFICIAL_CONNECTED', 'return ' + source)(
+			() => child, { platform: 'linux', env: {} }, () => [], '', false);
 		let deadline;
 		try {
 			const result = await Promise.race([

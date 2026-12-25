@@ -604,14 +604,83 @@ window.__ModuleLoader__.load({
 		}
 
 		const BOTS_CACHE_KEY = "vssaros.ws.bots.v1";
+		const BOTS_CACHE_SCHEMA_VERSION = 2;
 		const BOTS_TIMEOUT_MS = 8000;
+
+		/** 把候选构建信息归一成完整 pair；任一项非空字符串不合法 ⇒ null。 */
+		function normalizeBuildInfo(value) {
+			if (!value || typeof value !== "object") { return null; }
+			const productVersion = typeof value.productVersion === "string" ? value.productVersion.trim() : "";
+			const pluginsFingerprint = typeof value.pluginsFingerprint === "string" ? value.pluginsFingerprint.trim() : "";
+			if (!productVersion || !pluginsFingerprint) { return null; }
+			return { productVersion: productVersion, pluginsFingerprint: pluginsFingerprint };
+		}
+		/**
+		 * 当前构建身份（产品版本 + 随包插件指纹）。
+		 * 来源顺序：window.__vssarosBuildInfo（preload 经 additionalArguments 注入）→
+		 * <meta name="vssaros-build-info" content="{...}"> → location.search 的
+		 * version/productVersion 与 pluginsFingerprint。拿不到完整 pair ⇒ null。
+		 */
+		function getCurrentBuildInfo() {
+			try {
+				const fromBridge = normalizeBuildInfo(typeof window !== "undefined" && window ? window.__vssarosBuildInfo : null);
+				if (fromBridge) { return fromBridge; }
+			} catch { /* 继续尝试其它来源 */ }
+			try {
+				const doc = typeof document !== "undefined" ? document : null;
+				const meta = doc && typeof doc.querySelector === "function" ? doc.querySelector('meta[name="vssaros-build-info"]') : null;
+				const content = meta ? (typeof meta.getAttribute === "function" ? meta.getAttribute("content") : meta.content) : "";
+				const fromMeta = content ? normalizeBuildInfo(JSON.parse(String(content))) : null;
+				if (fromMeta) { return fromMeta; }
+			} catch { /* 继续尝试其它来源 */ }
+			try {
+				const loc = typeof window !== "undefined" && window && window.location ? window.location : (typeof location !== "undefined" ? location : null);
+				const search = loc && typeof loc.search === "string" ? loc.search : "";
+				if (search) {
+					const params = new URLSearchParams(search);
+					const fromQuery = normalizeBuildInfo({
+						productVersion: params.get("version") || params.get("productVersion"),
+						pluginsFingerprint: params.get("pluginsFingerprint"),
+					});
+					if (fromQuery) { return fromQuery; }
+				}
+			} catch { /* 拿不到就按未知构建处理 */ }
+			return null;
+		}
+		/** stale 缓存态的自动重试间隔：3s / 6s / 12s，之后保持 12s，最多 5 次。 */
+		const BOTS_STALE_RETRY_DELAYS_MS = [3000, 6000, 12000];
+		const BOTS_STALE_RETRY_LIMIT = 5;
+		function nextBotsStaleRetryDelay(attempt) {
+			const n = Number(attempt);
+			if (!Number.isFinite(n) || n < 0 || n >= BOTS_STALE_RETRY_LIMIT) { return 0; }
+			return BOTS_STALE_RETRY_DELAYS_MS[Math.min(n, BOTS_STALE_RETRY_DELAYS_MS.length - 1)];
+		}
+
 		function readBotsCache() {
 			try {
 				if (typeof localStorage === "undefined") { return null; }
+				const buildInfo = getCurrentBuildInfo();
+				if (!buildInfo) {
+					try { localStorage.removeItem(BOTS_CACHE_KEY); } catch { /* 移除失败也按失效处理 */ }
+					return null;
+				}
 				const raw = localStorage.getItem(BOTS_CACHE_KEY);
 				if (!raw) { return null; }
-				const o = JSON.parse(raw);
-				if (!o || !Array.isArray(o.agents)) { return null; }
+				let o;
+				try {
+					o = JSON.parse(raw);
+				} catch {
+					try { localStorage.removeItem(BOTS_CACHE_KEY); } catch { /* 移除失败也按失效处理 */ }
+					return null;
+				}
+				const matches = !!o && Array.isArray(o.agents)
+					&& o.schemaVersion === BOTS_CACHE_SCHEMA_VERSION
+					&& o.productVersion === buildInfo.productVersion
+					&& o.pluginsFingerprint === buildInfo.pluginsFingerprint;
+				if (!matches) {
+					try { localStorage.removeItem(BOTS_CACHE_KEY); } catch { /* 移除失败也按失效处理 */ }
+					return null;
+				}
 				return {
 					agents: o.agents,
 					home: (o.home && typeof o.home === "object") ? o.home : {},
@@ -624,7 +693,12 @@ window.__ModuleLoader__.load({
 		function saveBotsCache(d) {
 			try {
 				if (typeof localStorage === "undefined") { return; }
+				const buildInfo = getCurrentBuildInfo();
+				if (!buildInfo) { return; }
 				localStorage.setItem(BOTS_CACHE_KEY, JSON.stringify({
+					schemaVersion: BOTS_CACHE_SCHEMA_VERSION,
+					productVersion: buildInfo.productVersion,
+					pluginsFingerprint: buildInfo.pluginsFingerprint,
 					agents: (d && d.agents) || [],
 					home: (d && d.home) || {},
 					rooms: (d && d.rooms) || [],
@@ -693,6 +767,216 @@ window.__ModuleLoader__.load({
 				presetsPending: home && home.presetsPending === true,
 				supervisorOverview: (home && home.supervisorOverview) || null,
 			})).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+		}
+		/** ★ 2026-12-25 M-1：仅 ready + stale + error 才算可自动重试；loading 期间不算。纯函数，__test 直接断言。 */
+		function isBotsStaleRetryable(bots) {
+			return !!bots && bots.status === "ready" && bots.stale === true && !!bots.error;
+		}
+		/**
+		 * 名册重载器（★ 2026-12-25 R1 整改 M-1 + R2 整改 N-1）：在途去重 + 尾随补拉 + 单调请求序号。
+		 * · 在途时普通 reload 不叠发，而是记下 trailing 标记；当前请求结束后自动补拉一次最新名册。
+		 *   在途期间多次无参 reload 合并为 1 次补拉；focus 与 visibilitychange 连续触发因此只发一次请求。
+		 * · 序号只在开始一次新请求时前进；较旧请求的 8s 超时或晚到错误因 seq !== state.seq 被丢弃，
+		 *   不会覆盖较新请求或补拉已成功的名册。
+		 * 取数与回调均可注入，供 __test 做行为级断言。
+		 */
+		function createBotsRosterReloader(opts) {
+			const o = opts || {};
+			const fetchImpl = o.fetchImpl;
+			const onStart = typeof o.onStart === "function" ? o.onStart : (() => {});
+			const onSuccess = typeof o.onSuccess === "function" ? o.onSuccess : (() => {});
+			const onFailure = typeof o.onFailure === "function" ? o.onFailure : (() => {});
+			const state = { inFlight: false, seq: 0, trailing: false };
+			const start = () => {
+				const seq = ++state.seq;
+				state.inFlight = true;
+				state.trailing = false;
+				try { onStart(); } catch { /* 界面切换失败不影响拉取 */ }
+				Promise.resolve()
+					.then(() => fetchBotsData(fetchImpl))
+					.then((d) => {
+						if (seq !== state.seq) { return; }
+						state.inFlight = false;
+						if (d && d.ok) { onSuccess(d); }
+						else { onFailure(String((d && d.error) || "读取失败")); }
+						if (state.trailing) { start(); }
+					})
+					.catch((e) => {
+						if (seq !== state.seq) { return; }
+						state.inFlight = false;
+						onFailure(String((e && e.message) || e));
+						if (state.trailing) { start(); }
+					});
+			};
+			const reload = (options) => {
+				const supersede = !!(options && options.supersede);
+				if (state.inFlight && !supersede) {
+					state.trailing = true;
+					return false;
+				}
+				start();
+				return true;
+			};
+			return {
+				reload,
+				isInFlight: () => state.inFlight,
+				isTrailing: () => state.trailing,
+				sequence: () => state.seq,
+			};
+		}
+		/** 焦点与 visibilitychange 同时触发的短冷却（只合并同一次回前台，不替代在途守卫和序号）。 */
+		const BOTS_STALE_FOCUS_COOLDOWN_MS = 500;
+		/**
+		 * stale 自动重试调度 + focus/visibility 监听接线（★ 2026-12-25 R1 整改 M-1/L-2）。
+		 * 计时器可注入；schedule 按 attempts 取退避间隔，timer 触发时 attempts+1 并 reload；
+		 * resetAttempts 在重新进入 Bots / 手动刷新 / 成功刷新后重置；bindFocusVisibility 成对增删监听。
+		 */
+		function createBotsStaleRetryController(opts) {
+			const o = opts || {};
+			const timers = o.timers || {
+				setTimeout: (fn, ms) => (typeof window !== "undefined" ? window.setTimeout(fn, ms) : setTimeout(fn, ms)),
+				clearTimeout: (id) => (typeof window !== "undefined" ? window.clearTimeout(id) : clearTimeout(id)),
+			};
+			const reload = typeof o.reload === "function" ? o.reload : (() => {});
+			const isActive = typeof o.isActive === "function" ? o.isActive : (() => true);
+			const isStale = typeof o.isStale === "function" ? o.isStale : (() => true);
+			const getNow = typeof o.now === "function" ? o.now : (() => Date.now());
+			const cooldownMs = Number.isFinite(o.cooldownMs) ? o.cooldownMs : BOTS_STALE_FOCUS_COOLDOWN_MS;
+			const state = { attempts: 0 };
+			let timer = null;
+			let lastFocusTriggerAt = -Infinity;
+			const cancel = () => {
+				if (timer !== null) { try { timers.clearTimeout(timer); } catch { /* noop */ } timer = null; }
+			};
+			const resetAttempts = () => { state.attempts = 0; };
+			const schedule = (input) => {
+				cancel();
+				const active = input && "active" in input ? input.active === true : isActive() === true;
+				const stale = input && "stale" in input ? input.stale === true : isStale() === true;
+				if (!active || !stale) { return 0; }
+				const delay = nextBotsStaleRetryDelay(state.attempts);
+				if (!delay) { return 0; }
+				timer = timers.setTimeout(() => {
+					timer = null;
+					if (isActive() !== true || isStale() !== true) { return; }
+					state.attempts += 1;
+					reload();
+				}, delay);
+				return delay;
+			};
+			const triggerIfStale = () => {
+				if (isActive() !== true || isStale() !== true) { return false; }
+				const at = getNow();
+				if (cooldownMs > 0 && at - lastFocusTriggerAt < cooldownMs) { return false; }
+				lastFocusTriggerAt = at;
+				state.attempts = 0;
+				cancel();
+				reload();
+				return true;
+			};
+			const bindFocusVisibility = (win, doc) => {
+				const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+				if (!win || typeof win.addEventListener !== "function") { return () => {}; }
+				const retryIfStale = () => {
+					if (targetDoc && targetDoc.visibilityState === "hidden") { return; }
+					triggerIfStale();
+				};
+				const onVisible = () => {
+					if (targetDoc && targetDoc.visibilityState !== "visible") { return; }
+					triggerIfStale();
+				};
+				win.addEventListener("focus", retryIfStale);
+				if (targetDoc && typeof targetDoc.addEventListener === "function") {
+					targetDoc.addEventListener("visibilitychange", onVisible);
+				}
+				return () => {
+					try { win.removeEventListener("focus", retryIfStale); } catch { /* noop */ }
+					if (targetDoc && typeof targetDoc.removeEventListener === "function") {
+						try { targetDoc.removeEventListener("visibilitychange", onVisible); } catch { /* noop */ }
+					}
+				};
+			};
+			return {
+				schedule, cancel, resetAttempts, triggerIfStale, bindFocusVisibility,
+				attempts: () => state.attempts,
+				isScheduled: () => timer !== null,
+			};
+		}
+		/**
+		 * rooms-events SSE 订阅生命周期（★ 2026-12-25 R1：可注入 fetch/计时器/AbortController）。
+		 * cleanup 同时 abort fetch 与 cancel reader（cancel 的 Promise rejection 由 Promise.resolve(...).catch 接住），
+		 * 连接结束后把 reader 置回 null；stopped 阻止 cleanup 后再重连。
+		 */
+		function subscribeRoomEventsStream(opts) {
+			const o = opts || {};
+			const f = o.fetch || (typeof fetch === "function" ? fetch : null);
+			const win = o.window || (typeof window !== "undefined" ? window : null);
+			const AbortCtor = o.AbortController || (typeof AbortController === "function" ? AbortController : null);
+			const Decoder = o.TextDecoder || (typeof TextDecoder === "function" ? TextDecoder : null);
+			const setTimer = o.setTimeout || ((fn, ms) => (win && typeof win.setTimeout === "function" ? win.setTimeout(fn, ms) : setTimeout(fn, ms)));
+			const clearTimer = o.clearTimeout || ((id) => (win && typeof win.clearTimeout === "function" ? win.clearTimeout(id) : clearTimeout(id)));
+			const url = o.url || AGENTS_API_ROOMS_EVENTS;
+			const onFrame = typeof o.onFrame === "function" ? o.onFrame : (() => {});
+			let stopped = false;
+			let timer = null;
+			let failures = 0;
+			let controller = null;
+			let reader = null;
+			const connect = async () => {
+				if (stopped || typeof f !== "function") { return; }
+				controller = AbortCtor ? new AbortCtor() : null;
+				let currentReader = null;
+				try {
+					const resp = await f(url, { headers: { accept: "text/event-stream" }, signal: controller ? controller.signal : undefined });
+					if (stopped) { return; }
+					if (!resp || !resp.ok || !resp.body) {
+						if (resp && resp.status === 404) { stopped = true; }  // 旧版 Host：永久回落轮询
+						throw new Error("HTTP " + (resp && resp.status));
+					}
+					failures = 0;
+					currentReader = resp.body.getReader();
+					reader = currentReader;
+					const decoder = Decoder ? new Decoder() : { decode: (value) => String(value) };
+					let buffer = "";
+					for (;;) {
+						const { value, done } = await currentReader.read();
+						if (done || stopped) { break; }
+						buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+						for (let at = buffer.indexOf("\n\n"); at >= 0; at = buffer.indexOf("\n\n")) {
+							const frame = buffer.slice(0, at);
+							buffer = buffer.slice(at + 2);
+							let data = null;
+							try {
+								const line = (frame.split("\n").find((l) => /^data:\s*/.test(l)) || "").replace(/^data:\s*/, "");
+								data = line ? JSON.parse(line) : null;
+							} catch { /* 坏帧 ⇒ 交给回调走兜底 */ }
+							try { onFrame(frame, data); } catch { /* 回调异常不打断读取循环 */ }
+						}
+					}
+				} catch { /* 断线 / 旧 Host ⇒ 走下面的重连 */ }
+				finally {
+					if (reader === currentReader) { reader = null; }
+				}
+				if (stopped) { return; }
+				failures += 1;
+				timer = setTimer(connect, Math.min(30000, 1000 * Math.pow(2, Math.min(failures, 5))));
+			};
+			void connect();
+			return () => {
+				stopped = true;
+				if (timer) { try { clearTimer(timer); } catch { /* noop */ } timer = null; }
+				// 离开 Bots 页签时必须真正断开 SSE。只设 stopped 不会结束挂起的 reader.read()，
+				// 连接会一直占着同源 HTTP/1.1 连接槽；反复进出页签会把 6 条上限占满，
+				// 之后 /api/home 只能排队，8s 后被前端判为读取超时并停在旧缓存。
+				if (controller) { try { controller.abort(); } catch { /* noop */ } }
+				const oldReader = reader;
+				reader = null;
+				if (oldReader) {
+					try {
+						Promise.resolve(oldReader.cancel()).catch(() => {});
+					} catch { /* 同步抛错也不影响清理 */ }
+				}
+			};
 		}
 		/** 只拉群列表（Bots 页签开着时轮询 ⇒ 群执行后 preview / updatedAt 会自己变）。纯取数。 */
 		function fetchRoomsOnly(fetchImpl) {
@@ -4866,20 +5150,23 @@ window.__ModuleLoader__.load({
 				 *   （`stale: true` ⇒ 标题旁标「缓存」），再后台刷新；请求 8s 超时，超时也**不白屏**
 				 *   （保留缓存 + 说明原因）。改之前是"loading 挂到接口返回为止"，慢接口 = 长时间空白。
 				 */
-				const reloadBots = () => {
-					const cached = readBotsCache();
-					setBots((b) => {
-						const hasRows = (b.agents || []).length > 0;
-						// 已有内容（上次已拉到 / 刚读的缓存）⇒ 只切 loading，绝不清空列表
-						if (hasRows) { return Object.assign({}, b, { status: "loading" }); }
-						if (cached && cached.agents.length) {
-							return { status: "loading", agents: cached.agents, home: cached.home, groups: cached.groups, rooms: cached.rooms,
-								imBadges: cached.imBadges || {}, error: "", stale: true, cachedAt: cached.at };
-						}
-						return Object.assign({}, b, { status: "loading" });
-					});
-					void fetchBotsData().then((d) => {
-						if (d && d.ok) {
+				const botsReloaderRef = react.useRef(null);
+				if (!botsReloaderRef.current) {
+					botsReloaderRef.current = createBotsRosterReloader({
+						onStart: () => {
+							const cached = readBotsCache();
+							setBots((b) => {
+								const hasRows = (b.agents || []).length > 0;
+								// 已有内容（上次已拉到 / 刚读的缓存）⇒ 只切 loading，绝不清空列表
+								if (hasRows) { return Object.assign({}, b, { status: "loading" }); }
+								if (cached && cached.agents.length) {
+									return { status: "loading", agents: cached.agents, home: cached.home, groups: cached.groups, rooms: cached.rooms,
+										imBadges: cached.imBadges || {}, error: "", stale: true, cachedAt: cached.at };
+								}
+								return Object.assign({}, b, { status: "loading" });
+							});
+						},
+						onSuccess: (d) => {
 							saveBotsCache(d);
 							setBots({
 								status: "ready", agents: d.agents, home: d.home, groups: d.groups, error: "",
@@ -4889,22 +5176,29 @@ window.__ModuleLoader__.load({
 								supervisorOverview: d.supervisorOverview || null,
 								fetchedAt: Date.now(),
 							});
-						} else {
+						},
+						onFailure: (why) => {
+							const message = String(why || "读取失败");
 							setBots((b) => ((b.agents || []).length
-								? Object.assign({}, b, { status: "ready", stale: true, error: String((d && d.error) || "读取失败") })
-								: { status: "error", agents: [], home: {}, groups: [], error: String((d && d.error) || "读取失败") }));
-						}
-					}).catch((e) => {
-						const why = String((e && e.message) || e);
-						setBots((b) => ((b.agents || []).length
-							? Object.assign({}, b, { status: "ready", stale: true, error: why })
-							: { status: "error", agents: [], home: {}, groups: [], error: why }));
+								? Object.assign({}, b, { status: "ready", stale: true, error: message })
+								: { status: "error", agents: [], home: {}, groups: [], error: message }));
+						},
 					});
-				};
+				}
+				/**
+				 * 重新拉名册 + 群聊（进 Bots 页签时自动拉一次；⟳ 手动再拉）。
+				 *
+				 * ★ 2026-11-02（用户报「读取名册太慢了」）：**缓存优先** —— 先用上次结果铺满列表
+				 *   （`stale: true` ⇒ 标题旁标「缓存」），再后台刷新；请求 8s 超时，超时也**不白屏**
+				 *   （保留缓存 + 说明原因）。改之前是"loading 挂到接口返回为止"，慢接口 = 长时间空白。
+				 * ★ 2026-12-25 M-1：走 createBotsRosterReloader —— 在途去重（focus/visibilitychange
+				 *   叠加触发只发一组 /api/home、/api/rooms、/api/bindings），并用单调序号丢弃过期响应。
+				 */
+				const reloadBots = (options) => botsReloaderRef.current.reload(options);
 				react.useEffect(() => {
-					if (view !== "bots" || bots.status !== "idle") { return; }
+					if (view !== "bots" || railOnly || bots.status !== "idle") { return; }
 					reloadBots();
-				}, [view, bots.status]);
+				}, [view, railOnly, bots.status]);
 				/* ★ 2026-11-03（用户报「Bots 页签里为什么这么多未注册」）：
 				   根因 = lazy 两阶段注册 —— 启动时只注册首批（可委派 + 最近会话用过的，通常 4~5 个），
 				   其余 15s 后才补齐。这个页签原来**只在第一次进入时拉一次**，于是把早期快照一直挂在屏上，
@@ -4912,10 +5206,65 @@ window.__ModuleLoader__.load({
 				   还在补齐就每 3s 重拉一次（上限 40 次 ≈ 2 分钟），补齐后自然停下；
 				   同时把状态写进提示条（`data-vssaros-bots-pending`），不让人以为没注册成功。 */
 				react.useEffect(() => {
-					if (view !== "bots" || bots.status !== "ready" || bots.presetsPending !== true) { return undefined; }
+					if (view !== "bots" || railOnly || bots.status !== "ready" || bots.presetsPending !== true) { return undefined; }
 					const timer = window.setTimeout(() => { reloadBots(); }, 3000);
 					return () => { try { window.clearTimeout(timer); } catch { /* 忽略 */ } };
-				}, [view, bots.status, bots.presetsPending, bots.fetchedAt]);
+				}, [view, railOnly, bots.status, bots.presetsPending, bots.fetchedAt]);
+
+				const botsStaleRetryRef = react.useRef(null);
+				const reloadBotsRef = react.useRef(null);
+				reloadBotsRef.current = reloadBots;
+				const botsStaleStateRef = react.useRef(false);
+				botsStaleStateRef.current = isBotsStaleRetryable(bots);
+				const botsStaleActiveRef = react.useRef(false);
+				botsStaleActiveRef.current = view === "bots" && !railOnly;
+				if (!botsStaleRetryRef.current) {
+					botsStaleRetryRef.current = createBotsStaleRetryController({
+						reload: () => {
+							const fn = reloadBotsRef.current;
+							if (typeof fn === "function") { fn(); }
+						},
+						isActive: () => botsStaleActiveRef.current === true,
+						isStale: () => botsStaleStateRef.current === true,
+						cooldownMs: BOTS_STALE_FOCUS_COOLDOWN_MS,
+						timers: {
+							setTimeout: (fn, ms) => (typeof window !== "undefined" ? window.setTimeout(fn, ms) : setTimeout(fn, ms)),
+							clearTimeout: (id) => (typeof window !== "undefined" ? window.clearTimeout(id) : clearTimeout(id)),
+						},
+					});
+				}
+				/** 手动刷新 / 重新进入 Bots 页签时重置自动重试次数（★ 2026-12-25 L-2）。 */
+				const resetBotsStaleAttempts = () => { botsStaleRetryRef.current.resetAttempts(); };
+				const manualReloadBots = () => {
+					resetBotsStaleAttempts();
+					reloadBots();
+				};
+				react.useEffect(() => {
+					if (bots.status === "ready" && bots.stale !== true) { botsStaleRetryRef.current.resetAttempts(); }
+				}, [bots.status, bots.stale, bots.fetchedAt]);
+				/** 重新进入「可见的 Bots」（view === "bots" && !railOnly 从假变真）才重置 attempts（★ 2026-12-25 R2 N-2）。 */
+				const botsPrevVisibleRef = react.useRef(false);
+				react.useEffect(() => {
+					const visible = view === "bots" && !railOnly;
+					const prev = botsPrevVisibleRef.current;
+					botsPrevVisibleRef.current = visible;
+					if (visible && !prev) { resetBotsStaleAttempts(); }
+				}, [view, railOnly]);
+				react.useEffect(() => {
+					if (!isBotsStaleRetryable(bots) || view !== "bots" || railOnly) {
+						botsStaleRetryRef.current.cancel();
+						return undefined;
+					}
+					botsStaleRetryRef.current.schedule({ active: true, stale: true });
+					return () => { botsStaleRetryRef.current.cancel(); };
+				}, [view, railOnly, bots.status, bots.stale, bots.error, bots.fetchedAt]);
+				react.useEffect(() => {
+					const win = typeof window !== "undefined" ? window : null;
+					if (!win || typeof win.addEventListener !== "function") { return undefined; }
+					if (view !== "bots" || railOnly) { return undefined; }
+					return botsStaleRetryRef.current.bindFocusVisibility(win, typeof document !== "undefined" ? document : null);
+				}, [view, railOnly]);
+
 				/* ★ 2026-11-09：欢迎卡「新建 Agent」的交接。旧链路 openModulePage('/x/agents/') 指向
 				   2026-11-03 已下线的 SSR 工作台 ⇒ 404 + 点了没反应。现在由同页面的 Bots 页签接住：
 				   切页签 +（create）直接弹新建表单；detail.handled 让派发方知道真的有人接住了。
@@ -4944,8 +5293,9 @@ window.__ModuleLoader__.load({
 				 *   这两个事件都由 GroupActivityDock 发，不另开一条轮询。
 				 */
 				react.useEffect(() => {
-					if (view !== "bots") { return undefined; }
+					if (view !== "bots" || railOnly) { return undefined; }
 					let alive = true;
+					const win = typeof window !== "undefined" ? window : null;
 					const applyRooms = (rooms) => {
 						if (!alive) { return; }
 						rememberRooms(rooms);
@@ -4961,80 +5311,50 @@ window.__ModuleLoader__.load({
 					const poll = () => { void fetchRoomsOnly().then((d) => { if (d && d.ok) { applyRooms(d.rooms); } else { applyRoomsError(d); } }); };
 					/** 订阅 Host 的群变更 SSE；收到一帧就重取群列表并广播事件。旧 Host 返回 404 ⇒ 只靠轮询，不重连刷屏。 */
 					const subscribeRoomEvents = () => {
-						let stopped = false;
-						let timer = null;
-						let failures = 0;
-						const win = typeof window !== "undefined" ? window : null;
-						const connect = async () => {
-							if (stopped || typeof fetch !== "function") { return; }
-							try {
-								const resp = await fetch(AGENTS_API_ROOMS_EVENTS, { headers: { accept: "text/event-stream" } });
-								if (!resp || !resp.ok || !resp.body) {
-									if (resp && resp.status === 404) { stopped = true; }  // 旧版 Host：永久回落轮询
-									throw new Error("HTTP " + (resp && resp.status));
-								}
-								failures = 0;
-								const reader = resp.body.getReader();
-								const decoder = new TextDecoder();
-								let buffer = "";
-								for (;;) {
-									const { value, done } = await reader.read();
-									if (done || stopped) { break; }
-									buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-									for (let at = buffer.indexOf("\n\n"); at >= 0; at = buffer.indexOf("\n\n")) {
-										const frame = buffer.slice(0, at);
-										buffer = buffer.slice(at + 2);
-										let data = null;
-										try {
-											const line = (frame.split("\n").find((l) => /^data:\s*/.test(l)) || "").replace(/^data:\s*/, "");
-											data = line ? JSON.parse(line) : null;
-										} catch { /* 坏帧 ⇒ 退回原来的「只重取列表」 */ }
-										// (1c) 运行时错误（群会话不可用 / 转投失败）⇒ 就地可见，不再只写 console。
-										if (/event:\s*rooms-error/.test(frame)) {
-											const message = String((data && data.error) || "群聊出了点问题");
-											if (!alive || stopped) { continue; }
-											try { setBotsMsg({ kind: "error", text: message }); } catch { /* 组件已卸载 */ }
-											try {
-												const Ctor = win && (win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null));
-												if (Ctor) { win.dispatchEvent(new Ctor(ROOMS_ERROR_EVENT, { detail: { status: 0, error: message, url: AGENTS_API_ROOMS } })); }
-											} catch { /* 事件不可用 ⇒ 上面那行提示已生效 */ }
-											continue;
-										}
-										if (!/event:\s*rooms-changed/.test(frame)) { continue; }
-										void fetchRoomsOnly().then((d) => {
-											if (!alive || stopped) { return; }
-											if (!d || !d.ok) { applyRoomsError(d); return; }
-											applyRooms(d.rooms);
-											// (1a) 建群后把群设为当前会话、绑定 composer：用户在群里打字才会
-											//      命中 rooms.isRoom(sid) → group_relay → 成员分工。
-											//      ⚠ 只在「还没选群 / 记住的群已不在列表」时接管，不抢用户正在聊的群。
-											const created = data && data.kind === "created" ? String(data.room?.id || "") : "";
-											if (created && (d.rooms || []).some((r) => String(r && r.id) === created)) {
-												const remembered = readSelectedRoom();
-												const stillThere = !remembered || (d.rooms || []).some((r) => String(r && r.id) === remembered);
-												if (!remembered || !stillThere) {
-													setSelectedRoom(created);
-													try { markSessionRead(created); } catch { /* 未读表失败不影响 */ }
-													openSession(created, null);
-												}
-											}
-											try {
-												const Ctor = win && (win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null));
-												if (Ctor) { win.dispatchEvent(new Ctor(ROOMS_CHANGED_EVENT, { detail: { schema: GROUP_ACTIVITY_SCHEMA, rooms: d.rooms || [], pushed: true } })); }
-											} catch { /* 事件不可用 ⇒ applyRooms 已经生效 */ }
-										});
+						const onFrame = (frame, data) => {
+							// (1c) 运行时错误（群会话不可用 / 转投失败）⇒ 就地可见，不再只写 console。
+							if (/event:\s*rooms-error/.test(frame)) {
+								const message = String((data && data.error) || "群聊出了点问题");
+								if (!alive) { return; }
+								try { setBotsMsg({ kind: "error", text: message }); } catch { /* 组件已卸载 */ }
+								try {
+									const Ctor = win && (win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null));
+									if (Ctor) { win.dispatchEvent(new Ctor(ROOMS_ERROR_EVENT, { detail: { status: 0, error: message, url: AGENTS_API_ROOMS } })); }
+								} catch { /* 事件不可用 ⇒ 上面那行提示已生效 */ }
+								return;
+							}
+							if (!/event:\s*rooms-changed/.test(frame)) { return; }
+							void fetchRoomsOnly().then((d) => {
+								if (!alive) { return; }
+								if (!d || !d.ok) { applyRoomsError(d); return; }
+								applyRooms(d.rooms);
+								// (1a) 建群后把群设为当前会话、绑定 composer：用户在群里打字才会
+								//      命中 rooms.isRoom(sid) → group_relay → 成员分工。
+								//      ⚠ 只在「还没选群 / 记住的群已不在列表」时接管，不抢用户正在聊的群。
+								const created = data && data.kind === "created" ? String(data.room?.id || "") : "";
+								if (created && (d.rooms || []).some((r) => String(r && r.id) === created)) {
+									const remembered = readSelectedRoom();
+									const stillThere = !remembered || (d.rooms || []).some((r) => String(r && r.id) === remembered);
+									if (!remembered || !stillThere) {
+										setSelectedRoom(created);
+										try { markSessionRead(created); } catch { /* 未读表失败不影响 */ }
+										openSession(created, null);
 									}
 								}
-							} catch { /* 断线 / 旧 Host ⇒ 走下面的重连 */ }
-							if (stopped || !alive) { return; }
-							failures += 1;
-							timer = window.setTimeout(connect, Math.min(30000, 1000 * Math.pow(2, Math.min(failures, 5))));
+								try {
+									const Ctor = win && (win.CustomEvent || (typeof CustomEvent !== "undefined" ? CustomEvent : null));
+									if (Ctor) { win.dispatchEvent(new Ctor(ROOMS_CHANGED_EVENT, { detail: { schema: GROUP_ACTIVITY_SCHEMA, rooms: d.rooms || [], pushed: true } })); }
+								} catch { /* 事件不可用 ⇒ applyRooms 已经生效 */ }
+							});
 						};
-						void connect();
-						return () => { stopped = true; if (timer) { try { window.clearTimeout(timer); } catch { /* noop */ } } };
+						return subscribeRoomEventsStream({
+							fetch: typeof fetch === "function" ? fetch : null,
+							window: win,
+							AbortController: typeof AbortController === "function" ? AbortController : null,
+							onFrame,
+						});
 					};
 					const stopRoomEvents = subscribeRoomEvents();
-					const win = typeof window !== "undefined" ? window : null;
 					const onChanged = (ev) => applyRooms(ev && ev.detail ? ev.detail.rooms : []);
 					const onProgress = (ev) => applyActivity(ev && ev.detail ? ev.detail.active : []);
 					if (win && typeof win.addEventListener === "function") {
@@ -5053,7 +5373,7 @@ window.__ModuleLoader__.load({
 							win.removeEventListener(GROUP_PROGRESS_EVENT, onProgress);
 						}
 					};
-				}, [view]);
+				}, [view, railOnly]);
 				// ★★ 这是**最后一个 hook**。rail（窄轨）形态的提前 return 必须放在它之后 ——
 				//   React 规则：每次渲染的 hook 数量与顺序必须完全一致，否则抛 error #310 并卸载整棵子树
 				//   （2026-11-02 真机根因，详见上面 `railOnly` 处的长注释）。
@@ -5703,7 +6023,7 @@ window.__ModuleLoader__.load({
 							react.createElement("button", {
 								type: "button", style: S.iconBtn, title: loading ? "正在读取…" : "重新读取名册 / 群聊",
 								"aria-label": "刷新 Bots", "data-vssaros-bots-refresh": "1", disabled: loading,
-								onClick: () => reloadBots(),
+								onClick: () => manualReloadBots(),
 							}, loading ? "…" : "⟳"),
 							// ＋（与会话页签**同款位置/形态**：点击开一个 fixed 菜单）
 							//   ⚠ 用 ASCII "+"（全角「＋」在某些渲染环境没有字形 ⇒ 显示成豆腐块）
@@ -6893,7 +7213,12 @@ window.__ModuleLoader__.load({
 			toggleUnread, absTimeLabel, UNREAD_KEY,
 			SESSION_DELETED_KEY, DELETED_SID_RE, readDeletedSessions, saveDeletedSessions, markSessionDeleted,
 			validateBotDraft, validateGroupDraft, BOT_ICON_PRESETS, GROUP_MODE_OPTIONS,
-			SIDEBAR_VIEW_KEY, readSidebarView, latestSessionIdOf, fetchBotsData, pickBotWorkspaceId, isRegisteredSession,
+			SIDEBAR_VIEW_KEY, readSidebarView, latestSessionIdOf, fetchBotsData, nextBotsStaleRetryDelay, pickBotWorkspaceId, isRegisteredSession,
+			// ★ 2026-12-25 P0-1：Bots 缓存按构建身份（产品版本 + 插件指纹）失效
+			BOTS_CACHE_SCHEMA_VERSION, getCurrentBuildInfo, readBotsCache, saveBotsCache,
+			// ★ 2026-12-25 R1 整改：可注入 fetch/timer 的行为测试入口
+			isBotsStaleRetryable, createBotsRosterReloader, createBotsStaleRetryController, subscribeRoomEventsStream,
+			BOTS_STALE_FOCUS_COOLDOWN_MS,
 			// ★ 2026-11-10：Bots 行 IM 连接图标的判据（纯函数，守卫直接断言）
 			AGENTS_API_BINDINGS, imBadgeOf,
 			SELECTED_ROOM_KEY, SELECTED_ROOM_EVENT, REBIND_EVENT, readSelectedRoom, writeSelectedRoom, isRoomSelected,

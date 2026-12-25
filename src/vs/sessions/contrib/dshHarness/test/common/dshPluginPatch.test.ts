@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { DshPluginPatchManager, IDshPluginPatchOptions } from '../../electron-main/dshPluginPatchManager.js';
 import { DSH_PLUGIN_PATCH_LOCK, runPluginPatchTransaction } from '../../electron-main/dshPluginPatchTransaction.js';
 import { readOverrides, writeOverrides } from '../../electron-main/dshPluginOverrides.js';
+import { readPluginSourcesLedger } from '../../electron-main/dshPluginSourcesStore.js';
+import { computePluginContentHash } from '../../common/dshPluginContentHash.js';
 
 suite('插件补丁防降级和批次失败恢复', () => {
 	let root: string;
@@ -31,6 +33,10 @@ suite('插件补丁防降级和批次失败恢复', () => {
 		for (const name of ['a', 'b']) {
 			await fs.mkdir(join(bundled, name), { recursive: true });
 			await fs.writeFile(join(bundled, name, 'package.json'), JSON.stringify({ name: `@vssaros/${name}`, version: '1.0.0' }));
+			const installedDir = join(profile, 'node_modules', '@vssaros', name);
+			await fs.mkdir(join(installedDir, 'lib'), { recursive: true });
+			await fs.writeFile(join(installedDir, 'package.json'), JSON.stringify({ name: `@vssaros/${name}`, version: '1.0.0' }));
+			await fs.writeFile(join(installedDir, 'lib', 'index.js'), `export const plugin = '${name}';\n`);
 		}
 		const bytes = Buffer.from('verified patch bytes');
 		const hash = createHash('sha256').update(bytes).digest('hex');
@@ -43,7 +49,7 @@ suite('插件补丁防降级和批次失败恢复', () => {
 		const options: IDshPluginPatchOptions = {
 			userDataPath: root, updateUrl: 'https://updates.example.test', bundledPluginsRoot: bundled,
 			clientVersion: '2.2.26291', bundledPin: '0.2.2-rc.5', platform: 'win32-x64', allowUnsigned: true,
-			log: () => { }, installedVersion: name => installed.get(name),
+			log: () => { }, installedVersion: name => installed.get(name), profileDir: profile,
 			fetch: async url => {
 				calls.push(url.includes('/api/dsh-plugins') ? 'manifest' : 'download');
 				return new Response(url.includes('/api/dsh-plugins') ? JSON.stringify({ schemaVersion: 1, requires: { bundled: '0.2.2-rc.5' }, plugins }) : bytes);
@@ -158,5 +164,28 @@ suite('插件补丁防降级和批次失败恢复', () => {
 		writeOverrides(root, f.plugins.map(entry => ({ name: entry.name, version: entry.version, dirName: entry.source.split('/')[1], sha256: entry.sha256, archive: 'cached.tgz', appliedAt: new Date().toISOString() })));
 		assert.deepStrictEqual(await new DshPluginPatchManager(f.options).start(), { ok: true, applied: 0 });
 		assert.deepStrictEqual(f.calls, ['manifest']);
+	});
+
+	test('补丁成功提交后为 profile 记录 source=hot-patch（contentHash 全目录 / archiveSha256 归档）', async () => {
+		const f = await fixture();
+		assert.deepStrictEqual(await new DshPluginPatchManager(f.options).start(), { ok: true, applied: 2 });
+		const state = readPluginSourcesLedger(f.profile);
+		assert.strictEqual(state.missingOrCorrupt, false);
+		assert.deepStrictEqual(
+			Object.fromEntries(Object.entries(state.ledger.plugins).map(([name, entry]) => [name, [entry.source, entry.version, entry.contentHash, entry.archiveSha256]])),
+			{
+				'@vssaros/a': ['hot-patch', '2.0.0', computePluginContentHash(join(f.profile, 'node_modules', '@vssaros', 'a')), f.hash],
+				'@vssaros/b': ['hot-patch', '2.0.0', computePluginContentHash(join(f.profile, 'node_modules', '@vssaros', 'b')), f.hash],
+			},
+		);
+		assert.notStrictEqual(computePluginContentHash(join(f.profile, 'node_modules', '@vssaros', 'a')), f.hash,
+			'解压后全目录 contentHash 不能与 tgz 归档 sha256 同名混用');
+	});
+
+	test('补丁失败回滚不写来源账本', async () => {
+		const f = await fixture();
+		f.fail('@vssaros/b');
+		assert.strictEqual((await new DshPluginPatchManager(f.options).start()).ok, false);
+		assert.strictEqual(readPluginSourcesLedger(f.profile).missingOrCorrupt, true, '失败回滚不得写账本');
 	});
 });

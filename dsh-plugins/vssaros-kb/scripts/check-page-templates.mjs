@@ -30,7 +30,8 @@ const FILES = [
 	{
 		file: 'index.js',
 		templates: [
-			{ name: 'PAGE_CSS', min: 10000, vars: ['CODICON_FONT_CSS'] },
+			// ★ 2026-12-25：两档主题令牌由唯一真源 kbThemeTokensCss() 插值注入 ⇒ 求值桩要跟着补
+			{ name: 'PAGE_CSS', min: 10000, vars: ['CODICON_FONT_CSS', 'kbThemeTokensCss'] },
 			{ name: 'toolbar', min: 800, vars: ['escapeHtml', 'codicon', 'tagOptions'] },
 			// ★ 2026-10-19（第 5 次踩同一坑后补的）：**页内脚本也要查"内容里没有反引号"**。
 			//   本轮我在 KB_SCRIPT 的注释里写了 `` `location.href` `` ⇒ 模板串提前闭合、
@@ -64,6 +65,7 @@ const STUBS = {
 	escapeHtml: (s) => String(s ?? ''),
 	codicon: (n) => '<span class="dsh-cod dsh-cod-' + n + '"></span>',
 	CODICON_FONT_CSS: '/*font*/',
+	kbThemeTokensCss: () => '/*theme-tokens*/',
 	tagOptions: '',
 };
 

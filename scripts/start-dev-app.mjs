@@ -722,6 +722,26 @@ if (deployLines.length) {
 	note('PLUGIN no changes (all dsh plugins in profile match repo)');
 }
 
+// ── 三方差值感知（repo / Dev profile / profile-seed）────────────────────────────
+// M-4：改为后台子进程异步输出，不再在 F5 启动关键路径上同步全量扫描三棵插件树。
+try {
+	const driftChild = spawn(process.execPath, [path.join(HERE, 'dsh-plugin-deploy.mjs'), '--check-drift'], {
+		cwd: REPO, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+	});
+	const emitDrift = (chunk) => {
+		for (const line of String(chunk).split(/\r?\n/)) {
+			if (!line.trim()) { continue; }
+			note('[dev-drift] ' + line);
+			console.warn('[dev-drift] ' + line);
+		}
+	};
+	driftChild.stdout?.on('data', emitDrift);
+	driftChild.stderr?.on('data', emitDrift);
+	driftChild.on('error', (e) => note('[dev-drift] 检查失败（不阻塞启动）：' + String((e && e.message) || e)));
+} catch (e) {
+	note('[dev-drift] 检查失败（不阻塞启动）：' + String((e && e.message) || e));
+}
+
 // ── spawn 前最后复查（2026-10-25）────────────────────────────────────────────────
 // "选端口 → 编译 → 部署" 期间可能已经有别的实例起来了（连按两次 F5、或另一个会话刚启动）。
 // 这时若照旧 spawn，第二个实例会 `Starting inspector on 127.0.0.1:5999 failed: address

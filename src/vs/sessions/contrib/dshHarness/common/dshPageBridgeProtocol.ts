@@ -112,6 +112,12 @@ export const DSH_PAGE_VIEW_ARG = '--vssaros-dsh-view=';
  * 页面据此调 `desktopWorkbenches.open('vssaros/<module>')`，宿主不在时退回 `<route>?surface=editor`。
  */
 export const DSH_PAGE_WORKBENCH_ARG = '--vssaros-dsh-workbench=';
+/**
+ * 构建身份（产品版本 + 随包插件指纹）：经 additionalArguments 交给 preload，
+ * preload 再暴露到页面 `window.__vssarosBuildInfo`，供 Bots 缓存按构建身份失效。
+ */
+export const DSH_PAGE_BUILD_VERSION_ARG = '--vssaros-build-version=';
+export const DSH_PAGE_PLUGINS_FINGERPRINT_ARG = '--vssaros-plugins-fingerprint=';
 
 /** 工作台 → 页面的主题推送通道（负载经 {@link validateThemeTokens} 校验；方案 5.13.2 P2）。 */
 export const DSH_PAGE_IPC_THEME = 'vssaros:dsh:theme';

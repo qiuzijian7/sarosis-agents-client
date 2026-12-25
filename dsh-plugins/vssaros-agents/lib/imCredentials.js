@@ -94,10 +94,50 @@ function isComplete(def, values) {
 	return def.fields.every((f) => !f.required || String((values || {})[f.key] ?? '').trim());
 }
 
+/** 官方连接器探测结果短缓存（真实路径下避免设置页/列表接口重复 spawn 官方 CLI）。 */
+const OFFICIAL_PROBE_TTL_MS = 5000;
+const OFFICIAL_PROBE_CACHE = new Map();
+
+function hasInjectedRunner(deps) {
+	return !!deps && (typeof deps.run === 'function' || typeof deps.runOfficialCli === 'function' || typeof deps.runCli === 'function');
+}
+
+/**
+ * 探测官方连接器账号状态（无论本地是否有存量凭据都要探 —— 否则老用户会永远看不到官方已连接）。
+ * 返回 `{ exe, official, officialStatus }`；CLI 不可用时 officialStatus 为 unconfigured 而非抛错。
+ */
+async function probeOfficialFeishu(deps = {}) {
+	const exe = await resolveOfficialCli(deps.larkCliPath, deps);
+	const injected = hasInjectedRunner(deps);
+	if (!injected) {
+		const hit = OFFICIAL_PROBE_CACHE.get(exe);
+		if (hit && Date.now() - hit.at < OFFICIAL_PROBE_TTL_MS) { return hit.value; }
+	}
+	const official = await resolveOfficialAccount({ executable: exe, deps });
+	const value = {
+		exe,
+		official,
+		officialStatus: {
+			connected: official.connected === true,
+			phase: official.phase || 'unconfigured',
+			appId: String(official.appId ?? ''),
+			userName: String(official.userName ?? ''),
+			openId: String(official.openId ?? ''),
+		},
+	};
+	if (!injected) { OFFICIAL_PROBE_CACHE.set(exe, { at: Date.now(), value }); }
+	return value;
+}
+
 /**
  * 解析某平台的凭据。返回 `{ platform, values, configured, source }`。
  * `values` 是**完整值**（含 secret 明文）—— 只给 Host 内部用，绝不直接回接口。
- * `source` = `'dsh' | 'config' | 'env' | 'none'`（页面上要显示"这条从哪来"）。
+ * `source` = `'dsh' | 'config' | 'env' | 'official' | 'none'`（页面上要显示"这条从哪来"）。
+ *
+ * ★ 2026-12-25 统一飞书连接器：飞书始终先探测官方连接器（@deepseek-ai/dsh-feishu）；
+ *   官方已连接时优先返回 `source: 'official'`，避免老用户本机残留的 dsh/config/env 凭据
+ *   把官方连接态完全遮住（Bot 绑定页死锁）。官方未连接时仍保留本地三档兼容回落，
+ *   并把 `officialStatus` 一并交给 UI 显示引导。
  */
 export async function resolvePlatform(config, platform, deps = {}) {
 	const def = platformDefOf(platform);
@@ -106,43 +146,43 @@ export async function resolvePlatform(config, platform, deps = {}) {
 	}
 	const env = deps.env || process.env;
 
+	let officialProbe = null;
+	if (def.key === 'feishu') {
+		try { officialProbe = await probeOfficialFeishu(deps); } catch { /* 官方 CLI 不可用 ⇒ 保持 unconfigured */ }
+	}
+	const officialStatus = officialProbe ? officialProbe.officialStatus : null;
+	if (officialProbe && officialProbe.official.configured && officialProbe.official.connected) {
+		const official = officialProbe.official;
+		return {
+			platform: def.key,
+			values: {
+				appId: official.appId, appSecret: '', cliPath: officialProbe.exe, profile: official.profile,
+				userName: official.userName || '', openId: official.openId || '',
+				connected: true, phase: 'connected',
+			},
+			configured: true,
+			source: 'official',
+			officialStatus,
+		};
+	}
+
 	const accounts = await readImAccounts(config).catch(() => ({}));
 	const dsh = accounts[def.key] || {};
 	if (isComplete(def, dsh)) {
-		return { platform: def.key, values: { ...dsh }, configured: true, source: 'dsh' };
+		return { platform: def.key, values: { ...dsh }, configured: true, source: 'dsh', ...(officialStatus ? { officialStatus } : {}) };
 	}
 
 	const cfg = configSectionOf(config, def.key);
 	if (isComplete(def, cfg)) {
-		return { platform: def.key, values: { ...cfg }, configured: true, source: 'config' };
+		return { platform: def.key, values: { ...cfg }, configured: true, source: 'config', ...(officialStatus ? { officialStatus } : {}) };
 	}
 
 	const envSec = envSectionOf(env, def.key);
 	if (isComplete(def, envSec)) {
-		return { platform: def.key, values: { ...envSec }, configured: true, source: 'env' };
+		return { platform: def.key, values: { ...envSec }, configured: true, source: 'env', ...(officialStatus ? { officialStatus } : {}) };
 	}
 
-	/* ★ 2026-12-12「统一走官方飞书插件」：三档本地凭据都没有时，不再直接判未配置 ——
-	   官方插件（@deepseek-ai/dsh-feishu）在插件页完成的应用关联/用户登录同样能收发消息。
-	   这里只从官方 CLI 的 config show 读公开字段（appId / profile），不碰 secret；
-	   返回值里 appSecret 故意留空：出站与入站都改为 spawn 官方 CLI，不需要明文密钥。
-	   ⚠ 用户自填的 dsh/config/env 凭据仍优先（上面的顺序不变），老行为不受影响。 */
-	if (def.key === 'feishu') {
-		try {
-			const exe = await resolveOfficialCli(deps.larkCliPath);
-			const official = await resolveOfficialAccount({ executable: exe });
-			if (official.configured) {
-				return {
-					platform: def.key,
-					values: { appId: official.appId, appSecret: '', cliPath: exe, profile: official.profile },
-					configured: true,
-					source: 'official',
-				};
-			}
-		} catch { /* 官方 CLI 不可用 ⇒ 保持 none，不抛 */ }
-	}
-
-	return { platform: def.key, values: {}, configured: false, source: 'none' };
+	return { platform: def.key, values: {}, configured: false, source: 'none', ...(officialStatus ? { officialStatus } : {}) };
 }
 
 /** 飞书专用便捷包装（入站 transport 用；字段名固定 appId/appSecret）。 */
@@ -155,14 +195,19 @@ export async function resolveFeishu(config, deps = {}) {
 		profile: String(r.values.profile ?? ''),
 		configured: r.configured,
 		source: r.source,
+		connected: r.values.connected === true,
+		phase: String(r.values.phase ?? ''),
+		userName: String(r.values.userName ?? ''),
+		openId: String(r.values.openId ?? ''),
+		officialStatus: r.officialStatus || null,
 	};
 }
 
 /** 单个平台的**掩码视图**（绝不包含 secret 明文）。 */
-export async function describePlatform(config, platform) {
+export async function describePlatform(config, platform, deps = {}) {
 	const def = platformDefOf(platform);
 	if (!def) { return null; }
-	const r = await resolvePlatform(config, def.key);
+	const r = await resolvePlatform(config, def.key, deps);
 	const fields = {};
 	let hasSecret = false;
 	for (const f of def.fields) {
@@ -173,6 +218,7 @@ export async function describePlatform(config, platform) {
 		}
 		fields[f.key] = maskValue(v);
 	}
+	const official = r.officialStatus || null;
 	return {
 		key: def.key,
 		label: def.label,
@@ -183,14 +229,18 @@ export async function describePlatform(config, platform) {
 		source: r.source,
 		hasSecret,
 		fields,
+		// 官方连接器状态（供 UI 显示已连接/未登录/未验证引导；不含任何凭据）
+		...(official ? { officialStatus: official } : {}),
+		connected: r.source === 'official' && r.configured,
+		phase: official ? official.phase : (r.configured ? 'connected' : 'unconfigured'),
 	};
 }
 
 /** 所有平台的掩码视图（客户端直接渲染这棵树，不自己拼字段名）。 */
-export async function describePlatforms(config) {
+export async function describePlatforms(config, deps = {}) {
 	const out = [];
 	for (const key of IM_PLATFORM_KEYS) {
-		const d = await describePlatform(config, key);
+		const d = await describePlatform(config, key, deps);
 		if (d) { out.push(d); }
 	}
 	return out;
@@ -231,8 +281,8 @@ export async function migrateLegacyFeishu(config, deps = {}) {
 }
 
 /** 兼容旧调用：飞书掩码视图（index.js 的 `feishu` 字段还在用）。 */
-export async function describeFeishu(config) {
-	const d = await describePlatform(config, 'feishu');
+export async function describeFeishu(config, deps = {}) {
+	const d = await describePlatform(config, 'feishu', deps);
 	return {
 		configured: !!(d && d.configured),
 		source: (d && d.source) || 'none',
@@ -253,7 +303,7 @@ export async function describeFeishu(config) {
  * ⚠ 允许写 `implemented:false` 的平台（结构上支持多渠道），但会带上
  *   `implemented:false`，界面据此标注"暂未接入，保存不会生效"。
  */
-export async function savePlatform(config, platform, input) {
+export async function savePlatform(config, platform, input, deps = {}) {
 	/* 只有人能写凭据：bot 拿到写权 = 能把凭据换成自己的（数据外泄面）。
 	   与 `bindings.js` 的 `assertHuman` 同口径：显式 `kind:'bot'` 才拒，缺省按人。 */
 	const kind = String((input && input.actor && input.actor.kind) || 'human').trim().toLowerCase();
@@ -288,7 +338,7 @@ export async function savePlatform(config, platform, input) {
 	if (!hasAny) {
 		delete accounts[def.key];
 		await writeImAccounts(config, accounts);
-		return describePlatform(config, def.key);
+		return describePlatform(config, def.key, deps);
 	}
 
 	/* 必填缺失 ⇒ 拒（别存半份：读取侧会静默回落，用户以为保存成功）。
@@ -309,12 +359,12 @@ export async function savePlatform(config, platform, input) {
 
 	accounts[def.key] = { ...next, updatedAt: Date.now() };
 	await writeImAccounts(config, accounts);
-	return describePlatform(config, def.key);
+	return describePlatform(config, def.key, deps);
 }
 
 /** 兼容旧调用：只写飞书。 */
-export function saveFeishu(config, input) {
-	return savePlatform(config, 'feishu', input);
+export function saveFeishu(config, input, deps = {}) {
+	return savePlatform(config, 'feishu', input, deps);
 }
 
 /* ── 多飞书应用（2026-11-04）─────────────────────────────────────────────────
@@ -356,18 +406,45 @@ export async function resolveFeishuApp(config, appId, deps = {}) {
 }
 
 /** 全部飞书应用（默认在前、额外的按 appId 排序；不含 secret 明文）。 */
-export async function describeFeishuApps(config) {
-	const def = await resolveFeishu(config);
+export async function describeFeishuApps(config, deps = {}) {
+	const def = await resolveFeishu(config, deps);
 	const { apps } = await feishuAppsOf(config);
 	const out = [];
-	if (def.appId) {
-		out.push({ appId: def.appId, name: '', isDefault: true, configured: def.configured, hasSecret: !!def.appSecret, source: def.source });
+	if (def.appId && def.source === 'official') {
+		/* 官方连接器（@deepseek-ai/dsh-feishu）已连接：作为默认应用项暴露给 UI，
+		   带 connected/phase/userName/openId 供 Bots 卡与知识库设置页显示「已连接，无需填 App Secret」。 */
+		out.push({
+			appId: def.appId, name: def.userName || '', isDefault: true, configured: true,
+			hasSecret: false, source: 'official', connected: true, phase: 'connected',
+			userName: def.userName || '', openId: def.openId || '',
+		});
+	} else {
+		if (def.appId) {
+			out.push({
+				appId: def.appId, name: '', isDefault: true, configured: def.configured,
+				hasSecret: !!def.appSecret, source: def.source, connected: def.configured, phase: def.configured ? 'connected' : 'unconfigured',
+			});
+		}
+		/* ★ 2026-12-25：即使本地存量凭据仍在，也把官方连接器的非 unconfigured 状态透出一项，
+		   让 UI 能同时看到「历史本地凭据」与「官方未登录/未验证」的真实状态，不再死锁在单一的未连接文案。 */
+		const st = def.officialStatus;
+		if (st && st.phase && st.phase !== 'unconfigured') {
+			out.push({
+				appId: String(st.appId ?? ''), name: String(st.userName ?? ''), isDefault: !def.appId,
+				configured: false, hasSecret: false, source: 'official', connected: false,
+				phase: String(st.phase ?? 'unconfigured'),
+				userName: String(st.userName ?? ''), openId: String(st.openId ?? ''),
+			});
+		}
 	}
 	for (const id of Object.keys(apps).sort()) {
 		if (id === def.appId) { continue; }
 		const a = apps[id] || {};
-		out.push({ appId: id, name: String(a.name ?? ''), isDefault: false, configured: !!String(a.appSecret ?? '').trim(),
-			hasSecret: !!String(a.appSecret ?? '').trim(), source: 'dsh-app' });
+		const hasSecret = !!String(a.appSecret ?? '').trim();
+		out.push({
+			appId: id, name: String(a.name ?? ''), isDefault: false, configured: hasSecret,
+			hasSecret, source: 'dsh-app', connected: hasSecret, phase: hasSecret ? 'connected' : 'unconfigured',
+		});
 	}
 	/* ⚠ 这里就是全部可选项（凭据池）：不再有随包内置应用注入，
 	   不改本函数的既有契约（列表条数 / 顺序被多处测试与 UI 消费）。 */
@@ -380,7 +457,7 @@ export async function describeFeishuApps(config) {
  *   · `appSecret` 缺省/留空 ⇒ 保留原值（新建时必填）；
  *   · 默认应用不走这里（改默认应用用 `action:'credentials'`，避免出现两份同 appId 的记录）。
  */
-export async function saveFeishuApp(config, input) {
+export async function saveFeishuApp(config, input, deps = {}) {
 	const kind = String((input && input.actor && input.actor.kind) || 'human').trim().toLowerCase();
 	if (kind === 'bot') {
 		throw Object.assign(new Error('只有人能配置 IM 应用凭据（bot 不能改写凭据）。'), { httpStatus: 403 });
@@ -410,7 +487,7 @@ export async function saveFeishuApp(config, input) {
 	}
 	if (Object.keys(next).length) { accounts.feishuApps = next; } else { delete accounts.feishuApps; }
 	await writeImAccounts(config, accounts);
-	return describeFeishuApps(config);
+	return describeFeishuApps(config, deps);
 }
 
 /* ── bot → 飞书应用（2026-11-09）─────────────────────────────────────────────
@@ -434,7 +511,7 @@ export async function readBotFeishuApps(config) {
 }
 
 /** 设置某个 Bot 选用的飞书应用；`appId` 留空 = 回到默认应用。返回全量映射。 */
-export async function saveBotFeishuApp(config, input) {
+export async function saveBotFeishuApp(config, input, deps = {}) {
 	const kind = String((input && input.actor && input.actor.kind) || 'human').trim().toLowerCase();
 	if (kind === 'bot') {
 		throw Object.assign(new Error('只有人能修改 Bot 的飞书应用配置。'), { httpStatus: 403 });
@@ -445,7 +522,7 @@ export async function saveBotFeishuApp(config, input) {
 	if (appId && !FEISHU_APP_ID_RE.test(appId)) {
 		throw Object.assign(new Error(`飞书 App ID 格式不对：${appId}`), { httpStatus: 400 });
 	}
-	const apps = await describeFeishuApps(config);
+	const apps = await describeFeishuApps(config, deps);
 	if (appId && !apps.some((a) => a.appId === appId)) {
 		throw Object.assign(new Error(`这个飞书应用还没配置：${appId}（先在「新增飞书应用」里添加）`), { httpStatus: 400 });
 	}

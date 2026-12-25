@@ -47,17 +47,15 @@ check('② ★ GET 失败不再静默吞掉，写入 loadError', () => {
 });
 
 check('③ ★ 加载失败时写路径全部前置拦截（防空配置覆盖真设置）', () => {
-	const saves = TSX.match(/const save(?:App)? = \([\s\S]*?\n\t\};/g) || [];
-	assert.ok(saves.length >= 2, '没抓到 TSX 的两个保存函数');
-	for (const s of saves) {
-		assert.ok(/if \(loadError\)/.test(s), 'TSX 保存函数缺 loadError 拦截：' + s.slice(0, 60));
-	}
-	for (const key of ['const save = (patch) =>', 'const saveApp = () =>']) {
-		const at = CLIENT.indexOf(key);
-		assert.ok(at > 0, 'client.js 缺 ' + key);
-		const seg = CLIENT.slice(at, at + 700);
-		assert.ok(/if \(loadError\)/.test(seg), 'client.js ' + key + ' 缺拦截');
-	}
+	const tsxSave = TSX.match(/const save = \(patch: any\) => \{[\s\S]*?\n\t\};/)?.[0];
+	assert.ok(tsxSave, '没抓到 TSX 的 save 函数');
+	assert.ok(/if \(loadError\)/.test(tsxSave), 'TSX save 缺 loadError 拦截');
+	assert.equal(TSX.includes('const saveApp = () =>'), false, 'TSX 仍残留已移除的 saveApp');
+	const at = CLIENT.indexOf('const save = (patch) =>');
+	assert.ok(at > 0, 'client.js 缺 const save = (patch) =>');
+	const seg = CLIENT.slice(at, at + 700);
+	assert.ok(/if \(loadError\)/.test(seg), 'client.js save 缺拦截');
+	assert.equal(CLIENT.includes('const saveApp = () =>'), false, 'client.js 仍残留已移除的 saveApp');
 });
 
 check('④ 两份前端都有醒目的连接错误条', () => {
@@ -68,8 +66,8 @@ check('④ 两份前端都有醒目的连接错误条', () => {
 });
 
 check('⑤ POST 失败用可读文案，不再裸 String(e)', () => {
-	assert.ok(/保存飞书应用失败：' \+ describeFetchError\(e\)/.test(TSX));
-	assert.ok(/保存飞书应用失败：' \+ describeFetchError\(e\)/.test(CLIENT));
+	assert.ok(/保存失败：' \+ describeFetchError\(e\)/.test(TSX));
+	assert.ok(/保存设置失败：' \+ describeFetchError\(e\)/.test(CLIENT));
 });
 
 check('⑥ 纯函数行为：网络错误 → 可行动提示；业务错误 → 原样透出', () => {
@@ -100,10 +98,24 @@ check('⑧ 反向突变自证：去掉加载失败状态会被 ② 抓到', () =
 check('⑨ 两份设置页：加载前禁止写入、重复点击保护、页内重试与保存状态', () => {
 	for (const [name, src] of [['TSX', TSX], ['client.js', CLIENT]]) {
 		assert.ok(src.includes('!settings || settingsLoading || appSavingRef.current'), name + ' 缺加载/重复提交保护');
-		assert.ok(src.includes('appSavingRef.current = true') && src.includes('appSavingRef.current = false'));
 		assert.ok(src.includes('重新读取设置') && src.includes('正在读取设置'));
-		assert.ok(src.includes("appSaving ? '保存中…'"));
 		assert.ok(!src.includes('setSettings(b.settings || payload)'), name + ' 不许用含密钥 payload 作为成功兜底');
+	}
+});
+
+check('⑩ ★ 2026-12-25 独立检测行移除后设置页无死绑定，且保存/同步入口仍在', () => {
+	for (const [name, src] of [['TSX', TSX], ['client.js', CLIENT], ['kbSideview.js', BUNDLE]]) {
+		assert.ok(!src.includes('data-kb-feishu-cli-status'), name + ' 仍残留检测状态锚点');
+		assert.ok(!src.includes('checkCli'), name + ' 仍残留检测函数');
+		assert.ok(!src.includes("api('feishu-cli'"), name + ' 仍残留检测端点调用');
+		assert.ok(!src.includes('重新检测'), name + ' 仍残留重新检测按钮');
+	}
+	assert.ok(TSX.includes('data-kb-feishu-official') && CLIENT.includes('data-kb-feishu-official'),
+		'官方连接器只读状态提示被误删');
+	for (const [name, src] of [['TSX', TSX], ['client.js', CLIENT]]) {
+		assert.ok(src.includes('loadSettings'), name + ' 缺设置读取入口');
+		assert.ok(src.includes('kb-settings'), name + ' 缺设置保存端点');
+		assert.ok(src.includes('feishu-sync'), name + ' 缺同步入口');
 	}
 });
 

@@ -19,6 +19,8 @@ import { bindFoundation } from './foundationRef.js';
 //   图标位一律用 codicon(字形名) 出 span（scripts/check-codicon-subset.mjs 守着"引用 ⊆ 子集" ✓）。
 //   详见 lib/codiconSubset.js 头部的许可说明（含 CC BY 署名）。
 import { CODICON_FONT_CSS, codicon } from './codiconSubset.js';
+// ★ 2026-12-25：独立文档页（/x/kb/web/doc）的明暗两档令牌，与 sideview.html / graph 页同一真源。
+import { kbThemeTokensCss } from './themeTokens.js';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rename as renameFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 // ★ 2026-10-20：**同步**读 roots overlay（见 readKbVaultsFromOverlay 的注释 ——
 //   `externalVaultRecords` 是同步函数、被 20+ 处调用 ⇒ 不能改成 async）。
@@ -39,7 +41,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ★ 复刻（§15.38）：分区改成「库」/「笔记」两节 ⇒ 两边的目录名都要（`NOTES_DIR` 是这轮补进 import 的 ✓，
 //   漏了它会在渲染期 `ReferenceError` ⇒ 页面直接 500 ✗）。
-import { escapeHtml, isVaultId, searchDocs, FEISHU_SYNC_SCRIPT, LIBRARY_DIR, NOTES_DIR, MAX_DOC_BYTES, TOPIC_OVERVIEW_FILE, RAW_DIR, RAW_SUBDIR, buildFeishuSyncArgs, resolveRawPath } from './core/kb.js';
+import { escapeHtml, isVaultId, searchDocs, FEISHU_SYNC_SCRIPT, LIBRARY_DIR, NOTES_DIR, MOC_FILE, MAX_DOC_BYTES, TOPIC_OVERVIEW_FILE, RAW_DIR, RAW_SUBDIR, buildFeishuSyncArgs, resolveRawPath } from './core/kb.js';
 
 // ★ 2026-11-09：知识库收敛为单 agent —— 只用内置 `knowledge-base-expert`，
 //   本插件不再往数据根落 `kb-expert`；存量会话由 vssaros-agents 的隐藏别名接管。
@@ -71,15 +73,33 @@ import { clearFeishuBinding, createKnowledgeBase, listKnowledgeBases, readFeishu
 // ★ 2026-11-02：知识库主页（/x/kb/home）的 HTML 渲染，纯函数、可单测
 import { renderHomePage } from './homePage.js';
 import { DEFAULT_LARK_CLI, LARK_CLI_MISSING_HINT, SPACE_LIST_ARGS, describeLarkCliFailure, findSameNameSpace, officialLarkCliPath, parseCreatedSpaceId, parseSpaceList, sanitizeSpaceName, spaceCreateArgs } from './core/feishuSpaces.js';
-/* ★ 2026-12-12「统一走官方飞书插件」：未显式配置 cliPath 时优先用官方插件装的那份 lark-cli。 */
+/* ★ 2026-12-12「统一走官方飞书插件」：未显式配置 cliPath 时优先用官方插件装的那份 lark-cli。
+   ★ 2026-12-25：官方 @deepseek-ai/dsh-feishu profile 里的 @larksuite/cli/bin/lark-cli(.exe)
+   （含 pnpm 的 .ignored 落点）也纳入探测；都找不到再回落 PATH 的 `lark-cli`。 */
 const KB_DEFAULT_LARK_CLI = (() => {
 	const p = officialLarkCliPath(fileURLToPath(import.meta.url));
-	return p !== DEFAULT_LARK_CLI && existsSync(p) ? p : DEFAULT_LARK_CLI;
+	if (p !== DEFAULT_LARK_CLI && existsSync(p)) { return p; }
+	try {
+		const self = fileURLToPath(import.meta.url);
+		const marker = sep + 'node_modules' + sep;
+		const idx = self.lastIndexOf(marker);
+		if (idx > 0) {
+			const profileRoot = self.slice(0, idx);
+			const exeName = process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli';
+			const candidates = [
+				join(profileRoot, 'node_modules', '.ignored', '@larksuite', 'cli', 'bin', exeName),
+				join(profileRoot, 'node_modules', '@deepseek-ai', 'dsh-feishu', 'node_modules', '@larksuite', 'cli', 'bin', exeName),
+				join(profileRoot, 'node_modules', '@larksuite', 'cli', 'bin', exeName),
+			];
+			for (const cand of candidates) { if (existsSync(cand)) { return cand; } }
+		}
+	} catch { /* 路径推算失败 ⇒ 回落 PATH */ }
+	return DEFAULT_LARK_CLI;
 })();
 // ★ 2026-11-10：知识库设置页可指定飞书应用（appId / appSecret）⇒ 用 lark-cli profile 切换
-import { PROFILE_LIST_ARGS, credentialRefForApp, hasLarkProfile, isValidAppId, profileAddArgs, profileArgsOf, sanitizeAppId, secretIntentOf } from './core/kbFeishuApp.js';
+import { PROFILE_LIST_ARGS, credentialRefForApp, effectiveKbProfile, hasLarkProfile, isValidAppId, profileAddArgs, profileArgsOf, sanitizeAppId, secretIntentOf } from './core/kbFeishuApp.js';
 // ★ 2026-11-11：设置页飞书应用下拉（与 bot 设置页同源掩码列表）
-import { agentsSecretOf, buildFeishuAppList } from './core/kbFeishuApps.js';
+import { agentsSecretOf, buildFeishuAppList, parseOfficialAuthStatus } from './core/kbFeishuApps.js';
 // ★ 2026-11-11：飞书剪存轮询（方案 A：轮询 + 游标，第 2~6 步最小闭环）
 import { CLIP_DEFAULTS, clipConfigOf } from './core/feishuClip.js';
 import { runClipPipeline } from './core/feishuClipPipeline.js';
@@ -130,11 +150,23 @@ import { renderGraphPage } from './graphPage.js';
 import { applyActiveDir, readActiveDir, readActiveVault, writeActiveDir } from './core/kbActiveDir.js';
 // ★ 2026-10-19：图数据构建（纯函数，节点 id = vault 相对路径）。**漏过这一行** ⇒ `/api/graph` 会
 //   `buildGraphData is not defined`（由新守卫 `scripts/check-plugin-scope.mjs` 抓到，不是靠人眼）。
-import { buildGraphData } from './core/kbGraphData.js';
+import { buildDirectedEdgeLayer, buildGraphData } from './core/kbGraphData.js';
 
 import { MAX_TOPIC_OVERVIEWS, catalogDescriptions, configuredRootOf, countFiles, dataRootOf, fulltextIndexes, kbRootOf, listTopicOverviews, listVaults, listVaultTree, loadConfiguredRoot, noteCatalog, pageSnapshotOf, previewBuild, readDoc, registerBuildCacheEntries, setConfiguredRoot } from './store.js';
 // ★ 2026-11-10：dsh 侧知识库根配置（唯一真源）+ 聊天框工具卡的候选/校验口径。
 import { LIBRARY_SUBDIR, NOTES_SUBDIR, buildRootCandidates, defaultRootOf, normalizeRootPath, rootConfigFileOf, rootSectionsOf, rootVaultIdOf, serializeRootConfig } from './core/kbRootConfig.js';
+// ★ 2026-12-25（P0-2）：同源资产网关（严格围栏 / 扩展名白名单 / svg 安全头 / 大小上限）。
+import { ASSET_MAX_BYTES, ASSET_MIME, assetUrlOf, readGuardedAsset, resolveAssetRoots } from './core/kbAssetGateway.js';
+// ★ 2026-12-25（P0-3）：POST /api/doc 与核心写入统一经写网关（文件锁 + 原子写 + realpath 围栏）。
+import { fenceWritePath, writeDocGuarded } from './core/kbWriteGateway.js';
+// ★ 2026-12-25（P0-4）：统一入库信封 + 有界幂等异步队列 + 规范落盘 数据源/raw/。
+import { createIngestQueue, installIngestBus, storeRawEnvelope } from './core/kbIngestQueue.js';
+// ★ 2026-12-25（P1-3）：有向知识框架图（.kb/framework）与 buildChildPrompt 上下文预注入。
+// ★ R1 整改 M-3：把 P1 核心模块真正接进运行期（refreshDerived / /api/graph / 只读 API），
+//   不再只有单测覆盖 ⇒ 真实环境会自动产出 .kb/framework/framework-graph.json 与 MOC。
+import { GRAPH_FILE, buildFrameworkGraph, frameworkPromptContext, loadFrameworkGraph, persistFrameworkGraph } from './core/kbFrameworkGraph.js';
+import { applyBacklinkChanges, planBidirectionalBacklinks } from './core/kbEnrich.js';
+import { renderStudyDoc, studyDocPathOf, validateStudyDoc } from './core/kbStudyDoc.js';
 
 
 /** 随包内置的同步脚本绝对路径（真源 `resources/.agents/kb/feishu-sync.mjs`，副本由守卫钉住字节一致）。 */
@@ -163,8 +195,9 @@ function runFeishuSync(args, cwd, timeout = FEISHU_SYNC_TIMEOUT_MS) {
 		const child = spawn(process.execPath, [FEISHU_SCRIPT_PATH, ...args], {
 			cwd, windowsHide: true,
 			// ★ 2026-11-10：只把 appId（非机密）交给同步脚本，脚本据此给每条 lark-cli 命令加 --profile。
+			// ★ 2026-12-25 R1 整改 H-2：官方连接器已连接时走官方默认账号，不再注入旧 profile。
 			//   appSecret 从不进子进程环境、从不进 argv ✓。
-			env: { ...process.env, ...(KB_FEISHU_APP_ID ? { VSSAROS_KB_FEISHU_PROFILE: KB_FEISHU_APP_ID } : {}) },
+			env: { ...process.env, ...(effectiveKbProfile(KB_OFFICIAL_CONNECTED, KB_FEISHU_APP_ID) ? { VSSAROS_KB_FEISHU_PROFILE: KB_FEISHU_APP_ID } : {}) },
 		});
 		const timer = setTimeout(() => {
 			output += `\n[超时] 超过 ${Math.round(timeout / 1000)}s 仍未结束，已终止（同步是逐篇串行的，可以用 limit 分批）。\n`;
@@ -194,6 +227,8 @@ const FEISHU_WRITE_TIMEOUT_MS = 60_000;
  *   ⚠ 这里**只放 appId（非机密）**；appSecret 只在保存时从凭据库取出、经 stdin 交给 CLI。
  */
 let KB_FEISHU_APP_ID = '';
+/** 官方 @deepseek-ai/dsh-feishu 连接器当前是否已连接（由 checkOfficialFeishuStatus 刷新）。 */
+let KB_OFFICIAL_CONNECTED = false;
 
 /** 凭据库里的 KB appSecret（只给 Host 内部用，不回前端、不进日志）。 */
 async function resolveKbAppSecret(appId) {
@@ -250,7 +285,7 @@ function loadFeishuAppId(config) {
  *   `opts.stdin` 只用于 `profile add --app-secret-stdin` ⇒ **secret 不进 argv、不进日志** ✓。
  */
 function runLarkCli(exe, args, timeout, opts = {}) {
-	return new Promise(resolve => {
+	const run = () => new Promise(resolve => {
 		let stdout = '';
 		let stderr = '';
 		let done = false;
@@ -283,7 +318,8 @@ function runLarkCli(exe, args, timeout, opts = {}) {
 		const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved);
 		// ★ 全局参数 `--profile` 必须在子命令之前（照 superagent 的 larkArgv）。
 		//   ⚠ 建 profile 那次要 skipProfile：目标 profile 还不存在，前置它反而会报「profile not found」✗。
-		const allArgs = [...(opts.skipProfile ? [] : profileArgsOf(KB_FEISHU_APP_ID)), ...args];
+		//   ★ 2026-12-25 R1 整改 H-2：官方连接器已连接时忽略旧 KB_FEISHU_APP_ID（对齐官方默认账号）。
+		const allArgs = [...(opts.skipProfile || KB_OFFICIAL_CONNECTED ? [] : profileArgsOf(KB_FEISHU_APP_ID)), ...args];
 		const spawnArgs = useShell ? allArgs.map(a => (/\s/.test(String(a)) ? '"' + String(a) + '"' : String(a))) : allArgs;
 		// ★ 2026-11-11：关掉升级 / 技能通知（superagent 的 `runLark` 同款两个 env）。
 		//   真机上 `_notice.update` 出现在输出尾部，把真正的错误信息整段挤走 ⇒ 设置页只看到
@@ -329,6 +365,47 @@ function runLarkCli(exe, args, timeout, opts = {}) {
 		});
 		child.on('close', code => finish({ code: code ?? -1, stdout, stderr }));
 	});
+	/* ★ 2026-12-25 R1 整改 H-2：存量 KB appId 仍在时先刷新官方连接器状态，
+	   确保 UI 绿灯与真实执行账号一致（官方已连接 ⇒ 本次及后续命令都不带旧 --profile）。 */
+	if (!opts.skipProfile && KB_FEISHU_APP_ID) {
+		return checkOfficialFeishuStatus(null, exe).catch(() => null).then(run);
+	}
+	return run();
+}
+
+/**
+ * ★ 2026-12-25 统一飞书连接器：查询官方 @deepseek-ai/dsh-feishu 的登录状态
+ * （`lark-cli auth status --verify --json`，与官方插件同一份判据：user.available && user.verified === true）。
+ * 只读、不抛；返回 `{ connected, configured, phase, appId, userName, openId, error }`，供设置页显示引导。
+ * ⚠ 不注入 `--profile`（skipProfile）：这是「官方默认账号」的状态，与 KB 旧 appId 兼容配置无关。
+ */
+async function checkOfficialFeishuStatus(config, cliOverride = '') {
+	try {
+		let cli = String(cliOverride ?? '').trim();
+		if (!cli) {
+			try {
+				const obj = JSON.parse(readFileSync(join(kbRootOf(config), '.kb-settings.json'), 'utf8'));
+				cli = String((obj && obj.feishu && obj.feishu.cliPath) || '').trim();
+			} catch { /* 无设置文件 */ }
+		}
+		const exe = cli || KB_DEFAULT_LARK_CLI;
+		const r = await runLarkCli(exe, ['auth', 'status', '--verify', '--json'], 20_000, { skipProfile: true });
+		let parsed = parseOfficialAuthStatus(r.stdout);
+		/* lark-cli 的 not_configured 错误 JSON 写 stderr ⇒ stdout 非 JSON 时再解析 stderr。 */
+		if (parsed.error === 'invalid-json') {
+			const alt = parseOfficialAuthStatus(r.stderr);
+			if (alt.error !== 'invalid-json') { parsed = alt; }
+		}
+		const connected = parsed.connected === true && parsed.configured === true;
+		KB_OFFICIAL_CONNECTED = connected;
+		return { ...parsed, configured: connected, cliPath: exe, exitCode: r.code };
+	} catch (e) {
+		KB_OFFICIAL_CONNECTED = false;
+		return {
+			connected: false, configured: false, phase: 'unconfigured',
+			appId: '', userName: '', openId: '', verified: false, error: String(e?.message ?? e),
+		};
+	}
 }
 
 /**
@@ -438,7 +515,8 @@ const HTML_CACHE_DIR = '.kb/html-cache';
  *   而独立文档页 /x/kb/doc 是新的、有 SVG —— 两者的唯一差别就是走了缓存）。
  * ⇒ 任何改变输出形状的渲染改动（规则/主题/引擎）都要把这个数字 +1。
  */
-const HTML_CACHE_VERSION = 3;
+// ★ 2026-12-25（P0-2）：渲染管线新增本地图片 → 同源 /x/kb/api/asset 改写（输出形状变了 ⇒ 版本 +1）。
+const HTML_CACHE_VERSION = 4;
 function htmlCacheFileOf(vaultDir, absPath) {
 	const h = createHash('sha1').update(String(absPath).toLowerCase()).digest('hex').slice(0, 20);
 	return join(vaultDir, HTML_CACHE_DIR, h + '.json');
@@ -510,49 +588,34 @@ function vaultDisplayNameFrom(config, id) {
  * ⚠ 只白名单几种展示型 MIME：不认识的扩展名一律拒绝 —— 这条路由是"渲染素材"用的，
  *   不是通用文件下载器（否则一个 `.env` 都能被页面请求走）。
  */
-const ASSET_MIME = {
-	png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-	svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
-	pdf: 'application/pdf',
-	mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
-	mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4',
-};
-/** 单文件上限：超过就当"不是素材"处理（避免页面误请求一个 500MB 的视频把内存打满）。 */
-const ASSET_MAX_BYTES = 32 * 1024 * 1024;
+// ★ 2026-12-25（P0-2）：MIME 白名单 / 大小上限 / 资产读取统一收进 `core/kbAssetGateway.js`
+//   （realpath 围栏、大小写不敏感前缀、symlink 逃逸、svg sandbox 头），本文件不再维护第二份实现。
+/**
+ * 由「当前文档绝对路径 + 所属库根」生成渲染用的同源资产 URL 回调。
+ * `vault` 用库根的 vaultId（容器库取目录名、单根取 ext-<hash>，与 /api/asset 的解析同口径）。
+ */
+function assetUrlForDoc(vaultDir, absPath) {
+	if (!vaultDir || !absPath) { return undefined; }
+	const doc = relative(vaultDir, absPath).replace(/\\/g, '/');
+	if (!doc || doc.startsWith('..')) { return undefined; }
+	const leaf = String(vaultDir).replace(/\\/g, '/').split('/').pop() || '';
+	const vault = /^(?:ext-[0-9a-f]{4,16}|\d{8,14}-[a-z0-9]+)$/i.test(leaf) ? leaf : rootVaultIdOf(vaultDir);
+	return (target) => assetUrlOf({ vault, doc, path: target });
+}
 
-async function readAsset(root, uri, extraRoots = []) {
-	const raw = String(uri || '').trim();
-	if (!raw) {
-		return { error: '缺少 uri' };
-	}
-	let p;
-	try {
-		p = resolve(decodeURIComponent(raw));
-	} catch (e) {
-		return { error: '路径不合法：' + String(e?.message ?? e) };
-	}
-	const roots = [root, ...extraRoots].filter(Boolean).map(r => resolve(String(r)));
-	const inside = roots.some(r => p === r || p.startsWith(r.endsWith(sep) ? r : r + sep));
-	if (!inside) {
-		return { error: '拒绝读取库外文件：' + p };
-	}
-	const ext = extname(p).slice(1).toLowerCase();
-	const mime = ASSET_MIME[ext];
-	if (!mime) {
-		return { error: '不支持的类型：.' + ext };
-	}
-	try {
-		const st = await stat(p);
-		if (!st.isFile()) {
-			return { error: '不是文件：' + p };
-		}
-		if (st.size > ASSET_MAX_BYTES) {
-			return { error: '文件过大（>' + Math.round(ASSET_MAX_BYTES / 1024 / 1024) + 'MB）：' + p };
-		}
-		return { bytes: await readFile(p), mime, size: st.size };
-	} catch (e) {
-		return { error: '读取失败：' + String(e?.message ?? e) };
-	}
+/**
+ * ★ R1 整改 H-1③：Windows 盘符大小写不敏感的**最长库根**匹配。
+ * 返回的是原始大小写路径（给 `refreshDerived` / `maybeAutoCommit` 当真实库根用），
+ * 比较时才归一成正斜杠 + 小写；避免大写盘符 `C:\` 静默跳过派生视图刷新与自动提交。
+ */
+function longestRootCaseInsensitive(abs, roots) {
+	const ci = process.platform === 'win32';
+	const norm = s => { const v = String(s).replace(/\\/g, '/').replace(/\/+$/, ''); return ci ? v.toLowerCase() : v; };
+	const p = norm(abs);
+	return (Array.isArray(roots) ? roots : [])
+		.map(raw => ({ raw: String(raw ?? '').replace(/\\/g, '/').replace(/\/+$/, ''), key: norm(raw) }))
+		.filter(r => r.raw && (p === r.key || p.startsWith(r.key + '/')))
+		.sort((a, b) => b.key.length - a.key.length)[0]?.raw || '';
 }
 
 // ⚠ 这是**声明**的工具名清单（页面自诊断那一栏用它 ✓，且被跨模块探针拿去对账 ✓）。
@@ -978,6 +1041,10 @@ function renderVaultTree(docs, vaultId, pendingSet) {
  *    而 2026-10-13 起**页面已带上状态点**（`.dsh-status`：库分区 built ? indexed : raw ✓），
  */
 const PAGE_CSS = `
+/* ★ 2026-12-25：renderShell 生成的独立 iframe 文档没有 --vscode-* / --dsw-alias-* 令牌，
+   只有 var() 的深色兜底会生效 ⇒ 浅色主题下整页仍深色。注入两档令牌（唯一真源 themeTokens.js），
+   prefers-color-scheme 由宿主 CDP 模拟成当前 IDE 主题，切主题实时重算。 */
+${kbThemeTokensCss()}
 ${CODICON_FONT_CSS}
 /* ── codicon 尺寸校准（⇐ 真源 kbView.css:891-908 那一节 ✓） ──────────────────────────────────
    .dsh-cod 基类写的是 16px/1（与 codicon.css 的 .codicon[class*='codicon-'] 同值 ✓）；
@@ -5635,7 +5702,8 @@ function toolDefinitions(ctx, state, config) {
 			try {
 				const planFile = join(runDir, 'report.txt');
 				const parent = typeof params?.parent === 'string' ? params.parent.trim() : '';
-			const args = buildFeishuSyncArgs({ vault: targets[0].dir, src, apply, limit, planFile, cliPath, parent });
+			const args = buildFeishuSyncArgs({ vault: targets[0].dir, src, apply, limit, planFile, cliPath: cliPath || KB_DEFAULT_LARK_CLI, parent });
+				if (KB_FEISHU_APP_ID) { await checkOfficialFeishuStatus(config).catch(() => null); }
 				const result = await runFeishuSync(args, targets[0].dir);
 				// 报告优先（脚本注释：工具读它即可准确回报"预览了什么/实际做了什么、有没有失败"）；
 				// 拿不到报告才退回进程输出（例如脚本在写报告前就退出了）
@@ -6068,6 +6136,43 @@ function writeActorIds(agent) {
  * ⚠ `config.maintainNavigation === false` 可整体关掉（本仓纪律：新行为要**可回退** ✓）。
  * @returns `{ written, unchanged, scanned }` / `{ error }` / `undefined`（关掉了）
  */
+/**
+ * ★ R1 整改 M-3：P1 框架模块的**运行期接线点**。
+ * 挂在 `refreshDerived` 既有「补链 → 导航 → 门控 → FTS 缓存」之后，不改前面四步的顺序：
+ *   ① `buildFrameworkGraph` + `persistFrameworkGraph` ⇒ 真实产出 `.kb/framework/framework-graph.json`、
+ *      审核队列与 `知识库列表/知识体系.md` MOC（失败一律带进回执，不静默吞）；
+ *   ② `planBidirectionalBacklinks` + `applyBacklinkChanges` ⇒ 只对本批 `targets` 做增量反链维护
+ *      （经 kbWriteGateway 文件锁 + 原子替换），不退化成全库改写。
+ * 派生视图可重建 ⇒ 失败不影响正文写入（与 refreshDerived 同一纪律）。
+ */
+async function refreshFrameworkDerived(vaultRoot, notesDir, targets = [], { derivedOnly = false } = {}) {
+	if (derivedOnly) { return undefined; }   // 会话归档 HTML 修复不重建框架
+	const notes = await readNotesForGraph(notesDir);
+	const graph = buildFrameworkGraph(notes);
+	const root = String(notesDir).replace(/\\/g, '/').replace(/\/+$/, '');
+	const relOf = (abs) => {
+		const a = String(abs ?? '').replace(/\\/g, '/');
+		return a.startsWith(root + '/') ? a.slice(root.length + 1) : '';
+	};
+	const targetRels = [...new Set((Array.isArray(targets) ? targets : []).map(relOf).filter(Boolean))];
+	const plan = planBidirectionalBacklinks(notes, targetRels);
+	const backlinks = await applyBacklinkChanges(notesDir, plan.changed);
+	let existingMoc = '';
+	try { existingMoc = await readFile(join(vaultRoot, MOC_FILE), 'utf8'); } catch { /* 首次生成：没有既有用户区块 */ }
+	const persisted = await persistFrameworkGraph({ vaultDir: vaultRoot, graph, existingMoc });
+	return {
+		graph: { ok: persisted.ok, nodes: graph.nodes.length, edges: graph.edges.length, file: GRAPH_FILE },
+		writes: {
+			graph: persisted.writes?.graph?.ok === true,
+			reviewQueue: persisted.writes?.reviewQueue?.ok === true,
+			moc: persisted.writes?.moc?.ok === true,
+		},
+		backlinks: { written: backlinks.written, failed: backlinks.failed },
+		queue: { items: persisted.queue?.items?.length ?? 0 },
+		error: persisted.ok ? '' : (persisted.error ?? (persisted.errors ?? []).join('；')),
+	};
+}
+
 async function refreshDerived(vaultRoot, config, targets = [], { derivedOnly = false } = {}) {
 	if (config?.maintainNavigation === false) {
 		return undefined;
@@ -6091,7 +6196,13 @@ async function refreshDerived(vaultRoot, config, targets = [], { derivedOnly = f
 		} catch (e) {
 			kernel = { error: String(e?.message ?? e) };
 		}
-		return { ...navigation, gating, enrichment, kernel };
+		let framework;
+		try {
+			framework = await refreshFrameworkDerived(vaultRoot, notesDir, targets, { derivedOnly });
+		} catch (e) {
+			framework = { error: String(e?.message ?? e) };
+		}
+		return { ...navigation, gating, enrichment, kernel, framework };
 	} catch (e) {
 		return { error: String(e?.message ?? e), written: [], unchanged: [], scanned: 0 };
 	}
@@ -6137,24 +6248,61 @@ const DEFAULT_SUBAGENT_PROVIDER = 'fork';
  * 剩下的只有我们的 kb_* 工具 ⇒ 写笔记只能经 `kb_write_note`（同一把锁 + 同一套备份 + 同一道闸 ✓）。
  * ⚠ 注意是**白名单**：dsh 以后新增的工具不会被自动放进来 ✓（孩子的能力面不会随基座升级而悄悄变宽 ✓）。
  */
-export const KB_BUILD_CHILD_TOOLS = ['kb_read', 'kb_list', 'kb_search', 'kb_topic_overviews', 'kb_write_note', 'kb_mkdir'];
+/**
+ * ★ 2026-12-25（P1-4，评审 §5.5.2 第 1 条 / §6.3 G0-5）：构建子代理可用**图表与生图工具**。
+ * 仍是**白名单**（不会随基座升级悄悄变宽）；`tools/pre-execute` 审批闸与 `kbBatchGrant`
+ * 只对 `kb_write_note` / `kb_mkdir` 生效 ⇒ 新工具不碰那两条不变式，兼容性不变。
+ * 工具不可用时 `toolFilter.allow` 只是不暴露它（不会报错），子代理按 `KB_BUILD_TOOL_FALLBACKS` 优雅降级。
+ */
+export const KB_BUILD_VISUAL_TOOLS = ['render_diagram', 'image_generate', 'vssaros_images_generate'];
+export const KB_BUILD_TOOL_FALLBACKS = Object.freeze({
+	render_diagram: '保留 Mermaid 源码块（pele 不可用时由 render.js 渲染）',
+	image_generate: '保留「待补图」Callout 占位，不静默丢失',
+	vssaros_images_generate: '保留「待补图」Callout 占位，不静默丢失',
+});
+export const KB_BUILD_CHILD_TOOLS = ['kb_read', 'kb_list', 'kb_search', 'kb_topic_overviews', 'kb_write_note', 'kb_mkdir', ...KB_BUILD_VISUAL_TOOLS];
+
+/**
+ * ★ 2026-12-25（P1-3）：`kb_build` 的框架上下文**装配器**（评审 §5.4.4 第 1 条）。
+ * 在 fork 子 Agent 前读 `.kb/framework/framework-graph.json`，按本批素材标题命中
+ * taxonomy 相关子树 / 候选 concept_id 与别名 / 邻接节点 / 来源门禁状态，压成一段紧凑文本。
+ * ⚠ 读盘失败、坏 schema、没有框架图都**不炸构建**：如实返回「暂无框架图」的降级上下文。
+ */
+async function loadBuildFrameworkContext(vaultDir, files) {
+	let graph = null;
+	try {
+		const loaded = await loadFrameworkGraph(vaultDir);
+		if (loaded.ok) { graph = loaded.graph; }
+	} catch { /* 框架图不可用 ⇒ 降级，不炸构建 */ }
+	const titles = (Array.isArray(files) ? files : []).map(file => {
+		const base = String(file?.path ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+		return base.replace(/\.(md|markdown)$/i, '');
+	}).filter(Boolean);
+	// 来源门禁状态：dsh 侧按「不同来源数 ≥ 2」定 active（与 kbGating 同一条规则），
+	// 这批素材本身不提供独立来源计数 ⇒ 如实标 unknown，不编数字。
+	const gating = { status: 'unknown', minDistinctSources: MIN_DISTINCT_SOURCES, distinctSources: 0 };
+	try { return frameworkPromptContext(graph, { titles, gating }); }
+	catch { return frameworkPromptContext(null, { titles, gating }); }
+}
 
 /**
  * 子代理的任务书（写死在这里，不在参数里让调用方拼 ✗ —— 编排的**契约**是模块自己的 ✓）。
  * 每条都对应一个已知的坑：vault 在沙箱外、导航文件归 IDE、已存在要 replace、失败要如实说 ✓。
  */
-export function buildChildPrompt({ vaultId, files, batch, remaining }) {
+export function buildChildPrompt({ vaultId, files, batch, remaining, framework } = {}) {
+	const list = Array.isArray(files) ? files : [];
+	const ctxText = framework && typeof framework.text === 'string' ? framework.text : '';
 	return [
-		'你在把一个知识库 vault 的「库」区素材**归纳成笔记**（写进「笔记」区）。严格照下面做：',
-		`1. 素材只有这些（用 kb_read 读，路径就是下面给的，别猜别的）：\n${files.map(file => `   - ${file.path}`).join('\n')}`,
-		`2. 每份素材写/更新一篇笔记，**必须**用 kb_write_note（vaultId="${vaultId}"，path 形如 笔记/<分类>/<标题>.md）。`,
+		'你在把一个知识库 vault 的「数据源/raw」素材**归纳成笔记**（写进「知识库列表」L1 规范知识层）。严格照下面做：',
+		`1. 素材只有这些（用 kb_read 读，路径就是下面给的，别猜别的）：\n${list.map(file => `   - ${file.path}`).join('\n')}`,
+		`2. 每份素材写/更新一篇笔记，**必须**用 kb_write_note（vaultId="${vaultId}"，path 形如 知识库列表/<分类>/<标题>.md；禁止写入 legacy 目录 库/ 与 笔记/）。`,
 		'   · 目标笔记已存在时用 mode="replace" 覆盖（它会先把旧正文移入 vault 外备份 ✓）；不要试图用别的工具绕。',
 		// ★ `sources` 必须写（2026-10-13 P2 第二刀）：门控按"这篇笔记被几个**不同来源**确认过"定 active/pending ——
 		//   不写 sources 的派生笔记**永远停在候选**（等于白构建 ✓）。真源的构建路径是宿主**注入**来源
 		//   （`_injectSourcesIntoFiles` ✓），我们这条路上笔记由子代理写 ⇒ 只能要求它自己写 ✓
 		//   （真源的 agentic 路径也是这么要求的：Phase 1 "写笔记（带 sources frontmatter）" ✓）。
 		'   · **frontmatter 必须写 `sources`**（这篇笔记用了哪几份素材 ✓），块序列写法即可：',
-		'     `sources:` 换行后每行一条 `  - [[库/概念/素材甲.md]]`（就是上面素材清单里的路径 ✓）。',
+		'     `sources:` 换行后每行一条 `  - [[数据源/raw/素材甲.md]]`（就是上面素材清单里的路径 ✓；别写 legacy 库目录）。',
 		'     为什么较真：知识库按"**不同来源**数"决定这篇派生笔记算正式还是候选（≥2 才算正式 ✓）——',
 		'     不写 `sources` 的笔记会被一直标成候选，等于这次构建白做 ✓。',
 		// ★ `type` 也必须写（2026-10-13 真机 P1 收尾）：门控**只认**派生类四种 type
@@ -6164,24 +6312,28 @@ export function buildChildPrompt({ vaultId, files, batch, remaining }) {
 		//   （真源由 schema 分类给出 type ✓；我们这条路上只能要求子代理自己写 ✓。）
 		'   · **frontmatter 也要写 `type`**，取值四种之一：`concept` / `comparison` / `synthesis` / `entity`（按内容选 ✓）；',
 		'     不写它就进不了门控（既不会被标成候选 / 正式，也登记不进构建缓存）✓。',
-		// ★ `type` 也必须写（2026-10-13 真机 P1 收尾）：门控**只认**派生类四种 type
-		//   （`core/kbGating.js` 的 GATED_TYPES ＝ concept / comparison / synthesis / entity ✓），其它一律跳过 ✗
-		//   ⇒ 不写 type 的笔记**既不会被门控处理、也登记不进构建缓存**（缓存靠 sources 反查 ✓）
-		//   ⇒ 现象是「建完了、看着都对，但 status 不落、下次 preview 又把这批算成待构建」✗✗（静默失效 ✓）。
-		//   （真源由 schema 分类给出 type ✓；我们这条路上只能要求子代理自己写 ✓。）
-		'   · **frontmatter 也要写 `type`**，取值四种之一：`concept` / `comparison` / `synthesis` / `entity`（按内容选 ✓）；',
-		'     不写它就进不了门控（既不会被标成候选 / 正式，也登记不进构建缓存）✓。',
-		// ★ 第 3 条 2026-10-13 按真源改准（P2）：
-		//   · `index.md` / `overview.md` 现在由**宿主**（我们）在任务结束后刷新 ✓ ⇒ 子代理别动它们
-		//     （它写了也会被覆盖 ⇒ 白白浪费一轮 ✓）；
-		//   · 而 `知识体系.md` 在真源里**正是构建的一部分**：kb-build 手册 Phase 2 的原话是
-		//     "依据笔记区当前真实的目录与文件，创建或完善 `知识体系.md`"（`kbImportController.ts:1665` ✓）
-		//     ⇒ 原来那条"不许动知识体系.md"是**错的** ✗（照它做出来的库，在 IDE 侧看就是"缺了体系文档" ✓）。
-		'3. 不许改「库」区素材，也不许动 `知识库列表/index.md` 与 `知识库列表/overview.md`（这两个导航文件由宿主在任务结束后自动重建 ⇒ 你写了也会被覆盖）。',
-		'   但**要**收尾时创建/完善 `知识库列表/知识体系.md`（vaultId 同上，用 kb_write_note ✓）：它是「知识体系」文档本身 ——'
-			+ '依据你这次看到的真实目录与笔记，写清各分类下有什么、彼此什么关系；已存在就 mode="replace" 更新它 ✓。',
-		`4. 本批最多 ${batch} 份（这里给了 ${files.length} 份）；${remaining > 0 ? `另有 ${remaining} 份留给下一次调用 ✓` : '这批就是全部 ✓'}。`,
-		'5. 收尾时如实回报：新建/更新了哪几篇、哪几份没做成、为什么（失败的照实说，不要假装成功）。',
+		/* ★ R1 整改 L-3：`type` 说明段原先重复两次；且「要子代理重写 知识体系.md」与
+		   「禁写 legacy 库/」「L2 MOC 由框架图确定性生成、不得交给 LLM 自由重写结构」自相矛盾。
+		   现在第 3 条只留一份：导航三件 + MOC 全部由宿主重建，子代理一律不动。 */
+		'3. 不许改「库」区素材，也不许动 `知识库列表/index.md`、`知识库列表/overview.md` 与 `知识库列表/知识体系.md`：'
+			+ '导航与 MOC 由宿主按 `.kb/framework/framework-graph.json` 确定性重建（写了也会被覆盖，且与禁写 legacy 冲突）✓。',
+		`4. 本批最多 ${batch} 份（这里给了 ${list.length} 份）；${remaining > 0 ? `另有 ${remaining} 份留给下一次调用 ✓` : '这批就是全部 ✓'}。`,
+		// ★ 2026-12-25（P1-3，评审 §5.4.4）：框架上下文**预注入**（taxonomy 子树 / 候选概念 /
+		//   邻接节点 / 来源门禁状态）⇒ 引导子 Agent 输出符合有向关系与框架归位约束的结构化元数据。
+		'5. 【知识框架上下文（宿主预注入，确定性；不要臆造概念）】',
+		ctxText || '（暂无框架图：本次只做素材归纳，不臆造概念关系）',
+		'   · frontmatter 可写 `concept_id` / `taxonomy_path` / `aliases` / `status`，以及有向关系字段',
+		'     `prerequisites` / `extends` / `upstream` / `downstream` / `compares`（值用稳定 concept_id 或精确标题）；',
+		'   · `prerequisite` 必须构成 DAG（不得成环）、`extends` 不得自指、`upstream`/`downstream` 需成对；',
+		'   · 低置信度 / 新概念 / 环冲突一律写 `status: proposed` 由宿主送审核队列，不自动 active。',
+		// ★ 2026-12-25（P1-4，评审 §5.5.1）：7 要素学习文档规范（与 kbStudyDoc.js 同源）。
+		'6. 【7 要素可视化学习文档规范】如需产出学习文档（落 `知识库列表/study-docs/`），**必须**齐全 7 要素：',
+		'   ① 学习目标与直觉导入 ② 框架定位小地图（由 .kb/framework 有向边自动生成的 Mermaid）',
+		'   ③ 前置知识卡片（prerequisite 边与前置路径）④ 核心概念与原理拆解（本地同源资产/关键帧时间戳/步骤图）',
+		'   ⑤ 对比、优缺点与易错点（compares 边 + Callout）⑥ 自测问答与练习（3–5 题折叠 Q&A，含迁移题）',
+		'   ⑦ 延伸阅读与来源面板（完整 L0 raw / L1 wiki 溯源、后续路径、生成工具记录）；',
+		`   可用 ${KB_BUILD_VISUAL_TOOLS.join(' / ')} 出图；工具不可用时按 ${Object.entries(KB_BUILD_TOOL_FALLBACKS).map(([k, v]) => `${k}→${v}`).join('；')} 优雅降级，保留 Mermaid 源码/占位说明，不许静默丢图。`,
+		'7. 收尾时如实回报：新建/更新了哪几篇、哪几份没做成、为什么（失败的照实说，不要假装成功）。',
 	].join('\n');
 }
 
@@ -6318,6 +6470,11 @@ async function startBuildJob({ ctx, state, config, vault, pending, params, exec,
 		|| (typeof config?.subagentProvider === 'string' && config.subagentProvider.trim())
 		|| DEFAULT_SUBAGENT_PROVIDER;
 
+	// ★ 2026-12-25（P1-3，评审 §5.4.4）：在 fork 子 Agent **之前**装配框架上下文。
+	//   ⚠ 必须在 `jobs.start` 之外 await：`run()` 返回后假服务会立刻查调用账本，
+	//     把 await 塞进 done 的 IIFE 里会让 `subagents.start` 延后到第一个 await 之后（破坏既有不变式）。
+	const framework = await loadBuildFrameworkContext(vault.dir, chosen);
+
 	let jobId;
 	try {
 		jobId = jobs.start({
@@ -6347,7 +6504,7 @@ async function startBuildJob({ ctx, state, config, vault, pending, params, exec,
 							const run = await subagents.start(provider, {
 						label: `kb-build ${vault.id} × ${chosen.length}`,
 						// ⚠ `prompt` 是 **ContentBlock[]**（不是字符串 ✗，本轮实测真源字段 ✓）
-						prompt: [{ type: 'text', text: buildChildPrompt({ vaultId: vault.id, files: chosen, batch, remaining: pending.length - chosen.length }) }],
+						prompt: [{ type: 'text', text: buildChildPrompt({ vaultId: vault.id, files: chosen, batch, remaining: pending.length - chosen.length, framework }) }],
 						// ⚠ `parent` 是**必填的 Agent 对象**（真源类型 ✓）—— 正是 exec.agent ✓
 						parent,
 						signal: controller.signal,
@@ -6548,7 +6705,8 @@ async function performFeishuSync(config, { dry = false, srcDir = '', extraMappin
 		src: [NOTES_DIR],
 		apply: !dry,
 		onConflict: feishuCfg.conflict === 'skip' ? 'skip' : 'overwrite',
-		cliPath: String(feishuCfg.cliPath ?? '').trim(),
+		// ★ 2026-12-25 统一连接器：未显式配置 cliPath 时用官方 profile 的 lark-cli（KB_DEFAULT_LARK_CLI）。
+		cliPath: String(feishuCfg.cliPath ?? '').trim() || KB_DEFAULT_LARK_CLI,
 		// ★ 2026-11-12：飞书身份（bot / user）。空 ⇒ 脚本默认 user。
 		//   用户的 profile 若是 strict-mode=bot，需把这项设为 bot（或由用户放开策略）。
 		identity: String(feishuCfg.identity ?? '').trim(),
@@ -6562,6 +6720,8 @@ async function performFeishuSync(config, { dry = false, srcDir = '', extraMappin
 	if (interval > 0) { args.push('--interval', String(Math.floor(interval))); }
 	if (feishuCfg.deleteRemote === true) { args.push('--prune'); }
 
+	/* ★ 2026-12-25 R1 整改 H-2：同步前刷新官方连接器状态，决定是否注入旧 KB profile。 */
+	if (KB_FEISHU_APP_ID) { await checkOfficialFeishuStatus(config).catch(() => null); }
 	const { code, output } = await runFeishuSync(args, vault.dir);
 	const text = String(output || '');
 	let logFile = '';
@@ -6906,6 +7066,7 @@ export function apply(ctx, config = {}) {
 		let archive;
 		let archiveHost;
 		let archiveProjectionDispose;
+		let uninstallIngestBus;
 		let active = true;
 		const endRoute = registerPageRouteOnce(page, {
 		kind: 'prefix',
@@ -7479,7 +7640,9 @@ export function apply(ctx, config = {}) {
 						let data = fresh ? cached.data : undefined;
 						if (!data) {
 							const notes = await readNotesForGraph(notesDir);
-							data = buildGraphData(notes);
+							// ★ R1 整改 M-3：有向类型边层接进既有 /api/graph（与无向视图共用同一份 60s 缓存）。
+							const directed = buildDirectedEdgeLayer(notes);
+							data = { ...buildGraphData(notes), directedEdges: directed.directedEdges, directedStats: directed.stats };
 							graphCache.set(notesDir, { at: now, data });
 						}
 						return send(200, {
@@ -7491,6 +7654,40 @@ export function apply(ctx, config = {}) {
 							nodes: data.nodes,
 							edges: data.edges,
 							stats: data.stats,
+							directedEdges: data.directedEdges ?? [],
+							directedStats: data.directedStats ?? null,
+						});
+					} catch (e) {
+						return send(500, { ok: false, error: String(e?.message ?? e) });
+					}
+				}
+				/* ★ R1 整改 M-3：框架图 / 学习文档的**只读** API（复用 /api/graph 的库解析口径）。
+				   不新增任何写路径：framework 读 loadFrameworkGraph 落盘结果，study-doc 只渲染并返回 Markdown，
+				   由调用方决定是否落 L3（当前不落盘，避免清单外写点）。 */
+				if (url && (url.pathname === `${ROUTE_PREFIX}/api/framework` || url.pathname === `${ROUTE_PREFIX}/api/study-doc`)) {
+					const send = (code, payload) => {
+						res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+						res.end(JSON.stringify(payload));
+					};
+					try {
+						const { vaults, missing } = await listAllVaults(kbRootOf(config), config, { withDocs: false });
+						if (missing) { return send(400, { ok: false, error: `资料库根目录还不存在：${missing}` }); }
+						const wanted = (url.searchParams.get('vault') ?? '').trim()
+							|| (typeof config?.kbActiveVaultId === 'string' ? config.kbActiveVaultId.trim() : '');
+						const vault = wanted ? vaults.find(v => v.id === wanted) : vaults[0];
+						if (!vault) { return send(400, { ok: false, error: '还没有可用的知识库' }); }
+						const loaded = await loadFrameworkGraph(vault.dir);
+						if (url.pathname === `${ROUTE_PREFIX}/api/framework`) {
+							return send(200, { ok: loaded.ok, vaultId: vault.id, file: GRAPH_FILE, graph: loaded.graph ?? null, errors: loaded.errors ?? [] });
+						}
+						if (!loaded.ok) { return send(404, { ok: false, error: '框架图尚未生成或校验失败', errors: loaded.errors }); }
+						const conceptId = (url.searchParams.get('concept') ?? '').trim();
+						const markdown = renderStudyDoc({ conceptId, graph: loaded.graph });
+						const validation = validateStudyDoc(markdown);
+						return send(200, {
+							ok: validation.ok, vaultId: vault.id, conceptId,
+							path: studyDocPathOf(vault.dir, conceptId).rel,
+							markdown, validation,
 						});
 					} catch (e) {
 						return send(500, { ok: false, error: String(e?.message ?? e) });
@@ -7606,7 +7803,9 @@ export function apply(ctx, config = {}) {
 							accounts: agentsAccountsOf(config), customApps,
 							kbSecretIds: await kbSecretIdsOf(config),
 						});
-						send(200, { ok: true, apps });
+						// ★ 2026-12-25 统一飞书连接器：同时给出官方 @deepseek-ai/dsh-feishu 登录状态供设置页展示
+						const officialStatus = await checkOfficialFeishuStatus(config);
+						send(200, { ok: true, apps, officialStatus });
 					} catch (e) {
 						send(500, { ok: false, error: String(e?.message ?? e) });
 					}
@@ -8441,70 +8640,67 @@ export function apply(ctx, config = {}) {
 						const uri = String(payload?.uri ?? '').trim();
 						const text = payload?.text;
 						if (!uri || typeof text !== 'string') { send(400, { ok: false, error: '需要 uri 与 text' }); return; }
-						const p = resolve(decodeURIComponent(uri));
-						const roots = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS].filter(Boolean).map(r => resolve(String(r)));
-						const inside = roots.some(r => p === r || p.startsWith(r.endsWith(sep) ? r : r + sep));
-						if (!inside) { send(403, { ok: false, error: '拒绝写入库外文件：' + p }); return; }
-						const rel = p.replace(/\\/g, '/');
-						if (!rel.includes('/' + NOTES_DIR + '/')) { send(403, { ok: false, error: '只允许写入「笔记」区（库区只读）：' + p }); return; }
-						if (!/\.md$/i.test(p)) { send(400, { ok: false, error: '只支持 .md 文件' }); return; }
-						// ★ 前置校验（2026-10-24）：客户端带上来"我读到时的 mtime"，若磁盘已变 ⇒ 409，
-						//   让用户决定是否覆盖。容忍 1s 误差（不同文件系统 mtime 精度不同）。
-						const expected = Number(payload?.expectedMtime ?? 0) || 0;
-						let before = null;
-						try { before = await stat(p); } catch { before = null; }
-						if (expected > 0 && before && Math.abs(before.mtimeMs - expected) > 1000) {
-							send(409, {
-								ok: false,
-								conflict: true,
-								mtime: before.mtimeMs,
-								error: '文件已被其他程序修改（磁盘 mtime 比读入时更新）。确认覆盖请重试，或先重新打开该笔记。',
-							});
-							return;
-						}
-						// 备份：写进 `知识库列表/.kb-backup/`（以 `.kb` 开头 ⇒ 树里被噪音过滤掉，不污染目录）
-						let backup = '';
-						if (before && before.isFile() && before.size > 0) {
+					const p = resolve(decodeURIComponent(uri));
+					const roots = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS].filter(Boolean).map(r => resolve(String(r)));
+					/* ★ R1 整改 H-1①：去掉大小写敏感的冗余预检（Windows 大写盘符会被误拦 403），
+					   库外 / 非笔记区 / 非 .md 统一收口到 `fenceWritePath` + `writeDocGuarded`。 */
+					const expected = Number(payload?.expectedMtime ?? 0) || 0;
+					/*
+					 * ★ 2026-12-25（P0-3）+ R1 整改 H-1②：统一经写网关 ——
+					 *   同文件锁串行化 + 同目录临时文件原子 rename（EPERM/EBUSY/EACCES 重试）
+					 *   + 规范化/realpath/大小写不敏感围栏；`expectedMtime` 冲突检测与备份
+					 *   都在锁内、围栏之后；成功后按所属库根触发 refreshDerived。
+					 */
+					const written = await writeDocGuarded({
+						uri: p, text, roots, expectedMtime: expected,
+						beforeWrite: async ({ path }) => {
+							let info;
+							try { info = await stat(path); } catch { return ''; }
+							if (!info.isFile() || info.size <= 0) { return ''; }
 							try {
-								const notesRoot = join(dirname(p), '.kb-backup');
-								await mkdir(notesRoot, { recursive: true });
-								backup = join(notesRoot, `${basename(p)}.${new Date().toISOString().replace(/[:.]/g, '-')}.md.bak`);
-								await writeFile(backup, await readFile(p));
+								// 备份：写进 `知识库列表/.kb-backup/`（以 `.kb` 开头 ⇒ 树里被噪音过滤掉）
+								const dir = join(dirname(path), '.kb-backup');
+								await mkdir(dir, { recursive: true });
+								const backup = join(dir, `${basename(path)}.${new Date().toISOString().replace(/[:.]/g, '-')}.md.bak`);
+								await writeFile(backup, await readFile(path));
 								// 只保留最近 20 份（文件名带 ISO 时间戳 ⇒ 字典序≈时间序）。
-								// 不清理的话，每保存一次留一份，长期会把 `.kb-backup` 撑到几百个文件。
 								try {
-									const dir = join(dirname(p), '.kb-backup');
-									const prefix = `${basename(p)}.`;
+									const prefix = `${basename(path)}.`;
 									const olds = (await readdir(dir)).filter(f => f.startsWith(prefix) && f.endsWith('.md.bak')).sort();
-									for (const f of olds.slice(0, Math.max(0, olds.length - 20))) {
-										await rm(join(dir, f), { force: true });
-									}
+									for (const f of olds.slice(0, Math.max(0, olds.length - 20))) { await rm(join(dir, f), { force: true }); }
 								} catch { /* 清理失败不影响本次保存 */ }
-							} catch { backup = ''; }   // 备份失败不阻断保存（如实返回 backup 为空）
-						}
-						await writeFile(p, text, 'utf8');
-						/*
-						 * ★ 2026-10-31：本地 Git 自动提交（**不联网、不上传**）。
-						 *   只有用户显式开启过版本管理（有 .git 且 autoCommit=true）才真的提交；
-						 *   失败一律吞掉 ⇒ 保存已经成功了，不该因为提交失败报错。
-						 *   `vroot` = 该文件所属的**库根**（取最长匹配 ⇒ 外挂库也能认对）。
-						 */
-						{
-							// ⚠ Windows：`resolve()` 出来是**反斜杠**，而库根已归一成正斜杠 ⇒ 两边都归一了再比，
-							//   否则 vroot 恒为 undefined ⇒ 自动提交永远不触发（2026-10-31 端到端实测抓到）。
-							const pNorm = String(p).replace(/\\/g, '/');
-							const vroot = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS]
-								.filter(Boolean).map(s => String(s).replace(/\\/g, '/').replace(/\/+$/, ''))
-								.filter(r => pNorm === r || pNorm.startsWith(r + '/')).sort((a, b) => b.length - a.length)[0];
-							if (vroot) { void maybeAutoCommit(vroot, `保存 ${basename(p) || '知识库列表'}`); }
-						}
-						const after = await stat(p).catch(() => null);
-						send(200, {
-							ok: true, path: p,
-							bytes: Buffer.byteLength(text, 'utf8'),
-							mtime: after ? after.mtimeMs : 0,
-							backup: backup || undefined,
+								return backup;
+							} catch { return ''; }   // 备份失败不阻断保存（如实返回 backup 为空）
+						},
+						onWritten: async ({ path }) => {
+							const vroot = longestRootCaseInsensitive(path, roots);
+							return vroot ? await refreshDerived(vroot, config, [path]) : undefined;
+						},
+					});
+					if (!written.ok) {
+						send(written.status ?? 500, {
+							ok: false, error: written.error,
+							...(written.conflict ? { conflict: true, mtime: written.mtime } : {}),
 						});
+						return;
+					}
+					/*
+					 * ★ 2026-10-31：本地 Git 自动提交（**不联网、不上传**）。
+					 *   只有用户显式开启过版本管理（有 .git 且 autoCommit=true）才真的提交；
+					 *   失败一律吞掉 ⇒ 保存已经成功了，不该因为提交失败报错。
+					 */
+					{
+						const vroot = longestRootCaseInsensitive(p, [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS]);
+						if (vroot) { void maybeAutoCommit(vroot, `保存 ${basename(p) || '知识库列表'}`); }
+					}
+					const after = await stat(p).catch(() => null);
+					send(200, {
+						ok: true, path: p,
+						bytes: Buffer.byteLength(text, 'utf8'),
+						mtime: after ? after.mtimeMs : 0,
+						backup: written.backup || undefined,
+						...(written.derived ? { derived: written.derived } : {}),
+					});
 					} catch (e) {
 						send(500, { ok: false, error: String(e?.message ?? e) });
 					}
@@ -9011,17 +9207,17 @@ export function apply(ctx, config = {}) {
 						const target = String(body?.target ?? '').trim();
 						const replacement = String(body?.replacement ?? '').trim();
 						if (!target || !replacement) { send(400, { ok: false, error: '需要 target 与 replacement' }); return; }
-						const p = resolve(String(body?.uri ?? ''));
+						/* ★ 2026-12-25（P0-3）：核心写入统一经 fenceWritePath 的严格围栏
+						   （规范化 + realpath 长短名双轨 + 大小写不敏感 + 笔记区 + .md），
+						   修掉 Windows 8.3 短名/长名混用导致的"库内文件被判库外"。 */
 						const roots = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS]
 							.filter(Boolean).map(s => String(s).replace(/\\/g, '/').replace(/\/+$/, ''));
+						const fenced = await fenceWritePath(body?.uri, roots);
+						if (!fenced.ok) { send(fenced.status, { ok: false, error: fenced.why }); return; }
+						const p = fenced.abs;
 						const abs = p.replace(/\\/g, '/');
-						const inside = roots.some(r => abs.toLowerCase().startsWith(r.toLowerCase() + '/'));
-						if (!inside) { send(403, { ok: false, error: '拒绝写入库外文件：' + p }); return; }
-						if (!abs.includes('/' + NOTES_DIR + '/')) { send(403, { ok: false, error: '只允许修改「笔记」区' }); return; }
-						if (!/\.md$/i.test(p)) { send(400, { ok: false, error: '只支持 .md 文件' }); return; }
 						// 新目标必须**能解析到真实笔记**，否则等于把断链换成另一条断链
-						const vaultDir2 = roots.filter(r => abs.toLowerCase().startsWith(r.toLowerCase() + '/')).sort((a, b) => b.length - a.length)[0] || '';
-						const resolver = await wikiResolverFor(vaultDir2);
+						const resolver = await wikiResolverFor(fenced.root || roots[0] || '');
 						if (!resolver(replacement)) { send(400, { ok: false, error: '新目标在库里找不到：' + replacement }); return; }
 
 						const text = await readFile(p, 'utf8');
@@ -9029,23 +9225,38 @@ export function apply(ctx, config = {}) {
 						const occur = text.split(from).length - 1;
 						if (!occur) { send(400, { ok: false, error: '该文件里找不到 [[' + target + '（可能已修过）' }); return; }
 
-						const expected = Number(body?.expectedMtime ?? 0) || 0;
-						const before = await stat(p).catch(() => null);
-						if (expected > 0 && before && Math.abs(before.mtimeMs - expected) > 1000) {
-							send(409, { ok: false, conflict: true, mtime: before.mtimeMs, error: '文件已被其他程序修改，请重新打开该笔记后再修。' });
-							return;
-						}
-						// 备份（与保存同一条路径：`.kb-backup/` 不进树）
-						try {
-							const dir = join(dirname(p), '.kb-backup');
-							await mkdir(dir, { recursive: true });
-							await writeFile(join(dir, `${basename(p)}.${new Date().toISOString().replace(/[:.]/g, '-')}.md.bak`), text, 'utf8');
-						} catch { /* 备份失败不阻断（如实回 backup 省略） */ }
-
-						const next = text.split(from).join('[[' + replacement);
-						await writeFile(p, next, 'utf8');
-						const after = await stat(p).catch(() => null);
-						send(200, { ok: true, replaced: occur, mtime: after ? after.mtimeMs : 0 });
+					const expected = Number(body?.expectedMtime ?? 0) || 0;
+					const next = text.split(from).join('[[' + replacement);
+					/* ★ R1 整改 H-1④：断链修复不再裸 `writeFile(p, ...)` —— 走 writeDocGuarded：
+					   同文件锁 + 原子替换 + 锁内 expectedMtime/备份，并在写后触发 refreshDerived。 */
+					const written = await writeDocGuarded({
+						uri: p, text: next, roots, expectedMtime: expected,
+						beforeWrite: async ({ path }) => {
+							// 备份（与保存同一条路径：`.kb-backup/` 不进树）
+							try {
+								const dir = join(dirname(path), '.kb-backup');
+								await mkdir(dir, { recursive: true });
+								await writeFile(join(dir, `${basename(path)}.${new Date().toISOString().replace(/[:.]/g, '-')}.md.bak`), text, 'utf8');
+							} catch { /* 备份失败不阻断 */ }
+							return undefined;
+						},
+						onWritten: async ({ path }) => {
+							const vroot = longestRootCaseInsensitive(path, roots);
+							return vroot ? await refreshDerived(vroot, config, [path]) : undefined;
+						},
+					});
+					if (!written.ok) {
+						send(written.status ?? 500, {
+							ok: false, error: written.error,
+							...(written.conflict ? { conflict: true, mtime: written.mtime } : {}),
+						});
+						return;
+					}
+					const after = await stat(p).catch(() => null);
+					send(200, {
+						ok: true, replaced: occur, mtime: after ? after.mtimeMs : 0,
+						...(written.derived ? { derived: written.derived } : {}),
+					});
 					} catch (e) {
 						send(500, { ok: false, error: String(e?.message ?? e) });
 					}
@@ -9730,7 +9941,7 @@ export function apply(ctx, config = {}) {
 							}
 							// ② 没命中就渲染，并把结果写回缓存（写失败不影响返回）
 							if (!cached) {
-								const r = renderMarkdownHtml(result.content, { resolveWiki: await wikiResolverFor(vaultDir), renderMermaid: renderMermaidSvg });
+								const r = renderMarkdownHtml(result.content, { resolveWiki: await wikiResolverFor(vaultDir), renderMermaid: renderMermaidSvg, assetUrl: assetUrlForDoc(vaultDir, result.path) });
 								html = r.html;
 								math = r.math;
 								if (cacheFile) {
@@ -9780,18 +9991,31 @@ export function apply(ctx, config = {}) {
 					return;
 				}
 				// ★ 2026-10-24：图片 / pdf / 音视频的**字节流**（页面 `<img>` 直接请求这条）。
-				//   围栏与 `/api/doc` 同源（库根 + 页面列过的库根，段边界比较）、只白名单展示型 MIME。
+				// ★ 2026-12-25（P0-2）：支持 `vault`+`doc`+`path` 同源解析（渲染改写产物），
+				//   同时保留 `uri=<绝对路径>` 兼容；围栏/白名单/svg 安全头统一由 readGuardedAsset 提供。
+				//   拒绝越界/非法扩展名/不存在分别返回 403/400/404，**不放宽 CSP**。
 				if (url && url.pathname === `${ROUTE_PREFIX}/api/asset`) {
-					const asset = await readAsset(kbRootOf(config), url.searchParams.get('uri') ?? '', [...LAST_VAULT_DIRS, ...externalVaultRecords(config).map(it => it.dir || it.path || '')]);
+					const roots = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS].filter(Boolean);
+				const vaultId = String(url.searchParams.get('vault') ?? '').trim();
+				/* ★ R1 整改 B-2：渲染侧的 `vault` 可能是 `rootVaultIdOf()` 生成的 `ext-<hash>`
+				   （单根 / 外挂库），原先只按目录末段名比对 ⇒ 一律回退 roots[0] ⇒ 404；
+				   且命中 roots[1+] 时 `roots.slice(1)` 会漏掉 roots[0]。 */
+				const { vaultDir, extraRoots } = resolveAssetRoots(vaultId, roots);
+				const asset = await readGuardedAsset({
+					vaultDir,
+					extraRoots,
+						doc: url.searchParams.get('doc') ?? '',
+						path: url.searchParams.get('path') ?? '',
+						uri: url.searchParams.get('uri') ?? '',
+					});
 					if (asset.error) {
-						res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+						res.writeHead(asset.status ?? 404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
 						res.end(JSON.stringify({ ok: false, error: asset.error }));
 					} else {
 						res.writeHead(200, {
 							'content-type': asset.mime,
 							'content-length': String(asset.bytes.length),
-							// 素材可能被同名覆盖 ⇒ 只允许浏览器短缓存
-							'cache-control': 'private, max-age=30',
+							...asset.headers,
 						});
 						res.end(asset.bytes);
 					}
@@ -9827,7 +10051,7 @@ export function apply(ctx, config = {}) {
 							const roots = [kbRootOf(config), ...externalVaultRecords(config).map(it => it.dir || it.path || ''), ...LAST_VAULT_DIRS]
 								.filter(Boolean).map(s => String(s).replace(/\\/g, '/').replace(/\/+$/, ''));
 							const vaultDir = roots.filter(v => abs.toLowerCase().startsWith(v.toLowerCase() + '/')).sort((a, b) => b.length - a.length)[0] || '';
-							const r = renderMarkdownHtml(result.content, { resolveWiki: await wikiResolverFor(vaultDir), renderMermaid: renderMermaidSvg });
+							const r = renderMarkdownHtml(result.content, { resolveWiki: await wikiResolverFor(vaultDir), renderMermaid: renderMermaidSvg, assetUrl: assetUrlForDoc(vaultDir, result.path) });
 							body = r.html;
 							if (archiveVault && archiveVaultId && note) {
 								const key = /^sessionArchiveKey: ([a-f0-9]{64})$/m.exec(r.frontmatter)?.[1];
@@ -9846,7 +10070,10 @@ export function apply(ctx, config = {}) {
 						}
 					}
 					const css = [
-						':root { color-scheme: dark light; }',
+						// ★ 2026-12-25：本页是独立 iframe 文档，父文档的 --vscode-* / --dsw-alias-*
+						//   不会跨 iframe 继承 ⇒ 只写 var() 深色兜底时浅色主题下整页仍深色。
+						//   注入两档令牌（prefers-color-scheme 为唯一开关，宿主 CDP 模拟成当前 IDE 主题）。
+						kbThemeTokensCss(),
 						'html, body { margin: 0; height: 100%; background: var(--vscode-editor-background, #1e1e1e); }',
 						'body { color: var(--vscode-editor-foreground, #ddd); font: 14px/1.75 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }',
 						'#bar { position: sticky; top: 0; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px;',
@@ -9921,6 +10148,27 @@ export function apply(ctx, config = {}) {
 		},
 		});
 		if (endRoute) {
+			/* ★ 2026-12-25（P0-4）：统一幂等异步入库队列 —— 飞书 IM 入站（经进程内总线）、
+			   会话原始轮次/交付物共用**同一个**入口，规范落盘 `数据源/raw/`。
+			   有界队列 + 背压 + 幂等 + 退避重试 + 死信可观测都在 core/kbIngestQueue.js。
+			   ★ R1 整改 L-3②：队列与总线**移出 `sessionArchive` 守卫** —— appender 不可用、
+			   sessions / projections 缺失时都不该阻断飞书 IM 入站投递；归档状态只影响目标库选择。 */
+			let archiveState;
+			const ingestVaultOf = async () => {
+				const settings = archiveState ? await archiveState.getSettings() : null;
+				const root = settings?.enabled && settings.vaultId ? await resolveArchiveVault(config, settings.vaultId) : undefined;
+				return root && isAbsolute(root) ? root : kbRootOf(config);
+			};
+			const ingestQueue = createIngestQueue({
+				process: async (env) => storeRawEnvelope({
+					vaultDir: await ingestVaultOf(), env,
+					artifacts: typeof env.content === 'string' && env.content.trim()
+						? [{ name: env.source_type === 'session_chat' ? 'transcript.md' : 'message.md', bytes: Buffer.from(env.content, 'utf8') }]
+						: [],
+					metadata: { source: env.source_type, visibility: env.visibility },
+				}),
+			});
+			uninstallIngestBus = installIngestBus(ingestQueue);
 			void sessionArchiveAppender().then(async append => {
 				if (!active) { return; }
 				const sessions = page.get('sessions');
@@ -9928,6 +10176,7 @@ export function apply(ctx, config = {}) {
 				if (!sessions || !projections || !append) { return; }
 				archiveProjectionDispose = projections.register(archiveProjection());
 				const state = setupSessionArchive(config);
+				archiveState = state;
 				if (!active) { return; }
 				// 首版 HTML 交付件只存了原件 ⇒ 笔记里写着「仅原件，未提取正文。」。
 				// 启动后给已启用目标的托管笔记补一次可读正文；不改归档键、不碰人工笔记。
@@ -9943,6 +10192,7 @@ export function apply(ctx, config = {}) {
 					archiveState: state,
 					resolveVault: id => resolveArchiveVault(config, id),
 					refreshDerived: root => refreshDerived(root, config, [], { derivedOnly: true }),
+					enqueueIngest: env => ingestQueue.enqueue(env),
 					python: resolvePythonPath(config),
 					report: async (session, { turn, items }) => {
 						if (!session) { return false; }
@@ -9958,6 +10208,7 @@ export function apply(ctx, config = {}) {
 			active = false;
 			void archiveHost?.dispose();
 			archiveProjectionDispose?.();
+			uninstallIngestBus?.();
 			endRoute?.();
 		};
 	}));

@@ -63,7 +63,7 @@ import { allowDeadLetterSender, createBinding, createBindingHub, deleteBinding, 
 import { createLoopbackAdapter } from './adapters/loopback.js';
 import { createFeishuAdapter } from './adapters/feishu.js';
 /* 入站（P2 骨架）：传输层注入 —— 装了官方 SDK 才能真连长连接，没装就如实 unavailable。 */
-import { createFeishuGateway, createSdkTransport } from './adapters/feishuInbound.js';
+import { createFeishuGateway, createSdkTransport, publishIngestEnvelope } from './adapters/feishuInbound.js';
 /* ★ 2026-10-29：飞书入站默认走**自研 WS 协议**（protobuf 二进制帧 + ping/pong + ack 回执）。
    为什么不用官方 SDK 的 WSClient：2026-10-29 真机上它「握手完成但一条事件都不来」，
    而 SDK 默认**不打任何日志** ⇒ 分不清"没连上"与"连上了不推"；而 IDE 侧当年**手写**的
@@ -1572,6 +1572,9 @@ function applyTopLevel(ctx, config) {
 			...msg,
 			appId: String(msg?.appId ?? '').trim() || (state.feishuApps ? state.feishuApps.defaultAppId() : ''),
 		}),
+		/* ★ 2026-12-25（P0-4）：多类型入站消息桥接到 KB 统一入库队列（数据源/raw/）。
+		   只投信封、不碰 onMessage 的 Bot 会话链路；kb 插件未激活时如实回 unavailable。 */
+		onIngest: publishIngestEnvelope,
 		/* ★ 2026-11-09：原始事件一律按**这条连接**的身份扇出；事件头里的 app_id 只用来校验，
 		   不再拿它决定投给谁（否则与连接不符时会把事件发给另一个应用的订阅者）。 */
 		onRaw: (payload) => {
@@ -1600,6 +1603,7 @@ function applyTopLevel(ctx, config) {
 				},
 			},
 			onMessage: (msg) => state.bindingHub.handleInbound({ ...msg, appId }),
+			onIngest: publishIngestEnvelope,
 			onRaw: (payload) => feishuEventBus().publish(appId, payload),
 			log: (level, msg) => {
 				try { (level === 'warn' ? console.warn : console.info)(`[vssaros-agents][im-in][${appId}] ${msg}`); } catch { /* 忽略 */ }

@@ -37,7 +37,7 @@
  *
  */
 
-import { LARK_CLI_INSTALL_COMMAND, LARK_CLI_PACKAGE, larkCliStatusBadge, type ILarkCliStatus } from '../common/larkCli.js';
+import { LARK_CLI_INSTALL_COMMAND, LARK_CLI_OFFICIAL_PLUGIN, LARK_CLI_PACKAGE, larkCliStatusBadge, type ILarkCliStatus } from '../common/larkCli.js';
 import { getLarkCliStatus, installLarkCli } from './larkCliService.js';
 import { fetchFeishuChats } from './feishuChatList.js';
 import { beginFeishuRegistration, pollFeishuRegistration } from './feishuRegistration.js';
@@ -112,7 +112,8 @@ export class LarkCliSection {
 		sec.appendChild(title);
 
 		const hint = $$('div.binding-hint');
-		hint.textContent = `官方 CLI（${LARK_CLI_PACKAGE}）：装好后可在终端用 lark-cli 直接操作飞书（发消息 / 查群 / 读写文档），也供 AI 技能调用。安装与升级是同一条命令 —— 官方文档未提供独立的 upgrade 子命令。`;
+		// ★ 2026-12-25 统一连接器：引导指向官方插件 @deepseek-ai/dsh-feishu（其 DSH profile 自带 lark-cli）。
+		hint.textContent = `官方 CLI（${LARK_CLI_PACKAGE}）：优先使用官方连接器 ${LARK_CLI_OFFICIAL_PLUGIN} 所在 DSH profile 里的 lark-cli（找不到再回落 PATH）；装好后可在终端用 lark-cli 直接操作飞书（发消息 / 查群 / 读写文档），也供 AI 技能调用。安装与升级是同一条命令 —— 官方文档未提供独立的 upgrade 子命令。`;
 		sec.appendChild(hint);
 
 		// 状态行：徽章 + 版本/路径 + 两个动作
@@ -175,7 +176,7 @@ export class LarkCliSection {
 				if (!status.available) {
 					this.notificationService.warn(`飞书 CLI 探测不可用：${status.error ?? '未知原因'}`);
 				} else if (!status.installed) {
-					this.notificationService.info(`未检测到飞书 CLI${status.latestVersion ? `（npm 最新 ${status.latestVersion}）` : ''}，可点「安装」`);
+					this.notificationService.info(`未检测到飞书 CLI${status.latestVersion ? `（npm 最新 ${status.latestVersion}）` : ''}，可点「安装」，或到插件页安装并登录官方连接器 ${LARK_CLI_OFFICIAL_PLUGIN}`);
 				} else {
 					const badge = larkCliStatusBadge(status);
 					this.notificationService.info(badge.tone === 'warn'
@@ -201,6 +202,7 @@ export class LarkCliSection {
 		if (this._larkCliDetailEl) {
 			const parts: string[] = [];
 			if (status?.path) { parts.push(status.path); }
+			if (status?.pathSource === 'official-profile') { parts.push(`官方连接器 profile（${LARK_CLI_OFFICIAL_PLUGIN}）`); }
 			if (status?.latestVersion) { parts.push(`npm 最新 ${status.latestVersion}`); }
 			if (status?.available && !status.installed) { parts.push(`将执行：${LARK_CLI_INSTALL_COMMAND}`); }
 			if (!status?.available && status?.error) { parts.push(status.error); }

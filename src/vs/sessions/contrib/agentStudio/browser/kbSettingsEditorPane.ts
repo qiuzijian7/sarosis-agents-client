@@ -20,7 +20,6 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { EditorInput } from '../../../../workbench/common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEmbeddingService, IEmbeddingProviderInfo } from '../common/embeddingProvider.js';
-import { IEnvironmentService, INativeEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { resolveAuxEmbeddingConfig } from './knowledge/embeddingConfigResolver.js';
 import { formatSizeFull } from './views/knowledgeBase/kbViewUtils.js';
 import {
@@ -29,26 +28,16 @@ import {
 	AGENT_STUDIO_AUX_EMBEDDING_DIMENSIONS,
 	AGENT_STUDIO_KB_AGENTIC_BUILD,
 	AGENT_STUDIO_KB_FEISHU_SYNC_ENABLED,
-	AGENT_STUDIO_KB_FEISHU_CLI_PATH,
 	AGENT_STUDIO_KB_FEISHU_SYNC_ON_CONFLICT,
 	AGENT_STUDIO_KB_FEISHU_SYNC_INTERVAL,
 	AGENT_STUDIO_KB_FEISHU_AUTO_SYNC,
 	AGENT_STUDIO_KB_FEISHU_PRUNE_REMOTE,
 } from '../common/constants.js';
 import { KbSettingsEditorInput, IKbSettingsHost } from './kbSettingsEditorInput.js';
-import {
-	DEFAULT_LARK_CLI,
-	FEISHU_SYNC_LOG_FILE,
-	KB_FEISHU_SYNC_SCRIPT_REL,
-	LARK_CLI_MISSING_HINT,
-	buildUpgradeArgs,
-	checkCliUpdate,
-	detectLarkCli,
-	hasUpdate,
-	resolveSyncScript,
-} from './knowledge/feishuSyncCore.js';
+import { FEISHU_SYNC_LOG_FILE, KB_FEISHU_SYNC_SCRIPT_REL } from './knowledge/feishuSyncCore.js';
 import { ITerminalService } from '../../../../workbench/contrib/terminal/browser/terminal.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { LARK_CLI_OFFICIAL_PLUGIN } from '../common/larkCli.js';
 
 /**
  * KbSettingsEditorPane — 知识库设置面板（在中间栏打开的 EditorPane）。
@@ -67,8 +56,6 @@ export class KbSettingsEditorPane extends EditorPane {
 	private _host: IKbSettingsHost | undefined;
 	/** 已同步篇数（-1 = 未统计） */
 	private _syncedCount = -1;
-	/** 最近一次检查到的 Release 页面地址（供「查看版本说明」按钮使用） */
-	private _cliReleaseUrl: string | undefined;
 	/** 飞书同步实时输出的订阅（面板重建/销毁时释放，避免重复订阅）。 */
 	private _syncOutputSub: { dispose(): void } | undefined;
 
@@ -80,9 +67,8 @@ export class KbSettingsEditorPane extends EditorPane {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IFileService private readonly fileService: IFileService,
 		@IEmbeddingService private readonly embeddingService: IEmbeddingService,
-		@IEnvironmentService private readonly environmentService: IEnvironmentService,
-		@ITerminalService private readonly terminalService: ITerminalService,
-		@IOpenerService private readonly openerService: IOpenerService,
+		@ITerminalService _terminalService: ITerminalService,
+		@IOpenerService _openerService: IOpenerService,
 	) {
 		super(KbSettingsEditorPane.ID, group, telemetryService, themeService, storageService);
 	}
@@ -295,56 +281,18 @@ export class KbSettingsEditorPane extends EditorPane {
 			},
 		);
 
-		// 运行环境：飞书 CLI（lark-cli）检测 + 可执行路径
-		// 注：同步脚本已内置随产品发布（resources/.agents/kb/feishu-sync.mjs），无需用户配置
-		const cliControl = this._row(fsSec, '飞书 CLI');
-		const cliInput = document.createElement('input');
-		cliInput.type = 'text'; cliInput.className = 'kbs-input kbs-grow';
-		cliInput.value = this.configurationService.getValue<string>(AGENT_STUDIO_KB_FEISHU_CLI_PATH) || DEFAULT_LARK_CLI;
-		cliInput.placeholder = DEFAULT_LARK_CLI;
-		cliInput.title = 'lark-cli 可执行名或完整路径（默认从系统 PATH 查找）';
-		cliInput.onchange = () => {
-			const v = cliInput.value.trim() || DEFAULT_LARK_CLI;
-			this.configurationService.updateValue(AGENT_STUDIO_KB_FEISHU_CLI_PATH, v);
-			host.logOp('settings.kb.feishu.cliPath', { target: v });
-			void this._refreshCliStatus();
-		};
-		const recheckBtn = $('button.kbs-btn'); recheckBtn.textContent = '🔄 重新检测';
-		recheckBtn.onclick = () => void this._refreshCliStatus();
-		cliControl.append(cliInput, recheckBtn);
-
-		const cliStatus = $('p.kbs-hint');
-		cliStatus.id = 'kbsCliStatus';
-		cliStatus.textContent = '正在检测飞书 CLI…';
-		fsSec.appendChild(cliStatus);
+		// ★ 2026-12-25（R1 M-1）：与 dsh 侧设置页同口径 —— 独立的 CLI 检测行、状态锚点与
+		//   重新检测按钮全部退场；飞书凭证与 CLI 由官方连接器 @deepseek-ai/dsh-feishu 统一管理，
+		//   这里只留只读状态与跳转引导（本页只配置同步策略与目录映射）。
+		const cliGuide = $('p.kbs-hint');
+		cliGuide.id = 'kbsCliGuide';
+		cliGuide.textContent = `飞书凭证与 CLI 由官方连接器统一管理：请到「DSH 插件页 → 连接器 → 飞书（${LARK_CLI_OFFICIAL_PLUGIN}）」连接、登录或升级；本页只配置同步策略与目录映射。`;
+		fsSec.appendChild(cliGuide);
 
 		const scriptStatus = $('p.kbs-hint');
 		scriptStatus.id = 'kbsScriptStatus';
 		scriptStatus.textContent = `内置同步脚本：${KB_FEISHU_SYNC_SCRIPT_REL}（随产品发布，无需配置）`;
 		fsSec.appendChild(scriptStatus);
-
-		// 升级行：检测到新版本时才显示（按钮可见性由 _refreshCliStatus 控制）
-		const updateRow = $('div.kbs-row');
-		const upgradeBtn = $('button.kbs-btn.kbs-primary');
-		upgradeBtn.id = 'kbsCliUpgrade';
-		upgradeBtn.textContent = '⬆️ 升级 lark-cli';
-		upgradeBtn.title = '在集成终端执行 lark-cli update（可见进度，结束后保留输出）';
-		upgradeBtn.style.display = 'none';
-		upgradeBtn.onclick = () => void this._upgradeCli();
-		const releaseBtn = $('button.kbs-btn');
-		releaseBtn.id = 'kbsCliRelease';
-		releaseBtn.textContent = '📄 查看版本说明';
-		releaseBtn.style.display = 'none';
-		releaseBtn.onclick = () => {
-			const url = this._cliReleaseUrl;
-			if (url) { void this.openerService.open(URI.parse(url), { openExternal: true }); }
-		};
-		updateRow.append(upgradeBtn, releaseBtn);
-		fsSec.appendChild(updateRow);
-
-		const updateHint = $('p.kbs-hint');
-		updateHint.id = 'kbsCliUpdate';
-		fsSec.appendChild(updateHint);
 
 		// ★★ 2026-09-24（用户定调）：**同步范围只由下方「目录映射」决定** —— 只同步「笔记」区里
 		//   已关联到飞书知识库的目录（映射到哪个知识库就同步到哪）；未映射目录不进入范围、也不自动建库。
@@ -614,9 +562,6 @@ export class KbSettingsEditorPane extends EditorPane {
 		statRow.textContent = host.hasActiveVault() ? parts.join(' ') : '当前没有已激活的知识库 Vault';
 		statSec.appendChild(statRow);
 
-		// 飞书 CLI 检测要执行外部命令（异步）：先渲染完，结果回来再局部更新文案
-		void this._refreshCliStatus();
-
 		// ★ 2026-09-23：若调用方要求定位某分组（如「同步飞书」发现未配置），渲染完再滚动过去
 		this._scrollToRequestedSection();
 	}
@@ -654,95 +599,6 @@ export class KbSettingsEditorPane extends EditorPane {
 				}, 1800);
 			} catch { /* 定位失败不影响设置页正常使用 */ }
 		}, 0);
-	}
-
-	/**
-	 * 检测飞书 CLI（lark-cli）与内置同步脚本是否就位，并更新状态文案。
-	 * - 未安装 ⇒ 明确提示 + 自定义路径引导（不静默失败）
-	 * - 已安装 ⇒ 显示版本与登录态（登录态无法判定时不显示）
-	 * - 执行通道不可用 ⇒ 如实说明为「无法检测」，不误报为未安装
-	 */
-	private async _refreshCliStatus(): Promise<void> {
-		const statusEl = this._container?.querySelector('#kbsCliStatus') as HTMLElement | null;
-		const scriptEl = this._container?.querySelector('#kbsScriptStatus') as HTMLElement | null;
-		if (statusEl) { statusEl.textContent = '正在检测飞书 CLI…'; }
-
-		const cliPath = this.configurationService.getValue<string>(AGENT_STUDIO_KB_FEISHU_CLI_PATH) || DEFAULT_LARK_CLI;
-		const [cli, scriptUri] = await Promise.all([
-			detectLarkCli(cliPath),
-			resolveSyncScript(this.fileService, this.environmentService as INativeEnvironmentService),
-		]);
-		// 仅在确实装好 CLI 时才检查新版本（`update --check` 为只读；解析失败返回 undefined ⇒ 不误报）
-		const update = cli.state === 'installed' ? await checkCliUpdate(cliPath) : undefined;
-
-		if (statusEl) {
-			if (cli.state === 'missing') {
-				statusEl.textContent = `❌ ${LARK_CLI_MISSING_HINT}`;
-			} else if (cli.state === 'unknown') {
-				statusEl.textContent = `⚠️ 无法检测飞书 CLI：${cli.raw ?? '执行通道不可用'}`;
-			} else {
-				const v = cli.version ? ` v${cli.version}` : '';
-				const login = cli.loggedIn === true
-					? '· 已登录'
-					: cli.loggedIn === false ? '· 未登录（请执行 lark-cli auth login）' : '';
-				statusEl.textContent = `✅ 已检测到飞书 CLI${v}${login}`;
-			}
-		}
-		if (scriptEl) {
-			scriptEl.textContent = scriptUri
-				? `内置同步脚本：已就位（${KB_FEISHU_SYNC_SCRIPT_REL}）`
-				: `⚠️ 内置同步脚本未找到（${KB_FEISHU_SYNC_SCRIPT_REL}）——安装可能不完整，请重新安装应用`;
-		}
-
-		// 升级提示：仅在确实检测到新版本时展示升级按钮（无法判定时不误导用户）
-		this._cliReleaseUrl = update?.releaseUrl;
-		const updateEl = this._container?.querySelector('#kbsCliUpdate') as HTMLElement | null;
-		const upgradeBtn = this._container?.querySelector('#kbsCliUpgrade') as HTMLElement | null;
-		const releaseBtn = this._container?.querySelector('#kbsCliRelease') as HTMLElement | null;
-		if (hasUpdate(update)) {
-			const from = update?.currentVersion ?? cli.version ?? '';
-			const to = update?.latestVersion ?? '';
-			if (updateEl) {
-				updateEl.textContent = `⬆️ 可升级：${from}${to ? ` → ${to}` : ''}${update?.message ? `（${update.message}）` : ''}`;
-			}
-			if (upgradeBtn) { upgradeBtn.style.display = ''; }
-			if (releaseBtn) { releaseBtn.style.display = update?.releaseUrl ? '' : 'none'; }
-		} else {
-			if (updateEl) { updateEl.textContent = update ? '✅ 已是最新版本。' : ''; }
-			if (upgradeBtn) { upgradeBtn.style.display = 'none'; }
-			if (releaseBtn) { releaseBtn.style.display = 'none'; }
-		}
-	}
-
-	/**
-	 * 升级 lark-cli（在集成终端执行 `lark-cli update`）。
-	 *
-	 * 升级会下载安装包、耗时较长 ⇒ 走**终端**（进度可见、失败可读），而不是单次缓冲的短命令通道；
-	 * CLI 会自动识别安装方式（npm 全局安装 ⇒ `npm i -g @larksuite/cli@<ver>`；手动安装 ⇒ 给出下载地址）。
-	 * 结束后提示重新检测（版本号与登录态都可能变化）。
-	 */
-	private async _upgradeCli(): Promise<void> {
-		const cliPath = (this.configurationService.getValue<string>(AGENT_STUDIO_KB_FEISHU_CLI_PATH) || DEFAULT_LARK_CLI).trim();
-		const exe = cliPath || DEFAULT_LARK_CLI;
-		const updateEl = this._container?.querySelector('#kbsCliUpdate') as HTMLElement | null;
-		try {
-			const terminal = await this.terminalService.createTerminal({
-				config: {
-					name: 'lark-cli 升级',
-					executable: exe,
-					args: buildUpgradeArgs(),
-					waitOnExit: true, // 结束后保留终端，便于查看安装结果
-				},
-			});
-			this.terminalService.setActiveInstance(terminal);
-			await this.terminalService.revealTerminal(terminal);
-			if (updateEl) {
-				updateEl.textContent = '⏳ 已在终端执行 lark-cli update；完成后点「🔄 重新检测」刷新版本与登录态。';
-			}
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			if (updateEl) { updateEl.textContent = `⚠️ 升级启动失败：${msg}`; }
-		}
 	}
 
 	// ─── 小工具 ──────────────────────────────────────────────────────────────

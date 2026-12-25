@@ -1,10 +1,10 @@
 import { A as key, B as readUntil, C as templateLiteral, D as ZodError, F as isoTime, G as ticketExecutor, H as settled, I as latestAssignment, K as ticketOutcome, L as latestReport, M as awaitingAnswer, N as followupOwners, O as toJSONSchema, P as isGroupTicket, R as liveTicket, S as string$1, T as unknown, U as staffing, V as runningAssignment, W as threadKey, _ as literal, b as object, c as checkedImText, d as sameName, f as wordCount, g as boolean, h as array, j as assignmentRole, k as _coercedNumber, m as _enum, o as health, p as ZodNumber, q as waitsForPerson, w as union, x as record$1, y as number$1, z as reached } from "./poll-DRgTfbJS.js";
-import { C as resolveFeishuBot, M as LIMITS, S as resolveDeployment, _ as executable, a as verifyDirectory, c as workerBin, d as Commands, g as SETUP_FIELDS, i as runAsWorker, j as SetupError, l as writeEnvironment, n as agentVariables, o as verifyEnvironment, p as Config, r as applyEnvironment, s as withoutDirectory, t as WORKER_COMMANDS, v as githubConfigured, w as workerProbe, x as machineOf } from "./environment-CNbpiSF4.js";
+import { C as resolveFeishuBot, M as LIMITS, S as resolveDeployment, _ as executable, a as verifyDirectory, c as workerBin, d as Commands, g as SETUP_FIELDS, i as runAsWorker, j as SetupError, l as writeEnvironment, n as agentVariables, o as verifyEnvironment, p as Config, r as applyEnvironment, s as withoutDirectory, t as WORKER_COMMANDS, v as githubConfigured, w as workerProbe, x as machineOf } from "./environment-vGbly2m0.js";
 import { t as KV } from "./kv-0d42zQlz.js";
 import { $ as tapdFilterRowsReady, A as tapdTime, B as TapdFilterPoolSchema, C as resolveTapdName, D as TapdOpenApi, E as TapdConfigSchema, F as tapdCredentialStatus, G as localDay, H as applyOwnerOverride, I as tapdEnvironment, J as parseScrapedConditions, K as mergeIntoPool, L as CDP_DOM_EXPRESSION, M as TapdCredentialError, N as saveTapdCredential, O as itemAddress, P as tapdCredential, Q as schemeHash, R as FILTER_SCHEME_SOURCES, S as cleanOwner, T as TAPD_TYPES, U as compileSchemeBranches, V as TapdFilterSchemeSchema, W as fallbackConditions, X as poolWithRuntime, Y as poolItemKey, Z as reconcilePoolState, a as itemThread, b as cachedTapdName, et as matchesLocal, g as signatureOf, j as watchWorkspace, k as tapdApi, m as resolvedConfig, o as itemTrigger, q as parseDomConditions, t as runPoolDaily, w as TAPD_SOURCE, x as resolveTapdIdentity, z as PoolItemSchema } from "./tapd-filter-pool-run-CYz8NhNU.js";
-import { i as pullOf, m as readRepositoryPath, o as readPull, p as readGithub, r as pullEndNotices, t as claimPull } from "./github-pull-BIKVutil.js";
+import { i as pullOf, m as readRepositoryPath, o as readPull, p as readGithub, r as pullEndNotices, t as claimPull } from "./github-pull-CM0Ax7XW.js";
 import { f as GongfengConfigSchema, n as claimGongfengMr, p as GongfengOpenApi } from "./gongfeng-dTGgJuUH.js";
-import { b as feishuTriggerId, d as feishuChatLink, f as feishuRead, g as feishuRef, m as readFeishuLink, p as feishuReferences, r as feishuSettings } from "./feishu-hTbo6nO0.js";
+import { b as feishuTriggerId, d as feishuChatLink, f as feishuRead, g as feishuRef, m as readFeishuLink, p as feishuReferences, r as feishuSettings } from "./feishu-DEPq39rE.js";
 import { _ as unshelvedFiles, a as claimChangelist, c as inPath, f as p4Messages, g as ticketClient, h as summarizeShelfDiffs, i as changesOf$1, m as shelfDiffs, n as P4ConfigSchema, o as filesOf, p as readChange, r as changeEndNotices, s as fingerprint, u as p4 } from "./p4-change-cDDNQSBm.js";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11233,15 +11233,9 @@ var CliCheck = class {
 	async apply(action, confirm, profile = "") {
 		if (!confirm) throw new Error("Confirmation required before changing the local lark-cli");
 		const resolved = executable(COMMAND, this.path, workerBin(this.stateDir));
-		const argv = action === "strict-bot" ? [
-			...profile ? ["--profile", profile] : [],
-			"config",
-			"strict-mode",
-			"bot"
-		] : ["update"];
 		return {
 			ok: true,
-			output: (await this.probe([resolved, ...argv], ENV)).trim().slice(0, 4e3)
+			output: (await this.probe([resolved, ...["update"]], ENV)).trim().slice(0, 4e3)
 		};
 	}
 };
@@ -16709,7 +16703,7 @@ function routes(runtime) {
 		"POST sources/feishu/cli-check": async ({ body }) => runtime.cli.check(object({ update: boolean().optional() }).parse(await body()).update ?? false, feishuAppOf(runtime)),
 		"POST sources/feishu/cli-apply": async ({ body }) => {
 			const request = object({
-				action: _enum(["strict-bot", "update"]),
+				action: _enum(["update"]),
 				confirm: literal(true)
 			}).parse(await body());
 			return runtime.cli.apply(request.action, request.confirm, feishuAppOf(runtime));
@@ -21849,21 +21843,8 @@ async function apply(ctx, config, createRuntime = (c, m, r) => new Runtime(c, m,
 	ctx.effect(() => async () => {
 		await runtime.stop();
 	});
-	// ★ 2026-11-28：`initialize()` 实测要 ~10s（真机 boot-trace：它是最后一个在飞 entry），
-	//   原来 `await runtime.ready` 直接把整个 Host boot（含 appReady→mux 注册）拖后 10s。
-	//   Superagent 侧栏不是首屏必需 ⇒ 有界等待 1.5s，其余在后台完成并如实记日志；
-	//   失败仍可见（后台 catch），不会静默。
-	await Promise.race([
-		runtime.ready.catch((error) => {
-			ctx.logger.error("dsh-superagent initialization failed: %s", String(error));
-			throw error;
-		}),
-		new Promise((resolve) => setTimeout(resolve, 1500))
-	]).catch(() => undefined);
-	void runtime.ready.then(
-		() => ctx.logger.info(runtime.configured() ? "dsh-superagent ready; the Superagent sidebar entry opens the management panel" : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ""}`),
-		(error) => ctx.logger.error("dsh-superagent initialization failed: %s", String(error))
-	);
+	await runtime.ready;
+	ctx.logger.info(runtime.configured() ? "dsh-superagent ready; the Superagent sidebar entry opens the management panel" : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ""}`);
 }
 //#endregion
 export { Config, Engine, GROUP_REQUEST, MemoryRepositories, REASONS, USER_ERRORS, UserError, apply, assignmentRole, awaitingAnswer, canRetry, followupOwners, inject, isGroupTicket, isoTime, key, latestAssignment, latestReport, liveTicket, name, reached, readUntil, reasonText, runningAssignment, said, settled, staffing, threadKey, ticketExecutor, ticketOutcome, ticketStage, waitsForPerson };

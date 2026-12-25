@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { kbThemeTokensCss, KB_THEME_DARK } from '../lib/themeTokens.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -26,6 +27,9 @@ const OUT_BUNDLE = join(OUT_DIR, 'kbSideview.js');
 // 编辑器是**独立 bundle**（进入编辑态才按需加载）⇒ 单独一份产物
 const SRC_EDITOR = join(SRC_BUNDLE.replace(/kbSideview\.js$/, 'kbEditor.js'));
 const OUT_EDITOR = join(OUT_DIR, 'kbEditor.js');
+// ★ 2026-12-25（R1 L-2）：页内要同步的 --dsw-alias-* 令牌**从唯一真源派生**，
+//   不再手工抄一份数组（改 themeTokens.js 加令牌时这里会自动跟上，不会漂移）。
+const HOST_TOKENS = Object.keys(KB_THEME_DARK).filter(k => k.startsWith('--dsw-alias-'));
 
 if (!existsSync(SRC_BUNDLE)) {
 	console.error(`✗ 找不到构建产物：${SRC_BUNDLE}`);
@@ -69,9 +73,13 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <title>知识库</title>
 <style>
-	html, body { margin: 0; height: 100%; background: var(--vscode-sideBar-background, #252526); }
+	/* ★ 2026-12-25：独立 iframe 拿不到父文档的 --vscode-* / --dsw-alias-* 令牌，
+	   组件里 var() 的深色兜底会生效 ⇒ 浅色主题下整页仍深色。这里按 prefers-color-scheme
+	   注入两档令牌（唯一真源 lib/themeTokens.js），宿主用 CDP 把它模拟成当前 IDE 主题，
+	   切主题时媒体查询实时重算。IDE webview 侧栏不加载本页 ⇒ 不受影响。 */
+${kbThemeTokensCss()}	html, body { margin: 0; height: 100%; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 	#root { height: 100%; }
-	#boot { display: grid; place-items: center; height: 100%; color: #9d9d9d;
+	#boot { display: grid; place-items: center; height: 100%; color: var(--dsw-alias-label-secondary);
 		font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; }
 </style>
 </head>
@@ -94,6 +102,65 @@ const html = `<!DOCTYPE html>
 // 写操作（/api/new|rename|delete）需要 vaultId + 库根目录（把绝对路径折回相对路径）
 let VAULT_ID = '';
 let VAULT_DIR = '';
+
+/*
+ * ★ 2026-12-25：本页是独立 iframe，父文档的 --dsw-alias-* 令牌不会自动继承。
+ *   CSS 已用两档 var() + prefers-color-scheme 兜底（见 <style> 的 kbThemeTokensCss）；
+ *   这里再尝试把父文档里被宿主钉过的真实令牌同步进来（同源 iframe 才拿得到），
+ *   与周边 IDE 色像素级一致。拿不到（跨域 / sandbox / 父页无令牌）就静默用 CSS 两档兜底，
+ *   明暗仍由媒体查询跟随宿主主题；切主题时父页事件 / 系统配色变化 / storage 广播都会重算。
+ *   ⚠ 本段在模板串里 ⇒ 注释与代码都不许出现反引号或模板插值语法（会被模板提前闭合/求值）。
+ */
+// ★ 2026-12-25（R1 L-2）：由生成器从 themeTokens.js 的 KB_THEME_DARK 键集派发生成，
+//   不再手工维护（本段在模板串里 ⇒ 内容不许出现反引号或模板插值语法）。
+var HOST_TOKENS = ${JSON.stringify(HOST_TOKENS)};
+function syncHostTheme() {
+	try {
+		var p = window.parent;
+		if (!p || p === window || !p.document || !p.document.documentElement) { return; }
+		var cs = p.getComputedStyle(p.document.documentElement);
+		var root = document.documentElement;
+		for (var i = 0; i < HOST_TOKENS.length; i++) {
+			var name = HOST_TOKENS[i], v = cs && cs.getPropertyValue(name).trim();
+			if (v) { root.style.setProperty(name, v); } else { root.style.removeProperty(name); }
+		}
+	} catch (e) { /* 跨域 / 无令牌 ⇒ 用 CSS 两档兜底 */ }
+}
+// ★ 2026-12-25（R1 H-1）：本页是会被反复创建/卸载的 iframe。父文档是**长生命周期**对象，
+//   在它上面注册监听不清理 ⇒ 切库 / 写操作 / 导航重载时持续叠加回调并持有已卸载 iframe
+//   的 window/document ⇒ detached iframe 泄漏。故所有监听成对解绑（幂等），
+//   pagehide 主路径 + unload 兜底。
+var themeCleanedUp = false;
+var themeParentDoc = null;
+var themeMq = null;
+function onStorage(ev) { if (!ev || ev.key === 'vssaros.theme') { syncHostTheme(); } }
+function cleanupThemeSync() {
+	if (themeCleanedUp) { return; }
+	themeCleanedUp = true;
+	try {
+		if (themeParentDoc && themeParentDoc.removeEventListener) { themeParentDoc.removeEventListener('vssaros-dsh-theme', syncHostTheme); }
+	} catch (e) { /* 跨域 / 已卸载 */ }
+	try {
+		if (themeMq && themeMq.removeEventListener) { themeMq.removeEventListener('change', syncHostTheme); }
+		else if (themeMq && themeMq.removeListener) { themeMq.removeListener(syncHostTheme); }
+	} catch (e) { /* 老内核 */ }
+	window.removeEventListener('storage', onStorage);
+	window.removeEventListener('pagehide', cleanupThemeSync);
+	window.removeEventListener('unload', cleanupThemeSync);
+}
+syncHostTheme();
+try {
+	themeParentDoc = window.parent && window.parent.document;
+	if (themeParentDoc && themeParentDoc.addEventListener) { themeParentDoc.addEventListener('vssaros-dsh-theme', syncHostTheme); }
+} catch (e) { /* 忽略 */ }
+try {
+	themeMq = window.matchMedia('(prefers-color-scheme: dark)');
+	if (themeMq.addEventListener) { themeMq.addEventListener('change', syncHostTheme); }
+	else if (themeMq.addListener) { themeMq.addListener(syncHostTheme); }
+} catch (e) { /* 老内核 */ }
+window.addEventListener('storage', onStorage);
+window.addEventListener('pagehide', cleanupThemeSync);
+window.addEventListener('unload', cleanupThemeSync);
 
 async function boot() {
 	window.__KB_BOOT_STAGE__ = 'start';
@@ -174,7 +241,7 @@ async function boot() {
 		wrap.id = "kb-report";
 		wrap.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;";
 		const box = document.createElement("div");
-		box.style.cssText = "width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;background:var(--vscode-sideBar-background,#252526);color:inherit;border:1px solid rgba(127,127,127,.35);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.5);";
+		box.style.cssText = "width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--vscode-sideBar-background,#252526));color:var(--dsw-alias-label-primary,var(--vscode-foreground,#cccccc));border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.5);";
 		const bar = document.createElement("div");
 		bar.style.cssText = "display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(127,127,127,.25);";
 		const h2 = document.createElement("div");
@@ -293,9 +360,9 @@ async function boot() {
 					const raw = (b && (b.hits || b.results || b.items)) || null;
 					if (!Array.isArray(raw)) { return undefined; }
 					return raw.map(h => ({
-						title: String(h.title || h.name || String(h.path || h.rel || '').split('/').pop() || '').replace(/\.md$/i, ''),
+						title: String(h.title || h.name || String(h.path || h.rel || '').split('/').pop() || '').replace(/\\.md$/i, ''),
 						path: h.abs || h.path || h.rel || '',
-						snippet: String(h.snippet || h.preview || '').replace(/\s+/g, ' ').slice(0, 110),
+						snippet: String(h.snippet || h.preview || '').replace(/\\s+/g, ' ').slice(0, 110),
 					})).filter(h => !!h.path);
 				})
 				.catch(() => undefined);
@@ -372,6 +439,8 @@ async function boot() {
 		},
 		openUrl: url => {
 			const u = String(url);
+			// ★ 2026-12-25（R1 L-1）：协议白名单，只放行 http/https（拒绝 javascript:/data:/file: 等）
+			if (!/^https?:\\/\\//i.test(u)) { window.alert('已拒绝打开非 http/https 链接：' + u); return; }
 			let w = null;
 			try { w = window.open(u, "_blank"); } catch (e) { w = null; }
 			window.setTimeout(() => {
@@ -395,7 +464,7 @@ async function boot() {
 				.then(b => {
 					const t = b && (b.text ?? b.content ?? b.body);
 					const doc = {
-					title: String(p).split('/').pop().replace(/\.md$/i, ''),
+					title: String(p).split('/').pop().replace(/\\.md$/i, ''),
 					text: typeof t === 'string' ? t : ((b && b.error) || '(读不到正文)'),
 					// 文档所在目录（用于把相对图片折成绝对路径）
 					base: String(p).replace(new RegExp('[\\\\/][^\\\\/]*$'), ''),
@@ -453,8 +522,8 @@ async function boot() {
 			const rel = relOf(p);
 			const segs = rel.split('/');
 			const base = segs.pop() || '';
-			const isMd = /\.md$/i.test(base);
-			if (!n || n === base.replace(/\.md$/i, '')) { return; }
+			const isMd = /\\.md$/i.test(base);
+			if (!n || n === base.replace(/\\.md$/i, '')) { return; }
 			const to = segs.concat(n + (isMd ? '.md' : '')).join('/');
 			void writeOp('/rename', { vaultId: VAULT_ID, from: rel, to: to, mode: 'move' });
 		},

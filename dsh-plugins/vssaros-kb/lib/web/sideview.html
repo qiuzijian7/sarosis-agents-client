@@ -4,14 +4,112 @@
 <meta charset="utf-8">
 <title>知识库</title>
 <style>
-	html, body { margin: 0; height: 100%; background: var(--vscode-sideBar-background, #252526); }
+	/* ★ 2026-12-25：独立 iframe 拿不到父文档的 --vscode-* / --dsw-alias-* 令牌，
+	   组件里 var() 的深色兜底会生效 ⇒ 浅色主题下整页仍深色。这里按 prefers-color-scheme
+	   注入两档令牌（唯一真源 lib/themeTokens.js），宿主用 CDP 把它模拟成当前 IDE 主题，
+	   切主题时媒体查询实时重算。IDE webview 侧栏不加载本页 ⇒ 不受影响。 */
+:root {
+	color-scheme: dark;
+	--dsw-alias-bg-base: #1e1e1e;
+	--dsw-alias-bg-layer-1: #252526;
+	--dsw-alias-bg-layer-2: #2c2c2e;
+	--dsw-alias-bg-overlay: rgba(30,30,30,.95);
+	--dsw-alias-border-l2: #3c3c3c;
+	--dsw-alias-brand-primary: #3794ff;
+	--dsw-alias-brand-primary-new-colorprimary-new-color: #3794ff;
+	--dsw-alias-button-primary-fill: #0e639c;
+	--dsw-alias-interactive-bg-active: #37373d;
+	--dsw-alias-interactive-bg-hover: #2a2d2e;
+	--dsw-alias-label-dimmed: #6e7681;
+	--dsw-alias-label-primary: #cccccc;
+	--dsw-alias-label-primary-inverted: #ffffff;
+	--dsw-alias-label-secondary: #9d9d9d;
+	--dsw-alias-link: #3794ff;
+	--dsw-alias-state-business-primary: #4d4d4d;
+	--dsw-alias-state-success-primary: #4ec9b0;
+	--dsw-alias-brand-text: #3794ff;
+	--vscode-icon-foreground: #c5c5c5;
+	--vscode-input-border: #3c3c3c;
+	--vscode-toolbar-hoverBackground: #2a2d2e;
+	--vscode-widget-border: #3c3c3c;
+	--vscode-editor-background: #1e1e1e;
+	--vscode-editor-foreground: #cccccc;
+	--vscode-editorCursor-foreground: #cccccc;
+	--vscode-editorWidget-background: rgba(37,37,38,.92);
+	--vscode-sideBar-background: #252526;
+	--vscode-sideBar-foreground: #cccccc;
+	--vscode-descriptionForeground: #9d9d9d;
+	--vscode-textLink-foreground: #3794ff;
+	--vscode-panel-border: #3c3c3c;
+	--vscode-input-background: #3c3c3c;
+	--vscode-input-foreground: #cccccc;
+	--vscode-menu-background: #252526;
+	--vscode-list-hoverBackground: #2a2d2e;
+	--vscode-list-inactiveSelectionBackground: #37373d;
+	--vscode-button-background: #0e639c;
+	--vscode-button-foreground: #ffffff;
+	--vscode-badge-background: #4d4d4d;
+	--vscode-badge-foreground: #ffffff;
+	--vscode-focusBorder: #3794ff;
+	--vscode-disabledForeground: #6e7681;
+	--vscode-foreground: #cccccc;
+}
+@media (prefers-color-scheme: light) {
+	:root {
+		color-scheme: light;
+		--dsw-alias-bg-base: #ffffff;
+		--dsw-alias-bg-layer-1: #f7f8fa;
+		--dsw-alias-bg-layer-2: #eceff3;
+		--dsw-alias-bg-overlay: rgba(247,248,250,.96);
+		--dsw-alias-border-l2: rgba(0,0,0,.12);
+		--dsw-alias-brand-primary: #2f6bff;
+		--dsw-alias-brand-primary-new-colorprimary-new-color: #2f6bff;
+		--dsw-alias-button-primary-fill: #2f6bff;
+		--dsw-alias-interactive-bg-active: rgba(47,107,255,.12);
+		--dsw-alias-interactive-bg-hover: rgba(0,0,0,.05);
+		--dsw-alias-label-dimmed: #81858c;
+		--dsw-alias-label-primary: #0f1115;
+		--dsw-alias-label-primary-inverted: #ffffff;
+		--dsw-alias-label-secondary: #61666b;
+		--dsw-alias-link: #2f6bff;
+		--dsw-alias-state-business-primary: #5a6b8c;
+		--dsw-alias-state-success-primary: #1a7f37;
+		--dsw-alias-brand-text: #2f6bff;
+		--vscode-icon-foreground: #424242;
+		--vscode-input-border: rgba(0,0,0,.18);
+		--vscode-toolbar-hoverBackground: rgba(0,0,0,.06);
+		--vscode-widget-border: rgba(0,0,0,.12);
+		--vscode-editor-background: #ffffff;
+		--vscode-editor-foreground: #0f1115;
+		--vscode-editorCursor-foreground: #0f1115;
+		--vscode-editorWidget-background: rgba(247,248,250,.96);
+		--vscode-sideBar-background: #f7f8fa;
+		--vscode-sideBar-foreground: #0f1115;
+		--vscode-descriptionForeground: #61666b;
+		--vscode-textLink-foreground: #006ab1;
+		--vscode-panel-border: rgba(0,0,0,.12);
+		--vscode-input-background: #ffffff;
+		--vscode-input-foreground: #0f1115;
+		--vscode-menu-background: #f7f8fa;
+		--vscode-list-hoverBackground: rgba(0,0,0,.05);
+		--vscode-list-inactiveSelectionBackground: rgba(47,107,255,.12);
+		--vscode-button-background: #2f6bff;
+		--vscode-button-foreground: #ffffff;
+		--vscode-badge-background: #5a6b8c;
+		--vscode-badge-foreground: #ffffff;
+		--vscode-focusBorder: #2f6bff;
+		--vscode-disabledForeground: #81858c;
+		--vscode-foreground: #0f1115;
+	}
+}
+	html, body { margin: 0; height: 100%; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 	#root { height: 100%; }
-	#boot { display: grid; place-items: center; height: 100%; color: #9d9d9d;
+	#boot { display: grid; place-items: center; height: 100%; color: var(--dsw-alias-label-secondary);
 		font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; }
 </style>
 </head>
 <body>
 <div id="root"><div id="boot">正在加载知识库…</div></div>
-<script src="/x/kb/web/page-boot.js?v=1796866040388" defer></script>
+<script src="/x/kb/web/page-boot.js?v=1798198281276" defer></script>
 </body>
 </html>
