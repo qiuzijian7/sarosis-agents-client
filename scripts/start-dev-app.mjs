@@ -418,6 +418,9 @@ const portsOverridden = /^\d+:\d+$/.test(PORTS_ENV);
  * 父 PID；只有结束这些进程才能释放端口（实测孤儿退出后 9444 立刻可 bind）。
  * 限定：命令行必须含 `.vssaros-dev`（dev 专用 userData，绝不会碰 IDE 侧 runtime），且父 PID
  * 已不存在，且此时 running()===0（没有活着的 dev 实例）⇒ 不会误杀任何在用实例。
+ * 2026-12-25：进程名同时覆盖 `chrome.exe`（右栏 CDP 浏览器以 `.vssaros-dev\browser-profile`
+ * 启动，实测其孤儿 50032 继承了已死父进程的 9444 listening socket ⇒ 只清 node.exe 会漏掉它，
+ * 端口一直 LISTEN 导致 F5 报「9444/6003 仍被占用」ABORT）；三条安全限定完全不变。
  */
 const releaseGhostSockets = () => {
 	// 两轮：孤儿常是「父 dsh Host → 子 lark/CLI」两层，杀掉父后子才变成父已死的孤儿；
@@ -426,7 +429,7 @@ const releaseGhostSockets = () => {
 		'$total = 0',
 		'1..2 | ForEach-Object {',
 		'  $victims = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
-		"    $_.Name -eq 'node.exe' -and $_.CommandLine -match '\\.vssaros-dev' -and $_.ParentProcessId -and",
+		"    ($_.Name -eq 'node.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine -match '\\.vssaros-dev' -and $_.ParentProcessId -and",
 		'    -not (Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue)',
 		'  })',
 		'  $victims | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
